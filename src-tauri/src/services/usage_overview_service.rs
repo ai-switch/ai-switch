@@ -52,6 +52,10 @@ pub struct UsageOverviewRow {
     /// HTTP status, only ever present on a row with a proxy side.
     pub status: Option<String>,
     pub success: bool,
+    /// Whole-request wall time on the proxy side. NULL on transcript-only rows.
+    pub duration_ms: Option<i64>,
+    /// Time to the first real output frame. NULL when no content was produced.
+    pub ttft_ms: Option<i64>,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_write_tokens: i64,
@@ -72,6 +76,62 @@ pub struct UsageOverviewTotals {
     pub cache_write_tokens: i64,
     pub cache_read_tokens: i64,
     pub cost_micros: i64,
+}
+
+/// Speed metrics computed over proxy-backed rows only. A CLI transcript has no
+/// HTTP timing, so including it would silently mix "no sample" into "slow".
+/// TPS is stored as tokens per second × 1000 to stay integer across IPC.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageOverviewSpeed {
+    pub ttft_sample_count: i64,
+    pub ttft_p50_ms: Option<i64>,
+    pub ttft_p95_ms: Option<i64>,
+    pub tps_sample_count: i64,
+    pub tps_p50_milli: Option<i64>,
+    pub tps_p95_milli: Option<i64>,
+}
+
+fn percentile(sorted: &[i64], p: f64) -> Option<i64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let index = (((sorted.len() - 1) as f64) * p).round() as usize;
+    sorted.get(index).copied()
+}
+
+/// Exclude transcript-only rows, failures and missing/negative timings. TPS
+/// additionally needs output tokens and a positive generation window.
+pub fn speed_stats(rows: &[UsageOverviewRow]) -> UsageOverviewSpeed {
+    let mut ttft_samples = Vec::new();
+    let mut tps_samples = Vec::new();
+    for row in rows {
+        if row.source == UsageRowSource::SessionOnly || !row.success {
+            continue;
+        }
+        let Some(duration_ms) = row.duration_ms.filter(|value| *value >= 0) else {
+            continue;
+        };
+        if let Some(ttft_ms) = row
+            .ttft_ms
+            .filter(|value| *value >= 0 && *value <= duration_ms)
+        {
+            ttft_samples.push(ttft_ms);
+            let generation_ms = duration_ms - ttft_ms;
+            if generation_ms > 0 && row.output_tokens > 0 {
+                tps_samples.push(row.output_tokens.saturating_mul(1_000_000) / generation_ms);
+            }
+        }
+    }
+    ttft_samples.sort_unstable();
+    tps_samples.sort_unstable();
+    UsageOverviewSpeed {
+        ttft_sample_count: ttft_samples.len() as i64,
+        ttft_p50_ms: percentile(&ttft_samples, 0.50),
+        ttft_p95_ms: percentile(&ttft_samples, 0.95),
+        tps_sample_count: tps_samples.len() as i64,
+        tps_p50_milli: percentile(&tps_samples, 0.50),
+        tps_p95_milli: percentile(&tps_samples, 0.95),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +233,8 @@ pub struct UsageOverviewIntegrity {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageOverview {
     pub totals: UsageOverviewTotals,
+    /// Window-wide speed percentiles, independent of pagination.
+    pub speed: UsageOverviewSpeed,
     pub rows: Vec<UsageOverviewRow>,
     pub groups: UsageOverviewGroups,
     pub series: UsageTrendSeries,
@@ -343,6 +405,8 @@ fn upstream_cost_micros(row: &ProxyRequestRow) -> Option<i64> {
 
 fn merged_row(entry: SessionUsageEntry, proxy: ProxyRequestRow) -> UsageOverviewRow {
     let facts = proxy_facts(&proxy);
+    let duration_ms = proxy.duration_ms;
+    let ttft_ms = proxy.ttft_ms;
     // An upstream price is real billing data; a local estimate is a guess.
     let (cost_micros, price_source) = match upstream_cost_micros(&proxy) {
         Some(cost) => (cost, Some("upstream".to_string())),
@@ -362,6 +426,8 @@ fn merged_row(entry: SessionUsageEntry, proxy: ProxyRequestRow) -> UsageOverview
         path: facts.path,
         status: facts.status,
         success: facts.success,
+        duration_ms,
+        ttft_ms,
         input_tokens: entry.usage.input_tokens.max(0),
         output_tokens: entry.usage.output_tokens.max(0),
         cache_write_tokens: entry.usage.cache_write_tokens.max(0),
@@ -392,6 +458,8 @@ fn session_only_row(entry: SessionUsageEntry, index: usize) -> UsageOverviewRow 
         // that returned usage, so it succeeded.
         status: None,
         success: true,
+        duration_ms: None,
+        ttft_ms: None,
         input_tokens: entry.usage.input_tokens.max(0),
         output_tokens: entry.usage.output_tokens.max(0),
         cache_write_tokens: entry.usage.cache_write_tokens.max(0),
@@ -405,6 +473,8 @@ fn session_only_row(entry: SessionUsageEntry, index: usize) -> UsageOverviewRow 
 
 fn proxy_only_row(row: ProxyRequestRow) -> UsageOverviewRow {
     let facts = proxy_facts(&row);
+    let duration_ms = row.duration_ms;
+    let ttft_ms = row.ttft_ms;
     let model = facts.model.clone().unwrap_or_else(|| "unknown".to_string());
     let usage = TokenUsage {
         input_tokens: row.input_tokens.unwrap_or(0).max(0),
@@ -430,6 +500,8 @@ fn proxy_only_row(row: ProxyRequestRow) -> UsageOverviewRow {
         path: facts.path,
         status: facts.status,
         success: facts.success,
+        duration_ms,
+        ttft_ms,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         cache_write_tokens: usage.cache_write_tokens,
@@ -934,6 +1006,7 @@ fn assemble_overview(
 
     let rows = merge_entries(session_entries, proxy_rows);
     let totals = summarize(&rows);
+    let speed = speed_stats(&rows);
     let groups = group_all(&rows);
     let series = build_trend_series(&rows, frame);
     let integrity = integrity_of(
@@ -945,6 +1018,7 @@ fn assemble_overview(
 
     UsageOverview {
         totals,
+        speed,
         row_count: rows.len() as i64,
         rows: paginate(&rows, page, page_size),
         groups,
@@ -952,6 +1026,96 @@ fn assemble_overview(
         page,
         page_size,
         integrity,
+    }
+}
+
+/// A bounded CSV export: the UI aggregates over the whole window, so an export
+/// must not be limited to the one page currently on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCsv {
+    /// UTF-8 with BOM so Excel opens the file with the right codepage.
+    pub content: String,
+    pub row_count: i64,
+    pub truncated: bool,
+}
+
+/// RFC-4180 quoting: wrap fields containing a comma, quote or newline and
+/// double embedded quotes. Everything else is written verbatim.
+fn csv_field(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+const CSV_MAX_ROWS: usize = 50_000;
+
+/// Export every merged request in `[since, until)` as CSV. Reuses `merge_entries`
+/// so deduplication is identical to the overview's.
+pub async fn export_usage_csv(
+    pool: &SqlitePool,
+    since: Option<&str>,
+    until: Option<&str>,
+    window: TimeWindow,
+) -> Result<UsageCsv, AppError> {
+    let proxy_rows =
+        crate::database::repositories::route_pool_repository::RoutePoolRepository::list_request_events_in_window(
+            pool, since, until,
+        )
+        .await?;
+    let (session_entries, _scanned, _truncated) =
+        tokio::task::spawn_blocking(move || session_usage_service::collect_session_entries(window))
+            .await
+            .map_err(|error| AppError::Filesystem {
+                code: "filesystem.session_usage_scan_failed",
+                message: format!("Failed to scan session usage: {error}"),
+                details: None,
+                recoverable: true,
+            })?;
+    let rows = merge_entries(session_entries, proxy_rows);
+    Ok(serialize_usage_csv(&rows))
+}
+
+/// Serialize rows without IO so quoting and the row cap can be unit tested.
+fn serialize_usage_csv(rows: &[UsageOverviewRow]) -> UsageCsv {
+    let mut out = String::from("\u{feff}occurred_at,source,provider,model,account,status,success,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_usd,price_source,duration_ms,ttft_ms\n");
+    for row in rows.iter().take(CSV_MAX_ROWS) {
+        let fields = [
+            row.occurred_at.clone().unwrap_or_default(),
+            match row.source {
+                UsageRowSource::Matched => "matched",
+                UsageRowSource::SessionOnly => "session_only",
+                UsageRowSource::ProxyOnly => "proxy_only",
+            }
+            .to_string(),
+            row.provider.clone(),
+            row.model.clone(),
+            row.account_name.clone().unwrap_or_default(),
+            row.status.clone().unwrap_or_default(),
+            row.success.to_string(),
+            row.input_tokens.to_string(),
+            row.output_tokens.to_string(),
+            row.cache_read_tokens.to_string(),
+            row.cache_write_tokens.to_string(),
+            format!("{:.6}", row.cost_micros as f64 / 1_000_000.0),
+            row.price_source.clone().unwrap_or_default(),
+            row.duration_ms.map(|value| value.to_string()).unwrap_or_default(),
+            row.ttft_ms.map(|value| value.to_string()).unwrap_or_default(),
+        ];
+        out.push_str(
+            &fields
+                .iter()
+                .map(|field| csv_field(field))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push('\n');
+    }
+    UsageCsv {
+        content: out,
+        row_count: rows.len() as i64,
+        truncated: rows.len() > CSV_MAX_ROWS,
     }
 }
 
@@ -988,6 +1152,8 @@ mod tests {
             source_label: "route_proxy".to_string(),
             metadata_json: r#"{"path":"/v1/messages","status":200,"success":true,"upstream_model":"claude-opus-5"}"#.to_string(),
             created_at: format!("2026-08-19T14:{:02}:00Z", index % 60),
+            duration_ms: None,
+            ttft_ms: None,
             input_tokens: Some(100),
             output_tokens: Some(10),
             cache_tokens: None,
@@ -1095,6 +1261,8 @@ mod tests {
             path: None,
             status: None,
             success: true,
+            duration_ms: None,
+            ttft_ms: None,
             input_tokens: 100,
             output_tokens: 10,
             cache_write_tokens: 2,
@@ -1393,6 +1561,8 @@ mod tests {
             source_label: "route_proxy".to_string(),
             metadata_json: r#"{"path":"/v1/messages","status":200,"success":true,"upstream_model":"claude-opus-5"}"#.to_string(),
             created_at: "2026-08-19T14:04:50Z".to_string(),
+            duration_ms: None,
+            ttft_ms: None,
             // Deliberately different from the session entry so the field
             // precedence is observable.
             input_tokens: Some(999),
@@ -1886,5 +2056,56 @@ mod tests {
 
         assert!(series.buckets.is_empty());
         assert!(series.by_model.is_empty());
+    }
+
+    #[test]
+    fn csv_serialization_quotes_fields_and_never_exports_secrets() {
+        let mut row = row_with(UsageRowSource::ProxyOnly, "claude", "m,\"x\"\nq", None, 100);
+        row.output_tokens = 50;
+        row.cache_read_tokens = 7;
+        row.cache_write_tokens = 3;
+        row.cost_micros = 1_250_000;
+        row.price_source = Some("upstream".to_string());
+        row.duration_ms = Some(1200);
+        row.ttft_ms = Some(200);
+        row.metadata_json = Some(r#"{"api_key":"sk-synthetic-secret","body":"private"}"#.into());
+
+        let csv = serialize_usage_csv(&[row]);
+        assert!(csv.content.starts_with('\u{feff}'));
+        assert!(csv.content.contains("\"m,\"\"x\"\"\nq\""));
+        assert!(!csv.content.contains("sk-synthetic-secret"));
+        assert!(!csv.content.contains("private"));
+        assert_eq!(csv.row_count, 1);
+        assert!(!csv.truncated);
+        assert!(csv.content.contains(",1200,200\n"));
+    }
+
+    #[test]
+    fn speed_stats_exclude_transcripts_failures_and_zero_output() {
+        let mut good = row_with(UsageRowSource::Matched, "claude", "m", None, 10);
+        good.duration_ms = Some(1000);
+        good.ttft_ms = Some(200);
+        good.output_tokens = 80;
+        let mut transcript = row_with(UsageRowSource::SessionOnly, "claude", "m", None, 10);
+        transcript.duration_ms = Some(1000);
+        transcript.ttft_ms = Some(1);
+        let mut failed = row_with(UsageRowSource::ProxyOnly, "claude", "m", None, 10);
+        failed.success = false;
+        failed.duration_ms = Some(1000);
+        failed.ttft_ms = Some(1);
+        let mut no_output = row_with(UsageRowSource::ProxyOnly, "claude", "m", None, 10);
+        no_output.duration_ms = Some(1000);
+        no_output.ttft_ms = Some(100);
+        no_output.output_tokens = 0;
+
+        let stats = speed_stats(&[good, transcript, failed, no_output]);
+        // A request with no output still has a valid TTFT sample; only the TPS
+        // sample needs a positive generation window and output tokens.
+        assert_eq!(stats.ttft_sample_count, 2);
+        assert_eq!(stats.ttft_p50_ms, Some(200));
+        assert_eq!(stats.ttft_p95_ms, Some(200));
+        assert_eq!(stats.tps_sample_count, 1);
+        // 80 tokens / 0.8s = 100 tok/s = 100_000 milli-tok/s.
+        assert_eq!(stats.tps_p50_milli, Some(100_000));
     }
 }

@@ -150,7 +150,7 @@ describe("TrafficScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Simulate traffic" }));
     expect(screen.getByRole("status")).toHaveTextContent("Simulation mode");
     expect(screen.queryByText("Simulated requests")).not.toBeInTheDocument();
-    expect(within(hub).getByText("Simulation mode").parentElement).toHaveTextContent("6");
+    expect(within(hub).getByText("Simulation mode").parentElement).toHaveTextContent("1");
     expect(within(hub).getByText("Online")).toBeInTheDocument();
   });
 
@@ -180,31 +180,34 @@ describe("TrafficScreen", () => {
     const { container } = mount();
     await waitFor(() => expect(container.querySelector("[data-active-pair='zcode:account-6']")).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Simulate traffic" }));
+    // Simulation owns the canvas: live paths are suppressed while it runs.
     expect(container.querySelector("[data-active-pair='zcode:account-6']")).not.toBeInTheDocument();
     const incoming = { ...attempt, request_id: "new-live-request", attempt_id: "new-live-attempt", client_key: "workbuddy", credential_id: "account-7", credential_name: "Account 7" };
     act(() => onEvent?.({ epoch: "test-runtime", sequence: 2, action: "started", attempt: incoming }));
     expect(container.querySelector("[data-active-pair='workbuddy:account-7']")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Simulation controls")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Stop simulation" }));
     expect(container.querySelector("[data-active-pair='zcode:account-6']")).toBeInTheDocument();
     expect(container.querySelector("[data-active-pair='workbuddy:account-7']")).toBeInTheDocument();
-    expect(container.querySelector("[data-active-pair='zcode:account-0']")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Simulation controls")).not.toBeInTheDocument();
   });
 
-  it("changes simulated routes over time and releases its timer when stopped", async () => {
+  it("advances simulated charges over time and releases its timer when stopped", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { container } = mount();
     await screen.findByText("WorkBuddy");
     const idleTimers = vi.getTimerCount();
     fireEvent.click(screen.getByRole("button", { name: "Simulate traffic" }));
-    expect(container.querySelector("[data-active-pair='zcode:account-0']")).toBeInTheDocument();
+    const controls = screen.getByLabelText("Simulation controls");
+    expect(controls).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
-    expect(container.querySelector("[data-active-pair='zcode:account-1']")).toBeInTheDocument();
-    expect(container.querySelector("[data-active-pair='zcode:account-0']")).not.toBeInTheDocument();
+    // The stateful simulation settles charges on its own logical clock.
+    expect(container.querySelectorAll(".traffic-simulation-charge").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Stop simulation" }));
     expect(vi.getTimerCount()).toBe(idleTimers);
     await act(async () => { await vi.advanceTimersByTimeAsync(3600); });
-    expect(container.querySelectorAll(".traffic-dot")).toHaveLength(0);
+    expect(container.querySelectorAll(".traffic-simulation-charge")).toHaveLength(0);
   });
 
   it("can demonstrate routes without a native host or configured accounts and does not persist simulation", async () => {

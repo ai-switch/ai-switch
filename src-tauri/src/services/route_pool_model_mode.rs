@@ -14,6 +14,28 @@
 /// Shared prefix for every official account in the pool.
 pub(crate) const OFFICIAL_MODEL_PREFIX: &str = "official";
 
+/// Subscription accounts are grouped by vendor, not collapsed into one
+/// `official` bucket: a Claude subscription and a Codex subscription must not
+/// compete for the same `official/` model entries.
+pub(crate) fn official_model_prefix(provider: &str) -> String {
+    let prefix = sanitize_prefix(provider);
+    if prefix.is_empty() {
+        return OFFICIAL_MODEL_PREFIX.to_string();
+    }
+    prefix.to_ascii_lowercase()
+}
+
+/// Subscription vendor prefixes that API-account display names must not
+/// collide with.
+pub(crate) const SUBSCRIPTION_VENDOR_PREFIXES: &[&str] = &["openai", "claude", "grok", "gemini"];
+
+pub(crate) fn is_subscription_vendor_prefix(prefix: &str) -> bool {
+    let prefix = prefix.trim();
+    SUBSCRIPTION_VENDOR_PREFIXES
+        .iter()
+        .any(|vendor| prefix.eq_ignore_ascii_case(vendor))
+}
+
 /// Longest account prefix we emit. Model ids end up as JSON object keys (ZCode)
 /// and `slug` values (Codex catalog), and a 200-character account name would
 /// make the picker unreadable long before it broke anything.
@@ -71,10 +93,10 @@ pub(crate) fn account_model_prefix(display_name: &str, credential_id: &str) -> S
     if sanitized.is_empty() {
         return format!("acct-{}", short_id(credential_id, FALLBACK_PREFIX_CHARS));
     }
-    if sanitized.eq_ignore_ascii_case(OFFICIAL_MODEL_PREFIX) {
-        // The reserved prefix outranks an account that happens to be called
-        // "official": losing one account's plain name is recoverable, losing the
-        // whole official group's addressability is not.
+    if is_subscription_vendor_prefix(&sanitized) {
+        // A vendor prefix must never be hijacked by an API account whose name
+        // happens to match: losing one relay's plain name is recoverable,
+        // losing the whole subscription group's addressability is not.
         return with_collision_suffix(&sanitized, credential_id);
     }
     sanitized
@@ -137,9 +159,11 @@ pub(crate) fn split_prefixed_model(model: &str) -> Option<(&str, &str)> {
     Some((prefix, rest))
 }
 
-/// Whether this prefix addresses the official group rather than one account.
-pub(crate) fn is_official_model_prefix(prefix: &str) -> bool {
-    prefix.trim().eq_ignore_ascii_case(OFFICIAL_MODEL_PREFIX)
+/// Whether a prefix addresses a subscription vendor group rather than one API
+/// account. The vendor itself is the prefix (`openai/`, `claude/`, ...).
+pub(crate) fn is_official_model_prefix(prefix: &str, official_provider: &str) -> bool {
+    let prefix = prefix.trim();
+    !prefix.is_empty() && prefix.eq_ignore_ascii_case(&official_model_prefix(official_provider))
 }
 
 /// Vendor tag we put on the model ids handed to clients whose picker would
@@ -262,20 +286,15 @@ mod tests {
     }
 
     #[test]
-    fn the_reserved_official_prefix_outranks_an_account_called_official() {
-        assert_eq!(
-            account_model_prefix("official", "abcdef1234"),
-            "official-abcdef"
-        );
-        assert_eq!(
-            account_model_prefix("Official", "abcdef1234"),
-            "Official-abcdef"
-        );
-        // …and that account is then only addressable in its suffixed form, so a
-        // bare `official/` request still reaches the official group.
-        let accepted = accepted_prefixes("official", "abcdef1234");
-        assert!(accepted.contains(&"official-abcdef".to_string()));
-        assert!(!accepted.iter().any(|prefix| prefix == "official"));
+    fn vendor_prefixes_outrank_an_account_with_the_same_name() {
+        for vendor in SUBSCRIPTION_VENDOR_PREFIXES {
+            assert_eq!(
+                account_model_prefix(vendor, "abcdef1234"),
+                format!("{vendor}-abcdef")
+            );
+            let accepted = accepted_prefixes(vendor, "abcdef1234");
+            assert!(!accepted.iter().any(|prefix| prefix.eq_ignore_ascii_case(vendor)));
+        }
     }
 
     #[test]
@@ -324,10 +343,19 @@ mod tests {
     }
 
     #[test]
-    fn the_official_prefix_is_matched_case_insensitively() {
-        assert!(is_official_model_prefix("official"));
-        assert!(is_official_model_prefix(" OFFICIAL "));
-        assert!(!is_official_model_prefix("official-abcdef"));
+    fn the_vendor_prefix_is_matched_case_insensitively() {
+        assert!(is_official_model_prefix("openai", "openai"));
+        assert!(is_official_model_prefix(" CLAUDE ", "claude"));
+        assert!(is_official_model_prefix("GROK", "grok"));
+        assert!(!is_official_model_prefix("claude", "openai"));
+        assert!(!is_official_model_prefix("official", "openai"));
+    }
+
+    #[test]
+    fn official_prefix_comes_from_the_provider() {
+        assert_eq!(official_model_prefix("openai"), "openai");
+        assert_eq!(official_model_prefix("claude"), "claude");
+        assert_eq!(official_model_prefix(""), "official");
     }
 
     /// Only our own tag is peeled. Aggregate mode sends `AISwitch:<model>` and

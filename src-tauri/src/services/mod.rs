@@ -25,7 +25,20 @@ pub mod model_image_input;
 pub mod model_pricing;
 pub mod notification_service;
 pub mod official_agent_identity_service;
+pub mod pii_model;
+pub mod privacy_mask_service;
 pub mod platform_capability_service;
+pub mod builtin_plugins;
+pub mod failure_rules;
+pub mod gemini_client_setup;
+pub mod plugin_actions;
+pub mod plugin_contract;
+pub mod plugin_host;
+pub mod plugin_js_host;
+pub mod plugin_middleware;
+pub mod official_quota;
+pub mod plugin_service;
+pub mod staged_oauth;
 pub mod proxy_service;
 pub mod remote_probe;
 pub(crate) mod request_compression;
@@ -73,5 +86,6 @@ pub mod web_service;
 pub mod direct_mode_auth;
 
 pub mod direct_mode_service;
+pub mod direct_mode_targets;
 
 pub mod responses_plaintext_reasoning;

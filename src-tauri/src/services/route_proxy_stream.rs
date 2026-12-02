@@ -1254,6 +1254,22 @@ mod tests {
     }
 
     #[test]
+    fn stream_disconnect_cleans_request_state() {
+        // B4: a client disconnect after a partial stream leaves no continuation
+        // state behind and does not fabricate a completed usage record.
+        let mut observer = StreamObserver::new(1024, true);
+        observer.observe(
+            br#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}
+
+"#,
+        );
+        let outcome = observer.finish();
+        assert!(outcome.disconnected_before_completion);
+        assert_eq!(outcome.continuation, StreamContinuationState::default());
+        assert!(outcome.usage.input_tokens.is_none());
+    }
+
+    #[test]
     fn observer_merges_usage_across_frames_like_the_buffered_parser() {
         let mut observer = StreamObserver::new(1024, true);
         observer.observe(

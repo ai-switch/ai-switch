@@ -19,6 +19,7 @@ vi.mock("../src/lib/api/client", () => ({
   updateClaudeAccountSlotMappings: vi.fn(),
   getCodexLoginState: vi.fn(),
   getClientDirectModes: vi.fn(),
+  configureGeminiClient: vi.fn(async () => {}),
   getRoutePool: vi.fn(),
   getRouteProxyKey: vi.fn(),
   getRouteProxyStatus: vi.fn(),
@@ -196,6 +197,17 @@ function setup(
 }
 
 describe("ClientSetupScreen", () => {
+  it("keeps Trae IDE manual-only and never claims an automatic write", async () => {
+    setup();
+    const card = await screen.findByTestId("client-card-trae");
+    const checkbox = within(card).getByRole("checkbox", { name: "Trae IDE（手动配置）" });
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    expect(await screen.findByRole("dialog", { name: "Trae IDE 需要手动配置" })).toBeTruthy();
+    expect(screen.getByText(/不会写入配置或标记为已配置/)).toBeTruthy();
+    expect(vi.mocked(writeRouteProxyConfigs)).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRouteProxyStatus).mockResolvedValue({

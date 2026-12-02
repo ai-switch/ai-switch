@@ -62,6 +62,28 @@ vi.mock("../src/lib/api/client", () => ({
   openRouteProxyHttpsCertificateDirectory: vi.fn(),
   getUsageHistoryStorage: vi.fn(),
   compactUsageHistory: vi.fn(),
+  getPrivacyMaskInsights: vi.fn(async () => []),
+  listBuiltinPlugins: vi.fn(async () => []),
+  listPluginPacks: vi.fn(async () => []),
+  getPluginPackDetail: vi.fn(async () => ({ summary: {}, manifest: {}, advisory_hash_mismatch: false })),
+  installPluginPackUrl: vi.fn(async () => ({})),
+  setPluginPackEnabled: vi.fn(async () => {}),
+  uninstallPluginPack: vi.fn(async () => {}),
+  getPiiModelStatus: vi.fn(async () => ({
+    installed: false,
+    runtime_available: false,
+    download: "idle",
+    message: "PII 模型未安装",
+  })),
+  startPiiModelDownload: vi.fn(async () => {}),
+  cancelPiiModelDownload: vi.fn(async () => {}),
+  deletePiiModel: vi.fn(async () => {}),
+  warmPiiModel: vi.fn(async () => ({
+    installed: false,
+    runtime_available: false,
+    download: "idle",
+    message: "PII 模型未安装",
+  })),
 }));
 vi.mock("../src/lib/transport", () => ({
   isDesktop: vi.fn(() => true),

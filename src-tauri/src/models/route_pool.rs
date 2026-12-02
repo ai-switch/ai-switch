@@ -86,6 +86,10 @@ pub struct ProxyRequestRow {
     pub source_label: String,
     pub metadata_json: String,
     pub created_at: String,
+    /// Whole-request wall time on the proxy side; NULL on transcript-only rows.
+    pub duration_ms: Option<i64>,
+    /// Time to the first real output frame; NULL when no content was produced.
+    pub ttft_ms: Option<i64>,
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cache_tokens: Option<i64>,

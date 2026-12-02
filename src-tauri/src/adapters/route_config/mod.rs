@@ -1,6 +1,10 @@
+mod agy;
+mod claude_model_picker;
 mod client_home;
 mod codex;
 mod deepseek_harness;
+pub(crate) mod gemini_env;
+mod third_party_agents;
 mod hermes;
 mod json_agent;
 mod openclaw;
@@ -191,6 +195,18 @@ pub trait TargetAdapter: Send + Sync {
     /// Whether the client needs the pool's advertised model list written into
     /// its config because it cannot discover models itself.
     fn requires_client_models(&self) -> bool;
+    /// Secondary target rows that must be written in the same group.
+    fn companion_target_keys(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Whether this target appears in the setup page's client list.
+    fn visible_in_setup(&self) -> bool {
+        true
+    }
+    /// Dialect used when this target is selected for direct mode.
+    fn direct_api_interface_format(&self) -> &'static str {
+        ""
+    }
     fn platform(&self) -> PlatformId;
     fn resolve_path(&self, home: &Path) -> PathBuf;
     fn resolve_path_with_context(&self, home: &Path, _paths: &RouteConfigPathContext) -> PathBuf {
@@ -215,6 +231,11 @@ impl TargetAdapterRegistry {
         Self {
             adapters: vec![
                 Arc::new(CodexAdapter),
+                Arc::new(third_party_agents::PiAdapter),
+                Arc::new(third_party_agents::KimiCodeAdapter),
+                Arc::new(third_party_agents::MiniMaxAgentAdapter),
+                Arc::new(agy::AgyAdapter),
+                Arc::new(agy::AgyLauncherAdapter),
                 Arc::new(JsonAgentAdapter::claude()),
                 Arc::new(JsonAgentAdapter::gemini()),
                 Arc::new(JsonAgentAdapter::grok()),
@@ -263,7 +284,7 @@ impl TargetAdapterRegistry {
     pub fn clients_for_platform(&self, platform: PlatformId) -> Vec<ClientTargetDescriptor> {
         self.adapters
             .iter()
-            .filter(|adapter| adapter.platform() == platform)
+            .filter(|adapter| adapter.platform() == platform && adapter.visible_in_setup())
             .map(|adapter| ClientTargetDescriptor {
                 client_key: adapter.client_key().to_string(),
                 display_name: adapter.client_display_name().to_string(),
@@ -776,12 +797,14 @@ api_key = "legacy-key"
                 "duplicate target_key: {}",
                 adapter.target_key()
             );
-            assert!(
-                client_platform_pairs.insert((adapter.client_key(), adapter.platform())),
-                "duplicate (client_key, platform): {} {:?}",
-                adapter.client_key(),
-                adapter.platform()
-            );
+            if adapter.visible_in_setup() {
+                assert!(
+                    client_platform_pairs.insert((adapter.client_key(), adapter.platform())),
+                    "duplicate selectable (client_key, platform): {} {:?}",
+                    adapter.client_key(),
+                    adapter.platform()
+                );
+            }
             assert!(
                 !adapter.client_display_name().is_empty(),
                 "empty display name: {}",
@@ -831,6 +854,9 @@ api_key = "legacy-key"
                 .collect::<Vec<_>>(),
             vec![
                 "codex",
+                "pi",
+                "kimi_code",
+                "minimax_agent",
                 "zcode",
                 "deepseek_harness",
                 "deepseek_harness_desktop",
@@ -880,6 +906,102 @@ api_key = "legacy-key"
         // Exactly one native client per platform: the write dialog default-checks
         // every `native` client, so a second one would silently double-write.
         assert_eq!(claude.iter().filter(|client| client.native).count(), 1);
+    }
+
+
+    #[test]
+    fn new_agent_clients_write_native_provider_configs_without_touching_other_settings() {
+        let registry = TargetAdapterRegistry::new();
+        let with_models = RouteConfigInput {
+            client_models: vec![
+                ClientModel {
+                    id: "gpt-6.2-astra".to_string(),
+                    context_window: 262_144,
+                    max_output_tokens: 65_536,
+                    reasoning_levels: vec!["low".to_string(), "high".to_string()],
+                    supports_image_input: true,
+                },
+                ClientModel {
+                    id: "claude-sonnet-5".to_string(),
+                    context_window: 200_000,
+                    max_output_tokens: 32_000,
+                    reasoning_levels: Vec::new(),
+                    supports_image_input: false,
+                },
+            ],
+            ..input()
+        };
+
+        let pi = registry.by_client_and_platform("pi", PlatformId::Codex).unwrap();
+        assert_eq!(pi.resolve_path(Path::new("/home/user")), Path::new("/home/user/.pi/agent/models.json"));
+        let pi_json: serde_json::Value = serde_json::from_slice(
+            &pi.render(
+                Path::new("models.json"),
+                Some(br#"{"providers":{"other":{"api":"openai-completions"}},"keep":true}"#),
+                &with_models,
+            ).unwrap(),
+        ).unwrap();
+        assert_eq!(pi_json["keep"], true);
+        assert_eq!(pi_json["providers"]["ai-switch"]["apiKey"], ROUTE_PROXY_KEY);
+        assert_eq!(pi_json["providers"]["ai-switch"]["models"][0]["id"], "gpt-6.2-astra");
+        assert_eq!(pi_json["providers"]["ai-switch"]["models"][0]["contextWindow"], 262144);
+
+        let kimi = registry.by_client_and_platform("kimi_code", PlatformId::Codex).unwrap();
+        assert_eq!(kimi.resolve_path(Path::new("/home/user")), Path::new("/home/user/.kimi/config.toml"));
+        let kimi_text = String::from_utf8(kimi.render(
+            Path::new("config.toml"),
+            Some(b"# keep comment\n[services.moonshot_search]\nbase_url = \"https://search.example\"\n"),
+            &with_models,
+        ).unwrap()).unwrap();
+        let kimi_doc = kimi_text.parse::<toml::Value>().unwrap();
+        assert!(kimi_text.contains("# keep comment"));
+        assert_eq!(kimi_doc["providers"]["ai-switch"]["type"].as_str(), Some("openai_legacy"));
+        assert_eq!(kimi_doc["providers"]["ai-switch"]["api_key"].as_str(), Some(ROUTE_PROXY_KEY));
+        assert_eq!(kimi_doc["default_model"].as_str(), Some("ai-switch-gpt-6.2-astra"));
+
+        let minimax = registry.by_client_and_platform("minimax_agent", PlatformId::Codex).unwrap();
+        assert_eq!(minimax.resolve_path(Path::new("/home/user")), Path::new("/home/user/.mini-agent/config/config.yaml"));
+        let minimax_yaml: serde_yaml::Value = serde_yaml::from_slice(&minimax.render(
+            Path::new("config.yaml"),
+            Some(b"workspace_dir: ./work\nmax_steps: 5\n"),
+            &with_models,
+        ).unwrap()).unwrap();
+        assert_eq!(minimax_yaml["workspace_dir"].as_str(), Some("./work"));
+        assert_eq!(minimax_yaml["provider"].as_str(), Some("openai"));
+        assert_eq!(minimax_yaml["api_key"].as_str(), Some(ROUTE_PROXY_KEY));
+        assert_eq!(minimax_yaml["model"].as_str(), Some("gpt-6.2-astra"));
+    }
+
+    #[test]
+    fn agy_writes_supported_settings_and_a_credentialed_launcher_as_companion() {
+        let registry = TargetAdapterRegistry::new();
+        let agy = registry.by_client_and_platform("agy", PlatformId::Gemini).expect("AGY adapter");
+        assert!(!agy.native());
+        assert_eq!(agy.companion_target_keys(), &["agy_launcher"]);
+        let mut plan = input();
+        plan.client_models.push(ClientModel {
+            id: "gemini-pro".into(), context_window: 200_000, max_output_tokens: 32_000,
+            reasoning_levels: Vec::new(), supports_image_input: true,
+        });
+        let path = Path::new("settings.json");
+        let bytes = agy.render(path, Some(br#"{"colorScheme":"tokyo night","customModelsConfig":{"customModels":{"personal":{"modelName":"keep"}}}}"#), &plan).unwrap();
+        let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(root["modelProvider"], "gemini");
+        assert_eq!(root["colorScheme"], "tokyo night");
+        assert_eq!(root["customModelsConfig"]["customModels"]["personal"]["modelName"], "keep");
+        assert_eq!(root["customModelsConfig"]["customModels"]["ai-switch-gemini-pro"]["modelName"], format!("gemini-api://{BASE_URL}/models/gemini-pro"));
+        assert!(!String::from_utf8(bytes).unwrap().contains(ROUTE_PROXY_KEY));
+        let launcher = registry.by_target_key("agy_launcher").unwrap();
+        assert!(!launcher.visible_in_setup());
+        let script = String::from_utf8(launcher.render(Path::new("ai-switch.ps1"), None, &plan).unwrap()).unwrap();
+        assert!(script.contains("$env:GEMINI_API_KEY ="));
+        assert!(script.contains(ROUTE_PROXY_KEY));
+        assert!(script.contains("$env:GOOGLE_GEMINI_BASE_URL ="));
+        assert!(script.contains("& agy @args"));
+        let unix_script = String::from_utf8(launcher.render(Path::new("ai-switch.sh"), None, &plan).unwrap()).unwrap();
+        assert!(unix_script.contains("export GEMINI_API_KEY="));
+        assert!(unix_script.contains("exec agy \"$@\""));
+        assert!(launcher.render(Path::new("ai-switch.sh"), Some(b"# user script\necho keep"), &plan).is_err());
     }
 
     #[test]

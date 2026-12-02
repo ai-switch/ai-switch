@@ -53,6 +53,11 @@ impl TargetRepository {
             ("opencode", "opencode", "OpenCode"),
             ("openclaw", "openclaw", "OpenClaw"),
             ("hermes", "hermes", "Hermes"),
+            ("pi", "codex", "Pi"),
+            ("kimi_code", "codex", "Kimi Code"),
+            ("minimax_agent", "codex", "MiniMax Agent"),
+            ("agy", "gemini", "Antigravity CLI (AGY)"),
+            ("agy_launcher", "gemini", "Antigravity CLI launcher"),
         ];
 
         for (index, (key, platform, display_name)) in defaults.iter().enumerate() {

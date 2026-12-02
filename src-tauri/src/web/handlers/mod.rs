@@ -13,7 +13,13 @@ use crate::core::terminals::{
 use crate::core::usage_history::{
     clear_response_bodies_core, compact_usage_history_core, get_usage_history_storage_core,
 };
-use crate::core::usage_overview::get_usage_overview_core;
+use crate::core::quota_overview::get_quota_overview_core;
+use crate::core::subscription_login::{
+    detect_subscription_login as detect_subscription_login_core, import_subscription_login_core,
+    SubscriptionVendor,
+};
+use crate::core::traffic_replay::{get_traffic_replay_events_core, TrafficReplayCursor};
+use crate::core::usage_overview::{export_usage_csv_core, get_usage_overview_core};
 use crate::core::usage_stats::{
     get_model_price_configs_core, get_session_usage_stats_core, reload_model_price_overrides_core,
     save_model_price_configs_core,
@@ -45,6 +51,11 @@ use crate::models::settings::AppSettings;
 use crate::services::agent_launch_service::AgentLaunchService;
 use crate::services::batch_service::BatchService;
 use crate::services::config_write_service::ConfigWriteCoordinator;
+use crate::services::pii_model::pii_model_runtime;
+use crate::services::privacy_mask_service::privacy_mask_insights;
+use crate::services::staged_oauth::{staged_oauth_runtime, StartStagedOAuthInput};
+use crate::services::plugin_service::PluginService;
+use crate::services::builtin_plugins;
 use crate::services::disk_space_service::DiskSpaceService;
 use crate::services::external_client_import_service;
 use crate::services::import_service::{ExampleJsonImportRequest, ImportService};
@@ -109,6 +120,23 @@ pub fn is_sensitive_command(command: &str) -> bool {
             // Rewrites the entire database file under an exclusive lock: a paired
             // phone should not be able to stall the desktop app for seconds.
             | "compact_usage_history"
+            // Full-history export: a paired phone should not be able to pull
+            // the entire usage/account history through a management command.
+            | "export_usage_csv"
+            | "import_subscription_login"
+            | "restore_native_config"
+            | "start_pii_model_download"
+            | "cancel_pii_model_download"
+            | "delete_pii_model"
+            | "get_privacy_mask_insights"
+            | "get_traffic_replay_events"
+            | "install_plugin_pack_url"
+            | "uninstall_plugin_pack"
+            | "set_plugin_pack_enabled"
+            | "start_subscription_oauth"
+            | "get_subscription_oauth_status"
+            | "cancel_subscription_oauth"
+            | "configure_gemini_client"
             // Deletes stored response previews: a bulk mutation of the host's
             // database that a remote browser has no business triggering.
             | "clear_usage_response_bodies"
@@ -601,6 +629,150 @@ pub async fn dispatch_command(
                 .and_then(|value| i32::try_from(value).ok());
             to_value(
                 get_usage_overview_core(&state.pool, since, page, page_size, utc_offset_minutes)
+                    .await
+                    .map_err(to_error)?,
+            )
+        }
+        "start_subscription_oauth" => {
+            let input = parse_arg::<StartStagedOAuthInput>(&args, "input")?;
+            to_value(staged_oauth_runtime().start(input).map_err(|message| command_error(
+                "oauth.start_failed", message,
+            ))?)
+        }
+        "get_subscription_oauth_status" => {
+            let session_id = required_string_arg(&args, "session_id")?;
+            to_value(staged_oauth_runtime().status(&session_id).map_err(|message| command_error(
+                "oauth.session_not_found", message,
+            ))?)
+        }
+        "cancel_subscription_oauth" => {
+            let session_id = required_string_arg(&args, "session_id")?;
+            to_value(staged_oauth_runtime().cancel(&session_id).map_err(|message| command_error(
+                "oauth.session_not_found", message,
+            ))?)
+        }
+        "configure_gemini_client" => {
+            let base_url = required_string_arg(&args, "base_url")?;
+            let api_key = required_string_arg(&args, "api_key")?;
+            let home = directories::BaseDirs::new()
+                .map(|dirs| dirs.home_dir().to_path_buf())
+                .ok_or_else(|| command_error("filesystem.gemini_client_config", "home unavailable".to_string()))?;
+            to_value(crate::services::gemini_client_setup::write_gemini_client_config(
+                &home, &base_url, &api_key,
+            ).map_err(to_error)?)
+        }
+        "list_plugin_packs" => to_value(PluginService::list(&state.paths).map_err(to_error)?),
+        "get_plugin_pack_detail" => {
+            let id = required_string_arg(&args, "id")?;
+            to_value(PluginService::get_detail(&state.paths, &id).map_err(to_error)?)
+        }
+        "install_plugin_pack_url" => {
+            let url = required_string_arg(&args, "url")?;
+            let advisory_hash = optional_string_arg(&args, "advisoryHash")?;
+            // Download happens on the server host only; no browser filesystem.
+            let bytes = crate::services::plugin_service::download_pack_bytes(&url)
+                .await
+                .map_err(to_error)?;
+            let temp = tempfile::NamedTempFile::new().map_err(|error| command_error(
+                "filesystem.plugin_pack_download",
+                error.to_string(),
+            ))?;
+            std::fs::write(temp.path(), &bytes).map_err(|error| command_error(
+                "filesystem.plugin_pack_download",
+                error.to_string(),
+            ))?;
+            to_value(PluginService::install_zip(&state.paths, temp.path(), advisory_hash.as_deref()).map_err(to_error)?)
+        }
+        "uninstall_plugin_pack" => {
+            let id = required_string_arg(&args, "id")?;
+            to_value(PluginService::uninstall(&state.paths, &id).map_err(to_error)?)
+        }
+        "set_plugin_pack_enabled" => {
+            let id = required_string_arg(&args, "id")?;
+            let enabled = args.get("enabled").and_then(Value::as_bool).ok_or_else(|| missing_argument("enabled"))?;
+            to_value(PluginService::set_enabled(&state.paths, &id, enabled).map_err(to_error)?)
+        }
+        "list_enabled_plugin_presets" => {
+            to_value(PluginService::list_enabled_presets(&state.paths).map_err(to_error)?)
+        }
+        "list_builtin_plugins" => to_value(builtin_plugins::list()),
+        "get_traffic_replay_events" => {
+            let since = required_string_arg(&args, "since")?;
+            let until = required_string_arg(&args, "until")?;
+            let cursor = args
+                .get("cursor")
+                .filter(|value| !value.is_null())
+                .map(|value| serde_json::from_value::<TrafficReplayCursor>(value.clone()))
+                .transpose()
+                .map_err(|error| invalid_argument("cursor", Some(error.to_string())))?;
+            let limit = optional_i64_arg(&args, "limit")?;
+            to_value(
+                get_traffic_replay_events_core(&state.pool, since, until, cursor, limit)
+                    .await
+                    .map_err(to_error)?,
+            )
+        }
+        "get_privacy_mask_insights" => {
+            let limit = optional_i64_arg(&args, "limit")?.unwrap_or(50);
+            to_value(privacy_mask_insights(&state.pool, limit).await.map_err(to_error)?)
+        }
+        "get_pii_model_status" => to_value(pii_model_runtime().status(&state.paths).await),
+        "warm_pii_model" => to_value(pii_model_runtime().warm(&state.paths).await.map_err(to_error)?),
+        "start_pii_model_download" => {
+            let mirror = optional_string_arg(&args, "mirror")?;
+            to_value(
+                pii_model_runtime()
+                    .downloads()
+                    .start(&state.paths, mirror.as_deref())
+                    .await
+                    .map_err(to_error)?,
+            )
+        }
+        "cancel_pii_model_download" => {
+            pii_model_runtime().downloads().cancel();
+            to_value(json!({}))
+        }
+        "delete_pii_model" => to_value(
+            pii_model_runtime()
+                .delete(&state.paths)
+                .await
+                .map_err(to_error)?,
+        ),
+        "get_quota_overview" => to_value(get_quota_overview_core(&state.pool).await.map_err(to_error)?),
+        "detect_subscription_login" => {
+            let vendor = parse_arg::<SubscriptionVendor>(&args, "vendor")?;
+            to_value(detect_subscription_login_core(vendor).map_err(to_error)?)
+        }
+        "import_subscription_login" => {
+            let vendor = parse_arg::<SubscriptionVendor>(&args, "vendor")?;
+            let batch_name = required_string_arg(&args, "batchName")?;
+            let path = optional_string_arg(&args, "path")?;
+            to_value(
+                import_subscription_login_core(&state.pool, vendor, &batch_name, path.as_deref())
+                    .await
+                    .map_err(to_error)?,
+            )
+        }
+        "restore_native_config" => {
+            let target_key = required_string_arg(&args, "targetKey")?;
+            to_value(
+                ConfigWriteCoordinator::restore_native(
+                    &state.paths,
+                    &state.pool,
+                    &state.config_writes,
+                    &target_key,
+                )
+                .await
+                .map_err(to_error)?,
+            )
+        }
+        "export_usage_csv" => {
+            let since = optional_string_arg(&args, "since")?;
+            let until = optional_string_arg(&args, "until")?;
+            let utc_offset_minutes = optional_i64_arg(&args, "utc_offset_minutes")?
+                .and_then(|value| i32::try_from(value).ok());
+            to_value(
+                export_usage_csv_core(&state.pool, since, until, utc_offset_minutes)
                     .await
                     .map_err(to_error)?,
             )
@@ -1648,6 +1820,23 @@ mod tests {
                     .contains("1 MiB"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn export_usage_csv_dispatch_is_sensitive_and_bounded() {
+        let test = test_state().await;
+        assert!(is_sensitive_command("export_usage_csv"));
+        let error = dispatch_command(
+            test.state.clone(),
+            "export_usage_csv",
+            json!({ "since": "last tuesday" }),
+        )
+        .await
+        .expect_err("invalid timestamp must be rejected");
+        assert!(format!("{error:?}").contains("RFC 3339"));
+        // The success path is covered by serialize_usage_csv's pure unit test;
+        // dispatching an unbounded export here would scan the host's real
+        // transcript corpus, which tests must not do.
     }
 
     #[cfg(not(feature = "desktop"))]

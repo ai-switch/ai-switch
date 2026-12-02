@@ -27,6 +27,17 @@ These screenshots show the current interface with demo account data. The live ro
 - Web Service settings with token-protected HTTP access
 - Public HTTPS entry published over the host's Tailscale Funnel, with mobile pairing
 
+## Recently Synced Capabilities (otools-ai-switch v0.6.2 baseline)
+
+These capabilities are synced into the standalone build. The desktop app and the standalone server share the same Rust services; a remote browser can only operate on files and login state on the server host. The v0.6.3 increment additionally includes configurable balance/sound traffic simulation, Pi/Kimi Code/MiniMax Agent/AGY config writers, vendor-prefixed subscription model groups, and manual-only Trae IDE setup guidance.
+
+- Usage speed stats, session cumulative-usage de-duplication, and full-window CSV export; provider-aware official quota overview plus subscription login detection and explicit import.
+- Optional PII masking model (verified download, cancel, delete, status); masking audit stores placeholders only, never the original values.
+- Route plugin packs and pipeline contracts, restricted host capability whitelist, effect audit, failure rules, and traffic replay.
+- Supplier/agent setup components, Claude Code `/model` candidate generation, staged OAuth drafts, Gemini gateway ingress, and client setup guidance.
+
+Boundaries: external Tauri application plugins and route plugin packs remain two separate systems; new panels and some backend wiring keep the standalone build's original entry points. Live OAuth and client config writes still require follow-up adapters. See `docs/validation/2026-12-01-otools-v0.6.2-sync.md` for the evidence ledger.
+
 ## Platform Support
 
 | Platform | Route credentials and API routing | Native config writing | Official import and quota |
@@ -45,7 +56,7 @@ Native config writing uses safe direct writes: AI Switch prepares a snapshot bef
 
 ### Protocol Routing
 
-API route credentials for Codex and Claude can target four upstream dialects: `openai`, `openai-responses`, `anthropic`, and `gemini`. The Codex local entrypoint still speaks OpenAI Responses; the Claude local entrypoint still speaks Anthropic Messages. AI Switch bridges the two whenever the local entrypoint protocol and the upstream account protocol differ. The Gemini CLI local entrypoint stays Gemini native for now and only routes to `gemini` accounts.
+API route credentials for Codex and Claude can target four upstream dialects: `openai`, `openai-responses`, `anthropic`, and `gemini`. The Codex local entrypoint still speaks OpenAI Responses; the Claude local entrypoint still speaks Anthropic Messages. AI Switch bridges the two whenever the local entrypoint protocol and the upstream account protocol differ. The Gemini CLI local entrypoint now has a native Gemini ingress bridge: the model in the versioned resource path participates in routing and is converted through Chat to OpenAI-dialect upstreams. Other upstream dialects return an explicit error rather than silently degrading.
 
 ## Development
 

@@ -384,6 +384,7 @@ fn desired_models(members: &[SourceMember]) -> Vec<DesiredModel> {
             id: &member.id,
             display_name: &member.display_name,
             kind: &member.kind,
+            provider: &member.platform,
             config_json: &member.config_json,
         })
         .collect();

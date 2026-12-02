@@ -14,6 +14,7 @@ const CLIENTS: Record<string, AgentClientInfo> = {
   gemini_cli: { label: "Gemini CLI", color: "#4285f4", platform: "gemini" },
   gemini: { label: "Gemini", color: "#4285f4", platform: "gemini" },
   grok: { label: "Grok", color: "#475569", platform: "grok" },
+  cursor: { label: "Cursor IDE", color: "#111827" },
   opencode: { label: "OpenCode", color: "#a855f7", platform: "opencode" },
   openclaw: { label: "OpenClaw", color: "#ef4444", platform: "openclaw" },
   hermes: { label: "Hermes Agent", color: "#d69e35", platform: "hermes" },
@@ -25,6 +26,11 @@ const CLIENTS: Record<string, AgentClientInfo> = {
   codebuddy_cli: { label: "CodeBuddy CLI", color: "#0a6cff" },
   qoder_cli: { label: "Qoder CLI", color: "#7c4dff" },
   qoder_cn_cli: { label: "Qoder CN CLI", color: "#6a3fd6" },
+  agy: { label: "Antigravity CLI (AGY)", color: "#4285f4" },
+  pi: { label: "Pi", color: "#e36d40" },
+  kimi_code: { label: "Kimi Code", color: "#171717" },
+  minimax_agent: { label: "MiniMax Agent", color: "#e94467" },
+  trae: { label: "Trae IDE（手动配置）", color: "#f0644f" },
   unknown: { label: "Unknown client", color: "#64748b" },
 };
 

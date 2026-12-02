@@ -706,15 +706,21 @@ impl RouteConfigService {
             _ => Self::stored_write_client_keys(paths, platform).await,
         };
         if keys.is_empty() {
-            return Ok(vec![route_config_adapter(
+            return adapters_for_write(route_config_adapter(
                 &native_client_key(platform)?,
                 platform,
-            )?]);
+            )?);
         }
 
-        keys.iter()
+        let primary: Vec<Arc<dyn TargetAdapter>> = keys
+            .iter()
             .map(|key| route_config_adapter(key, platform))
-            .collect()
+            .collect::<Result<_, _>>()?;
+        let mut expanded = Vec::new();
+        for adapter in primary {
+            expanded.extend(adapters_for_write(adapter)?);
+        }
+        Ok(expanded)
     }
 
     /// Stored selection for this platform, or empty when absent, malformed, or
@@ -1261,6 +1267,36 @@ fn failed_client_outcome(target_key: &str, platform: &str, error: &AppError) -> 
         after_hash: None,
         error_code: Some(error.code().to_string()),
     }
+}
+
+/// A primary adapter may own secondary files (e.g. AGY's launcher). They are
+/// written and rolled back as one group; a user-owned companion file aborts the
+/// whole write before anything is changed.
+fn adapters_for_write(
+    primary: Arc<dyn TargetAdapter>,
+) -> Result<Vec<Arc<dyn TargetAdapter>>, AppError> {
+    let registry = TargetAdapterRegistry::new();
+    let mut adapters = vec![primary.clone()];
+    for key in primary.companion_target_keys() {
+        let companion = registry.by_target_key(key).ok_or_else(|| AppError::Validation {
+            code: "config.client_unavailable",
+            message: "A required companion config adapter is unavailable".to_string(),
+            details: Some(key.to_string()),
+            recoverable: false,
+        })?;
+        if companion.client_key() != primary.client_key()
+            || companion.platform() != primary.platform()
+        {
+            return Err(AppError::Validation {
+                code: "config.client_unavailable",
+                message: "Companion config adapter does not belong to this client".to_string(),
+                details: Some(key.to_string()),
+                recoverable: false,
+            });
+        }
+        adapters.push(companion);
+    }
+    Ok(adapters)
 }
 
 fn route_config_adapter(
@@ -3278,6 +3314,44 @@ command = "npx"
             "a deepseek-v4 upstream must get the max tier in its ladder: {}",
             rule_for("ds-flash")
         );
+    }
+
+    #[tokio::test]
+    async fn agy_settings_and_launcher_write_and_restore_as_one_group() {
+        let fixture = ServiceFixture::new().await;
+        seed_codex_pool_member(&fixture.pool, "gemini-pro").await;
+        let registry = TargetAdapterRegistry::new();
+        let settings_path = registry.by_target_key("agy").unwrap().resolve_path(&fixture.home);
+        let launcher_path = registry.by_target_key("agy_launcher").unwrap().resolve_path(&fixture.home);
+        tokio::fs::create_dir_all(settings_path.parent().unwrap()).await.unwrap();
+        let original = br#"{"colorScheme":"tokyo night"}"#;
+        tokio::fs::write(&settings_path, original).await.unwrap();
+        let clients = ["agy".to_owned()];
+        let outcomes = RouteConfigService::write_configs_for_home(
+            &fixture.paths, &fixture.pool, &fixture.runtime, BASE_URL,
+            "gemini", &fixture.home, Some(&clients),
+        ).await.expect("write AGY group");
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes.iter().all(|outcome| outcome.status == "succeeded"), "{outcomes:?}");
+        let launcher = tokio::fs::read_to_string(&launcher_path).await.unwrap();
+        assert!(launcher.contains(".agy"));
+        assert!(launcher.contains("GEMINI_API_KEY"));
+        ConfigWriteCoordinator::restore_native_for_home(
+            &fixture.paths, &fixture.pool, &fixture.runtime, &fixture.home, "agy",
+        ).await.expect("restore AGY group");
+        assert_eq!(tokio::fs::read(&settings_path).await.unwrap(), original);
+        assert!(!launcher_path.exists());
+
+        tokio::fs::write(&launcher_path, b"# existing user script\necho untouched").await.unwrap();
+        let second = RouteConfigService::write_configs_for_home(
+            &fixture.paths, &fixture.pool, &fixture.runtime, BASE_URL,
+            "gemini", &fixture.home, Some(&clients),
+        ).await.expect("second write returns outcomes");
+        assert_eq!(second.len(), 2, "second write outcomes: {second:?}");
+        assert!(second.iter().any(|outcome| outcome.status == "failed"), "{second:?}");
+        // A user-owned launcher is never overwritten, even when the group
+        // reports a failed outcome for it.
+        assert_eq!(tokio::fs::read(&launcher_path).await.unwrap(), b"# existing user script\necho untouched");
     }
 
     #[tokio::test]

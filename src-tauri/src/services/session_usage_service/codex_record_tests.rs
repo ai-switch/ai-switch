@@ -66,6 +66,29 @@ fn record_only_response_counts_immediately_and_deduplicates_by_response_id() {
 }
 
 #[test]
+fn long_conversation_usage_recorded_once() {
+    // B4: a long conversation with a cumulative heartbeat after every response
+    // must count each response once, not the whole accumulated total 200 times.
+    let mut lines = vec![context("turn-a")];
+    let mut cumulative_input = 0i64;
+    let mut cumulative_output = 0i64;
+    for index in 0..200 {
+        let per_response = counts(100 + index, 0, 0, 10);
+        cumulative_input += 100 + index;
+        cumulative_output += 10;
+        let total = counts(cumulative_input, 0, 0, cumulative_output);
+        lines.push(record(&format!("resp-{index}"), per_response, total.clone()));
+        lines.push(legacy(total));
+    }
+    let parsed = parse(&lines);
+    assert_eq!(parsed.entries.len(), 200);
+    let input_sum: i64 = parsed.entries.iter().map(|entry| entry.usage.input_tokens).sum();
+    let output_sum: i64 = parsed.entries.iter().map(|entry| entry.usage.output_tokens).sum();
+    assert_eq!(input_sum, (0..200).map(|index| 100 + index).sum::<i64>());
+    assert_eq!(output_sum, 2000);
+}
+
+#[test]
 fn late_record_replaces_already_seen_legacy_snapshot() {
     let usage = counts(100, 60, 0, 10);
     let parsed = parse(&[
@@ -242,6 +265,8 @@ fn screenshot_pairs_merge_by_real_id_despite_exact_mode_prefix_and_keep_failure(
             metadata_json: json!({"status":200,"success":true,"upstream_model":"gpt-6-astra"})
                 .to_string(),
             created_at: "2026-10-06T17:25:26Z".into(),
+            duration_ms: None,
+            ttft_ms: None,
             input_tokens: Some(input),
             output_tokens: Some(output),
             cache_tokens: Some(cache),

@@ -6,6 +6,7 @@ mod claude_chat;
 mod claude_gemini;
 mod claude_responses;
 mod common;
+mod gemini_inbound;
 mod gemini_schema;
 mod reasoning_bridge;
 mod responses_chat;
@@ -49,6 +50,7 @@ pub enum ProtocolBridgeKind {
     ChatToResponses,
     ChatToAnthropic,
     ChatToGemini,
+    GeminiToChat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +89,37 @@ pub fn prepare_request(
     let normalized_path = common::normalize_path(path);
     let is_responses = common::is_create_path(&normalized_path, "responses");
     let is_messages = common::is_create_path(&normalized_path, "messages");
+
+    // Native Gemini inbound: the model in the path is authoritative. It is
+    // converted to Chat once, then served through the existing Chat bridge.
+    let has_gemini_contents = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("contents").cloned())
+        .is_some();
+    if has_gemini_contents {
+      if let Some((model, operation)) = gemini_inbound::gemini_model_endpoint(&normalized_path) {
+        match operation {
+            gemini_inbound::GeminiOperation::GenerateContent
+            | gemini_inbound::GeminiOperation::StreamGenerateContent => {
+                let chat_body = gemini_inbound::gemini_request_to_chat(body, &model)?;
+                return match upstream_dialect {
+                    ApiDialect::OpenAi => Ok(PreparedBridgeRequest {
+                        kind: Some(ProtocolBridgeKind::GeminiToChat),
+                        upstream_path: "/chat/completions".to_string(),
+                        upstream_query: None,
+                        body: chat_body,
+                        streaming,
+                        tool_namespaces: BTreeMap::new(),
+                    }),
+                    _ => Err("Gemini inbound for this upstream dialect is not implemented".to_string()),
+                };
+            }
+            gemini_inbound::GeminiOperation::Models | gemini_inbound::GeminiOperation::CountTokens => {
+                return Err("Gemini model listing and countTokens are handled by the gateway".to_string());
+            }
+        }
+      }
+    }
 
     if matches!(
         normalized_path.as_str(),
@@ -330,6 +363,10 @@ pub fn transform_response_with_tool_namespaces(
         ProtocolBridgeKind::ChatToGemini => {
             chat_gemini::gemini_response_to_chat(status, content_type, body)
         }
+        ProtocolBridgeKind::GeminiToChat => Ok(TransformedBridgeResponse {
+            body: gemini_inbound::chat_response_to_gemini(body)?,
+            content_type: Some("application/json".to_string()),
+        }),
     }
 }
 
@@ -355,6 +392,8 @@ pub(crate) enum IncrementalResponseBridge {
     },
     /// Responses → Chat, driven by the same state machine as the buffered path.
     ResponsesToChat(responses_chat::ChatStreamBridge),
+    /// Gemini inbound → Gemini outbound, converted Chat chunk by chunk.
+    GeminiToChat(gemini_inbound::GeminiSseBridge),
 }
 
 impl IncrementalResponseBridge {
@@ -370,6 +409,9 @@ impl IncrementalResponseBridge {
             }),
             ProtocolBridgeKind::ResponsesToChat => Some(Self::ResponsesToChat(
                 responses_chat::ChatStreamBridge::new(tool_namespaces.clone()),
+            )),
+            ProtocolBridgeKind::GeminiToChat => Some(Self::GeminiToChat(
+                gemini_inbound::GeminiSseBridge::new(),
             )),
             _ => None,
         }
@@ -408,6 +450,19 @@ impl IncrementalResponseBridge {
                 let output = bridge.push_value(&value)?;
                 Ok((!output.is_empty()).then_some(output))
             }
+            Self::GeminiToChat(bridge) => {
+                let data = block
+                    .lines()
+                    .filter_map(|line| line.trim().strip_prefix("data:").map(str::trim))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if data.is_empty() || data == "[DONE]" {
+                    return Ok(None);
+                }
+                let value = serde_json::from_str::<serde_json::Value>(&data)
+                    .map_err(|error| error.to_string())?;
+                bridge.push_value(&value)
+            }
         }
     }
 
@@ -417,6 +472,7 @@ impl IncrementalResponseBridge {
         match self {
             Self::ResponsesToResponses { .. } => false,
             Self::ResponsesToChat(bridge) => bridge.failed(),
+            Self::GeminiToChat(_) => false,
         }
     }
 
@@ -426,6 +482,7 @@ impl IncrementalResponseBridge {
         match self {
             Self::ResponsesToResponses { .. } => Ok(String::new()),
             Self::ResponsesToChat(bridge) => bridge.finish(),
+            Self::GeminiToChat(bridge) => bridge.finish(),
         }
     }
 }

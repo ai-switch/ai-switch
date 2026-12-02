@@ -57,6 +57,9 @@ import {
   type ReactNode,
 } from "react";
 import { DismissButton } from "../components/ui/DismissButton";
+import { OAuthImportPanel } from "../components/accounts/OAuthImportPanel";
+import { SupplierFilterSelect } from "../components/accounts/SupplierFilterSelect";
+import { OAuthImportOwner } from "../lib/oauthImport";
 import { baselineModelsForPlatform, expandDisplayModelMappings, ModelMappingSummary, modelSummaryLine } from "../components/accounts/ModelMappingSummary";
 import {
   ExternalClientImportPanel,
@@ -3695,6 +3698,8 @@ export function AccountsScreen({
   // Base URL, mappings and the rest in place for the next round.
   const [resetFormAfterCreate, setResetFormAfterCreate] = useState(true);
   const [officialText, setOfficialText] = useState("");
+  const [oauthDraft, setOauthDraft] = useState("");
+  const oauthOwner = useMemo(() => new OAuthImportOwner(), []);
   const [apiProvider, setApiProvider] = useState<ApiAccountProvider | null>(null);
   const [editApiProvider, setEditApiProvider] = useState("custom");
   const [officialBatchName, setOfficialBatchName] = useState("");
@@ -7463,17 +7468,13 @@ export function AccountsScreen({
                 />
               )}
               {mediaView && (
-                <select
-                  aria-label="账号来源筛选"
-                  className="h-8 shrink-0 rounded-md border border-stone-300 bg-white px-2 text-[12px] font-semibold text-stone-700 motion-control"
-                  onChange={(event) => { setAccountProviderFilter(event.target.value); setAccountPage(1); }}
+                <SupplierFilterSelect
+                  ariaLabel="账号来源筛选"
+                  label="来源"
+                  onChange={(value) => { setAccountProviderFilter(value); setAccountPage(1); }}
+                  options={apiAccountProviders}
                   value={accountProviderFilter}
-                >
-                  <option value="">全部来源</option>
-                  {apiAccountProviders.map((item) => (
-                    <option key={`api-${item.value}`} value={item.value}>{item.label}</option>
-                  ))}
-                </select>
+                />
               )}
               <div className="flex min-w-0 shrink-0 items-center gap-1.5">
               <span className="shrink-0 text-[12px] font-semibold text-stone-600 max-[599px]:hidden">筛选：</span>
@@ -9899,6 +9900,12 @@ export function AccountsScreen({
                 <p className="text-[12px] leading-5 text-stone-500">
                   支持 Codex++ 完整配置导出，以及 Magpie 的 Sub2API / CLIProxyAPI 账号导出、providers.json / logins.json。可粘贴 JSON 或选择 JSON 文件；Magpie 加密备份请先在原客户端导出账号 JSON。
                 </p>
+                <OAuthImportPanel
+                  disabled={!officialImportEnabled}
+                  onChange={setOauthDraft}
+                  owner={oauthOwner}
+                  text={oauthDraft}
+                />
                 <details className="overflow-hidden rounded-xl border border-stone-200 bg-white">
                   <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-stone-100 px-3 py-2 text-[12px] font-semibold text-stone-700">
                     <ChevronDown className="h-3.5 w-3.5" />

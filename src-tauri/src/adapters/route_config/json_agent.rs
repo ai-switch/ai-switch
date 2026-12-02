@@ -262,6 +262,21 @@ impl TargetAdapter for JsonAgentAdapter {
             }
         }
 
+        // Claude Code's `/model` candidates come from the unified pool, not
+        // from display names. The helper owns only the rows it generated.
+        if self.writes_claude_model_env {
+            // Native Claude Code ignores the pool-wide `client_models` list;
+            // the picker mirrors the account's model slots instead.
+            let models: Vec<String> = input
+                .claude_env
+                .slots
+                .iter()
+                .filter_map(|write| write.model.as_deref())
+                .map(str::to_string)
+                .collect();
+            super::claude_model_picker::merge_model_picker(root, &models, path)?;
+        }
+
         let rendered = if pretty {
             serde_json::to_vec_pretty(&config)
         } else {

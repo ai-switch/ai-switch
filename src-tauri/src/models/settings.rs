@@ -12,6 +12,9 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
+    /// Route pipeline v1/v2 config. Kept as raw JSON so unknown keys survive.
+    #[serde(default)]
+    pub pipeline: Option<serde_json::Value>,
     pub language: String,
     pub theme: String,
     pub copy_import_sources: bool,
@@ -136,6 +139,7 @@ impl AppSettingsView {
 impl AppSettings {
     pub fn defaults_for_data_dir(data_dir: String) -> Self {
         Self {
+            pipeline: None,
             language: "zh-CN".to_string(),
             theme: "system".to_string(),
             copy_import_sources: false,

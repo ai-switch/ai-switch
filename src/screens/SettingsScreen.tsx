@@ -16,6 +16,9 @@ import { normalizeThemePreference, type ThemePreference } from "../lib/theme";
 import { AutostartSettings } from "../components/settings/autostart-settings";
 import { RouteProxyHttpsSettings } from "../components/settings/route-proxy-https-settings";
 import { NotificationSettings } from "../components/settings/notification-settings";
+import { PiiModelSettings } from "../components/settings/PiiModelSettings";
+import { PrivacyMaskSettings } from "../components/settings/PrivacyMaskSettings";
+import { PluginsSettings } from "../components/settings/PluginsSettings";
 import { UsageStorageSettings } from "../components/settings/usage-storage-settings";
 import { WebServiceSettings } from "../components/settings/web-service-settings";
 import { useState } from "react";import { MotionPresence } from "../components/motion/MotionPrimitives";
@@ -300,6 +303,12 @@ export function SettingsScreen({
           </motion.div>
         )}
       </MotionPresence>
+
+      <PiiModelSettings />
+
+      <PrivacyMaskSettings />
+
+      <PluginsSettings />
 
       <div className="space-y-3 rounded-2xl border border-stone-200 bg-white/82 p-4 shadow-sm">
         <h2 className="text-[15px] font-semibold text-stone-950">{t("settings.requestBodyLimit.title")}</h2>

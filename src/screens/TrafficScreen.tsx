@@ -1,9 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { AlertTriangle, ArrowLeft, ArrowRightLeft, FlaskConical, HelpCircle, Network, RefreshCw, Server } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRightLeft, FlaskConical, HelpCircle, Network, RefreshCw, Server, SlidersHorizontal } from "lucide-react";
 import { AgentLogo } from "../components/brand/AgentLogo";
 import { AiSwitchLogo } from "../components/brand/AiSwitchLogo";
 import { TrafficDialog } from "../components/traffic/TrafficDialog";
+import { TrafficSimulationRate, TrafficSimulationSettings } from "../components/traffic/TrafficSimulationSettings";
+import { TrafficSimulationSoundControls } from "../components/traffic/TrafficSimulationSoundControls";
+import { TrafficSimulationPacket } from "../components/traffic/TrafficSimulationPacket";
 import {
   getRouteProxyPoolMemberIds, getRouteProxyStatus, listConfigWriteClients,
   listPlatformCapabilities, listRouteProxyAccountSummaries,
@@ -14,7 +17,7 @@ import { buildTrafficModel, type TrafficCatalog, type TrafficClient } from "../l
 import { buildTrafficViewport, trafficRowLimit, type TrafficSelection } from "../lib/trafficLayout";
 import { useTrafficActivity } from "../lib/useTrafficActivity";
 import { useTrafficGeometry } from "../lib/useTrafficGeometry";
-import { buildTrafficSimulation } from "../lib/trafficSimulation";
+import { useTrafficSimulation } from "../lib/useTrafficSimulation";
 import "./TrafficScreen.css";
 
 async function loadTrafficCatalog(): Promise<TrafficCatalog & { warnings: string[] }> {
@@ -64,6 +67,13 @@ function FlowPath({ d, color, delay = 0, pair, muted }: {
   );
 }
 
+function formatRecordedCharge(charge: { amount_micros: number; currency?: string | null }): string {
+  const currency = charge.currency === "cny" ? "CNY" : "USD";
+  return new Intl.NumberFormat(undefined, {
+    style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 6,
+  }).format(charge.amount_micros / 1_000_000);
+}
+
 export function TrafficScreen({ onBack }: { onBack?: () => void }) {
   const { t } = useI18n();
   const catalog = useQuery({ queryKey: ["traffic-catalog"], queryFn: loadTrafficCatalog, staleTime: 0, refetchOnMount: "always" });
@@ -72,24 +82,15 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
     refetchInterval: 5000, refetchIntervalInBackground: false,
   });
   const activity = useTrafficActivity();
-  const [simulationFrame, setSimulationFrame] = useState<number | null>(null);
+  const demoAccountName = useMemo(() => (number: number) => t("traffic.demoAccount", { number }), [t]);
+  const simulationControl = useTrafficSimulation(catalog.data, demoAccountName);
   const [selection, setSelection] = useState<TrafficSelection>(null);
-  const [dialog, setDialog] = useState<"clients" | "accounts" | "help" | "error" | null>(null);
+  const [dialog, setDialog] = useState<"clients" | "accounts" | "help" | "error" | "simulation" | null>(null);
   const helpRef = useRef<HTMLButtonElement>(null);
+  const simulationSettingsRef = useRef<HTMLButtonElement>(null);
   const [boardHeight, setBoardHeight] = useState(0);
-  const simulating = simulationFrame !== null;
-  useEffect(() => {
-    if (!simulating) return;
-    const interval = window.setInterval(() => {
-      if (document.visibilityState !== "hidden") {
-        setSimulationFrame((frame) => frame === null ? null : frame + 1);
-      }
-    }, 1800);
-    return () => window.clearInterval(interval);
-  }, [simulating]);
-  const simulation = useMemo(() => simulationFrame === null ? null : buildTrafficSimulation(
-    catalog.data, simulationFrame, (number) => t("traffic.demoAccount", { number }),
-  ), [catalog.data, simulationFrame, t]);
+  const simulating = simulationControl.running;
+  const simulation = simulating ? simulationControl.display : null;
   const confirmed = simulating || (activity.snapshot !== null && !activity.error);
   const model = useMemo(() => buildTrafficModel(
     simulation?.catalog ?? catalog.data ?? { clients: [], accounts: [] },
@@ -125,7 +126,7 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
     ? clientName(selected.key, model.clients.find((row) => row.client_key === selected.key)?.display_name ?? selected.key)
     : model.all_accounts.find((row) => row.id === selected?.key)?.display_name;
   const dialogTitle = dialog === "clients" ? t("traffic.clients") : dialog === "accounts" ? t("traffic.pool")
-    : dialog === "error" ? t("traffic.errorDetails") : t("traffic.help");
+    : dialog === "error" ? t("traffic.errorDetails") : dialog === "simulation" ? t("traffic.simulationSettings") : t("traffic.help");
 
   return <section className="traffic-screen" aria-label={t("traffic.title")} data-traffic-mode={simulating ? "simulation" : "live"}
     onKeyDown={(event) => { if (event.key === "Escape" && selected) { event.stopPropagation(); setSelection(null); } }}>
@@ -138,9 +139,12 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
       <div className="traffic-toolbar">
         {onBack && <button type="button" onClick={onBack} aria-label={t("traffic.accounts")} title={t("traffic.accounts")}><ArrowLeft size={15} /><span className="traffic-button-label">{t("traffic.accounts")}</span></button>}
         <button type="button" aria-pressed={simulating} className={simulating ? "traffic-simulation-active" : undefined}
-          onClick={() => { setSimulationFrame((frame) => frame === null ? 0 : null); setSelection(null); }} title={t("traffic.simulationHint")}>
+          onClick={() => { if (simulating) simulationControl.stop(); else simulationControl.start(); setSelection(null); }}
+          disabled={!simulating && !simulationControl.valid} title={t("traffic.simulationHint")}>
           <FlaskConical size={14} />{t(simulating ? "traffic.stopSimulation" : "traffic.simulate")}
         </button>
+        <button ref={simulationSettingsRef} type="button" className="traffic-icon-button" aria-label={t("traffic.simulationSettings")}
+          title={t("traffic.simulationSettings")} onClick={() => setDialog("simulation")}><SlidersHorizontal size={15} /></button>
         <button type="button" onClick={refresh} aria-label={t("traffic.refresh")} title={t("traffic.refresh")} className="traffic-icon-button">
           <RefreshCw size={15} className={catalog.isFetching ? "traffic-refreshing" : undefined} />
         </button>
@@ -151,15 +155,31 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
       </div>
     </header>
 
+    {simulating && <div className="traffic-simulation-controls" aria-label={t("traffic.simulationControls")}>
+      <span>{t("traffic.simulationParticipants", { count: simulationControl.accountIds.length })}</span>
+      <TrafficSimulationRate value={simulationControl.draft.requestsPerSecond} onChange={(value) => simulationControl.changeDraft("requestsPerSecond", value)} />
+      <TrafficSimulationSoundControls audio={simulationControl.sound} />
+      <button type="button" onClick={simulationControl.reset}><RefreshCw size={12} />{t("traffic.simulationReset")}</button>
+      {simulationControl.depleted && <strong className="traffic-simulation-depleted">{t("traffic.simulationDepleted")}</strong>}
+    </div>}
+
     <div className="traffic-network" ref={geometry.boardRef}>
       <svg className="traffic-links" viewBox={`0 0 ${geometry.width} ${geometry.height}`} aria-hidden="true">
         {view.clients.map((row) => geometry.clientPaths.has(row.client_key) && <path key={`idle-client:${row.client_key}`} className="traffic-idle-path" data-link-state="idle" d={geometry.clientPaths.get(row.client_key)} />)}
         {view.accounts.map((row) => geometry.accountPaths.has(row.id) && <path key={`idle-account:${row.id}`} className="traffic-idle-path" data-link-state="idle" d={geometry.accountPaths.get(row.id)} />)}
-        {animated && view.clients.map((row, index) => row.active_count > 0 && geometry.clientPaths.has(row.client_key)
+        {animated && !simulating && view.clients.map((row, index) => row.active_count > 0 && geometry.clientPaths.has(row.client_key)
           && <FlowPath key={`flow-client:${row.client_key}`} d={geometry.clientPaths.get(row.client_key)!} color={agentClientInfo(row.client_key).color} delay={-index * .23} muted={!related(row.client_key)} />)}
-        {animated && view.edges.map((edge, index) => geometry.accountPaths.has(edge.credential_id)
+        {animated && !simulating && view.edges.map((edge, index) => geometry.accountPaths.has(edge.credential_id)
           && <FlowPath key={JSON.stringify([edge.client_key, edge.credential_id])} d={geometry.accountPaths.get(edge.credential_id)!}
             color={agentClientInfo(edge.client_key).color} delay={-index * .29} pair={`${edge.client_key}:${edge.credential_id}`} muted={!related(edge.client_key, edge.credential_id)} />)}
+        {simulating && simulationControl.session?.pending.map((request) => {
+          const clientPath = geometry.clientPaths.get(request.client_key);
+          const accountPath = geometry.accountPaths.get(request.credential_id);
+          return clientPath && accountPath ? <TrafficSimulationPacket key={request.request_id} request={request}
+            elapsedMs={simulationControl.session!.elapsedMs} clientPath={clientPath} accountPath={accountPath}
+            color={agentClientInfo(request.client_key).color} muted={!related(request.client_key, request.credential_id)}
+            amount={formatRecordedCharge(request.charge)} /> : null;
+        })}
       </svg>
 
       <div className="traffic-column traffic-client-column">
@@ -209,6 +229,9 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
               <i className="traffic-port" /><Server size={16} className="traffic-account-icon" />
               <strong className="traffic-node-name">{account.display_name}</strong>
               <span className="traffic-account-count"><strong>{confirmed ? account.active_count : "—"}</strong><small>{account.max_concurrency > 0 ? `/ ${account.max_concurrency}` : ""}</small></span>
+              {simulating && simulationControl.session?.charges.filter((row) => row.credential_id === account.id).map((row, index) => <span
+                key={row.request_id} className="traffic-charge-animation traffic-simulation-charge" data-testid="traffic-charge-animation"
+                style={{ top: `calc(50% - ${6 + index % 3 * 10}px)` }}>−{formatRecordedCharge(row.charge)}</span>)}
               {edges.length > 0 && <span className="traffic-account-clients">{edges.map((edge) => <i key={edge.client_key} style={{ background: agentClientInfo(edge.client_key).color }} title={`${agentClientInfo(edge.client_key).label} × ${edge.count}`} />)}</span>}
             </button>;
           })}
@@ -224,8 +247,14 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
       <span><i className="traffic-legend-active" />{t(simulating ? "traffic.simulatedLegend" : "traffic.legendActive")}</span>
     </div><span className="traffic-account-totals">{t("traffic.accountTotals", { shown: view.accounts.length, total: model.all_accounts.length })}</span></footer>
 
-    {dialog && <TrafficDialog title={dialogTitle} onClose={() => setDialog(null)} returnFocusRef={helpRef}>
-      {dialog === "help" ? <div className="traffic-help-copy"><p>{t("traffic.subtitle")}</p><p>{t("traffic.legacyHint")}</p><p>{t("traffic.hiddenExplanation")}</p><p>{t("traffic.readOnly")}</p><p>{t("traffic.simulationHint")}</p></div>
+    {dialog && <TrafficDialog title={dialogTitle} onClose={() => setDialog(null)} returnFocusRef={dialog === "simulation" ? simulationSettingsRef : helpRef}>
+      {dialog === "simulation" ? <TrafficSimulationSettings accounts={simulationControl.choices.accounts}
+        selectedIds={simulationControl.accountIds} draft={simulationControl.draft} sound={simulationControl.sound}
+        running={simulating} valid={simulationControl.valid} onSelectionChange={simulationControl.setSelectedIds}
+        onChange={simulationControl.changeDraft}
+        onStart={() => { simulationControl.start(); setSelection(null); setDialog(null); }}
+        onStop={simulationControl.stop} />
+        : dialog === "help" ? <div className="traffic-help-copy"><p>{t("traffic.subtitle")}</p><p>{t("traffic.legacyHint")}</p><p>{t("traffic.hiddenExplanation")}</p><p>{t("traffic.readOnly")}</p><p>{t("traffic.simulationHint")}</p></div>
         : dialog === "error" ? <p className="traffic-error-details">{error}</p>
           : <><p className="traffic-overflow-hint">{t("traffic.hiddenExplanation")}</p><div className="traffic-overflow-list">
             {dialog === "clients" ? model.clients.map((client) => <button key={client.client_key} type="button" aria-label={clientName(client.client_key, client.display_name)} onClick={() => reveal("client", client.client_key)}>

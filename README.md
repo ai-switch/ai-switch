@@ -27,6 +27,17 @@ AI Switch 是一个用于切换 AI 供应商与官方账号的应用，有桌面
 - Web 服务设置，HTTP 访问由访问令牌保护
 - 通过本机 Tailscale Funnel 发布公网 HTTPS 入口，支持 README 所述的移动端配对
 
+## 近期同步能力（otools-ai-switch v0.6.2 基线）
+
+以下能力已同步到独立版；桌面端与独立 server 共用同一 Rust 服务，远端浏览器只能操作服务器所在主机上的文件与登录态。插件版 v0.6.3 增量另含：可配置余额/音效的流量模拟、Pi/Kimi Code/MiniMax Agent/AGY 配置写入、订阅模型按厂商分前缀、Trae IDE 手动接入指引。
+
+- 用量速度统计、会话累计去重与全窗口 CSV 导出；按供应商的官方额度概览与订阅登录检测/显式导入。
+- 可选隐私脱敏模型（下载校验、取消、删除与状态）；脱敏审计只保存占位符，不保存原文。
+- 路由插件包与流水线契约、受限 host 能力白名单、effect 审计、失败规则与流量重放。
+- 供应商/智能体接入组件、Claude Code `/model` 候选生成、分阶段 OAuth 草稿、Gemini 网关入站协议与客户端接入指引。
+
+边界：外部 Tauri 应用插件与路由插件包是两套系统；新面板与部分后端接线仍保留独立版原入口，真实 OAuth/客户端写入需按后续适配完成。逐项验证记录见 `docs/validation/2026-12-01-otools-v0.6.2-sync.md`。
+
 ## 平台支持
 
 | 平台 | 路由账号与 API 路由 | 原生配置写入 | 官方导入与额度 |
@@ -45,7 +56,7 @@ AI Switch 是一个用于切换 AI 供应商与官方账号的应用，有桌面
 
 ### 协议路由
 
-Codex 和 Claude 的 API 路由账号可以选择 `openai`、`openai-responses`、`anthropic`、`gemini` 四种上游协议。Codex 本地入口仍使用 OpenAI Responses；Claude 本地入口仍使用 Anthropic Messages。AI Switch 会在本地入口协议和上游账号协议不一致时进行桥接转换。Gemini CLI 本地入口目前保持 Gemini native，只路由到 Gemini 协议账号。
+Codex 和 Claude 的 API 路由账号可以选择 `openai`、`openai-responses`、`anthropic`、`gemini` 四种上游协议。Codex 本地入口仍使用 OpenAI Responses；Claude 本地入口仍使用 Anthropic Messages。AI Switch 会在本地入口协议和上游账号协议不一致时进行桥接转换。Gemini CLI 本地入口新增 Gemini 原生入站桥接：版本化模型路径中的模型参与路由，可经 Chat 中间表示转接到 OpenAI 方言上游；其他上游方言目前明确报错，不做静默降级。
 
 ## 开发
 

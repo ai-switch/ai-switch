@@ -1,7 +1,7 @@
 use crate::app_state::AppState;
 use crate::core::usage_history::{compact_usage_history_core, get_usage_history_storage_core};
 use crate::core::usage_history::{clear_response_bodies_core, ResponseBodyCleanup};
-use crate::core::usage_overview::get_usage_overview_core;
+use crate::core::usage_overview::{export_usage_csv_core, get_usage_overview_core};
 use crate::core::usage_stats::{
     get_model_price_configs_core, get_session_usage_stats_core, reload_model_price_overrides_core,
     save_model_price_configs_core,
@@ -10,7 +10,7 @@ use crate::error::ApiError;
 use crate::core::usage_history::UsageHistoryStorage;
 use crate::services::model_pricing::ModelPriceConfig;
 use crate::services::session_usage_service::SessionUsageStats;
-use crate::services::usage_overview_service::UsageOverview;
+use crate::services::usage_overview_service::{UsageCsv, UsageOverview};
 use std::collections::HashMap;
 use tauri::State;
 
@@ -52,6 +52,20 @@ pub async fn get_usage_overview(
     utc_offset_minutes: Option<i32>,
 ) -> Result<UsageOverview, ApiError> {
     get_usage_overview_core(&state.pool, since, page, page_size, utc_offset_minutes)
+        .await
+        .map_err(ApiError::from)
+}
+
+/// Export every request in the chosen window, not just the current page.
+/// Includes the caller's UTC offset for wire compatibility with the overview.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn export_usage_csv(
+    state: State<'_, AppState>,
+    since: Option<String>,
+    until: Option<String>,
+    utc_offset_minutes: Option<i32>,
+) -> Result<UsageCsv, ApiError> {
+    export_usage_csv_core(&state.pool, since, until, utc_offset_minutes)
         .await
         .map_err(ApiError::from)
 }

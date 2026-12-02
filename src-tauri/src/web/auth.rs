@@ -115,6 +115,12 @@ fn mobile_token_digest(token: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// One place that decides which token level may run a command. Kept pure so the
+/// same decision can be pinned by tests before new management commands exist.
+fn authorization_allows(sensitive: bool, primary_authorized: bool, mobile_authorized: bool) -> bool {
+    primary_authorized || (!sensitive && mobile_authorized)
+}
+
 pub async fn authorize_api_request(
     State(auth): State<Arc<ApiAuthState>>,
     path_params: RawPathParams,
@@ -128,7 +134,7 @@ pub async fn authorize_api_request(
     let primary_authorized = is_authorized(request.headers(), &auth.primary_token);
     let mobile_authorized =
         is_mobile_token_authorized(request.headers(), &auth.mobile_tokens).await;
-    if primary_authorized || (!sensitive && mobile_authorized) {
+    if authorization_allows(sensitive, primary_authorized, mobile_authorized) {
         // The handler projects secrets out of ordinary responses for anything
         // short of the primary token, so it has to be told which one this was.
         request.extensions_mut().insert(if primary_authorized {
@@ -156,6 +162,8 @@ pub async fn authorize_api_request(
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
+    use std::collections::HashMap;
+    use tokio::sync::Mutex;
 
     #[test]
     fn authorizes_matching_bearer_token() {
@@ -198,5 +206,55 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secreu"));
         assert!(!constant_time_eq(b"secret", b"secret-longer"));
         assert!(!constant_time_eq(b"secret-longer", b"secret"));
+    }
+
+    #[tokio::test]
+    async fn management_commands_reject_pool_and_mobile_tokens() {
+        use std::time::Duration;
+
+        let registry: MobileTokenRegistry = Arc::new(Mutex::new(HashMap::new()));
+        let mobile_token = "mobile-fixture-token";
+        registry.lock().await.insert(
+            mobile_token_digest(mobile_token),
+            SystemTime::now() + Duration::from_secs(3600),
+        );
+
+        let mut mobile_headers = HeaderMap::new();
+        mobile_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {mobile_token}")).expect("header"),
+        );
+        let mobile_authorized = is_mobile_token_authorized(&mobile_headers, &registry).await;
+        let primary_for_mobile = is_authorized(&mobile_headers, "primary-token");
+
+        let mut pool_headers = HeaderMap::new();
+        pool_headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer sk-pool-fixture"),
+        );
+        let pool_authorized = is_authorized(&pool_headers, "primary-token")
+            || is_mobile_token_authorized(&pool_headers, &registry).await;
+
+        for command in [
+            "saas_admin",
+            "export_usage_csv",
+            "import_subscription_login",
+            "restore_native_config",
+            "start_pii_model_download",
+            "cancel_pii_model_download",
+            "delete_pii_model",
+        ] {
+            assert!(
+                is_sensitive_command(command),
+                "{command} must require management auth"
+            );
+        }
+        let sensitive = is_sensitive_command("saas_admin");
+        assert!(sensitive, "management command must be classified as sensitive");
+        assert!(authorization_allows(sensitive, true, false));
+        assert!(!authorization_allows(sensitive, primary_for_mobile, mobile_authorized));
+        assert!(!authorization_allows(false, pool_authorized, false));
+        assert!(!authorization_allows(sensitive, pool_authorized, false));
+        assert!(authorization_allows(false, false, mobile_authorized));
     }
 }

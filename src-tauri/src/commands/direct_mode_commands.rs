@@ -1,7 +1,9 @@
 use crate::app_state::AppState;
 use crate::error::ApiError;
-use crate::models::direct_mode::DirectModeStatus;
+use crate::database::repositories::route_credential_repository::RouteCredentialRepository;
+use crate::models::direct_mode::{DirectModeStatus, DirectModeTarget};
 use crate::services::direct_mode_service::DirectModeService;
+use crate::services::direct_mode_targets::targets_for;
 use tauri::State;
 
 #[tauri::command]
@@ -11,6 +13,19 @@ pub async fn get_client_direct_modes(
     DirectModeService::statuses(&state.pool)
         .await
         .map_err(ApiError::from)
+}
+
+/// Desktop-only: target discovery is derived from the stored credential, not
+/// from a browser-supplied client/platform pair.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_client_direct_targets(
+    state: State<'_, AppState>,
+    credential_id: String,
+) -> Result<Vec<DirectModeTarget>, ApiError> {
+    let credential = RouteCredentialRepository::get(&state.pool, &credential_id)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(targets_for(&credential.kind, &credential.provider, &credential.config_json))
 }
 
 #[tauri::command]

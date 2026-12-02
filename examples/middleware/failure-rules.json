@@ -1,0 +1,20 @@
+[
+  {
+    "id": "retry-transport",
+    "condition": { "status": null, "transport": true },
+    "action": "retry",
+    "enabled": true
+  },
+  {
+    "id": "cooldown-rate-limit",
+    "condition": { "status": 429, "transport": false },
+    "action": "cooldown",
+    "enabled": true
+  },
+  {
+    "id": "failover-server-error",
+    "condition": { "status": 500, "transport": false },
+    "action": "failover",
+    "enabled": true
+  }
+]

@@ -1458,4 +1458,99 @@ mod recovery_tests {
             "the corrupt original should be parked under backups/"
         );
     }
+
+    /// B1: a v0.21.0 database upgrades in place, keeps every usage row and
+    /// backfills ttft_ms only where the original metadata actually had it.
+    #[tokio::test]
+    async fn usage_speed_upgrade_preserves_rows() {
+        let pool = super::create_memory_pool().await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        // Recreate the pre-upgrade shape: sqlx 0.8's Migration type cannot be
+        // applied individually, so drop just the added column and its ledger
+        // row, then let run_migrations replay the upgrade.
+        sqlx::query("ALTER TABLE usage_events DROP COLUMN ttft_ms")
+            .execute(&pool)
+            .await
+            .expect("drop ttft_ms to simulate v0.21.0");
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 202611260001")
+            .execute(&pool)
+            .await
+            .expect("forget the upgrade migration");
+
+        sqlx::query(
+            "INSERT INTO usage_events (id, source_label, metric_type, amount, unit, metadata_json, created_at)
+             VALUES ('legacy-with-ttft', 'proxy', 'request', 1, 'count', ?, '2026-10-02T00:00:00Z')",
+        )
+        .bind(r#"{"success":true,"duration_ms":1200,"ttft_ms":200}"#)
+        .execute(&pool)
+        .await
+        .expect("legacy row with ttft");
+        sqlx::query(
+            "INSERT INTO usage_events (id, source_label, metric_type, amount, unit, metadata_json, created_at)
+             VALUES ('legacy-without-ttft', 'proxy', 'request', 1, 'count', ?, '2026-10-02T00:01:00Z')",
+        )
+        .bind(r#"{"success":true,"duration_ms":1200}"#)
+        .execute(&pool)
+        .await
+        .expect("legacy row without ttft");
+
+        super::run_migrations(&pool).await.expect("upgrade");
+
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 2, "upgrade must not drop usage history");
+        let ttft: Option<i64> = sqlx::query_scalar(
+            "SELECT ttft_ms FROM usage_events WHERE id = 'legacy-with-ttft'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ttft, Some(200));
+        let missing: Option<i64> = sqlx::query_scalar(
+            "SELECT ttft_ms FROM usage_events WHERE id = 'legacy-without-ttft'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(missing, None);
+    }
+
+    /// A2 fixture: a fresh v0.21.0 schema accepts representative account,
+    /// config-snapshot and usage-history rows without touching user HOME.
+    #[tokio::test]
+    async fn baseline_migration_fixture_holds_representative_rows() {
+        let pool = super::create_memory_pool().await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO route_credentials (id, platform, kind, display_name, created_at, updated_at)
+             VALUES ('fixture-account', 'claude', 'api', 'fixture account', '2026-10-02T00:00:00Z', '2026-10-02T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("fixture account");
+        sqlx::query(
+            "INSERT INTO config_snapshots (id, operation, path, status, created_at)
+             VALUES ('fixture-snapshot', 'fixture-operation', '/tmp/fixture-config.json', 'completed', '2026-10-02T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("fixture snapshot");
+        insert_usage_event(&pool, "fixture-usage", 8).await;
+
+        assert_eq!(account_count(&pool).await, 1);
+        let snapshots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM config_snapshots")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(snapshots, 1);
+        let usage: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(usage, 1);
+        assert!(super::has_user_data(&pool).await.unwrap());
+    }
 }

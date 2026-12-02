@@ -303,6 +303,7 @@ pub(crate) async fn permitted_accounts_connection(
                 id: &account.id,
                 display_name: &account.display_name,
                 kind: &account.kind,
+                provider: &account.platform,
                 config_json: &account.config_json,
             })
             .collect::<Vec<_>>(),
@@ -397,6 +398,7 @@ pub(crate) async fn permitted_accounts_for_capability_connection(
                 id: &account.id,
                 display_name: &account.display_name,
                 kind: &account.kind,
+                provider: &account.platform,
                 config_json: &account.config_json,
             })
             .collect::<Vec<_>>(),
@@ -589,6 +591,7 @@ pub async fn catalog(pool: &SqlitePool, payload: Value) -> Result<Value, AppErro
                 id: &account.id,
                 display_name: &account.display_name,
                 kind: &account.kind,
+                provider: &account.platform,
                 config_json: &account.config_json,
             })
             .collect::<Vec<_>>(),

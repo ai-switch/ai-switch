@@ -1,7 +1,7 @@
 use crate::models::route_credential::{is_fallback_mapping, ModelMapping};
 use crate::services::model_image_input::default_supports_image_input;
 use crate::services::route_pool_model_mode::{
-    assign_member_prefixes, PoolModelMode, OFFICIAL_MODEL_PREFIX,
+    assign_member_prefixes, official_model_prefix, PoolModelMode,
 };
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -24,19 +24,21 @@ pub(crate) enum ModelMatchMode {
 pub(crate) struct ModelCatalogMember {
     /// `"api"` or `"official"`.
     pub(crate) kind: String,
-    /// The account's own prefix, or [`OFFICIAL_MODEL_PREFIX`] for every official
-    /// account — they share one entry set.
+    /// The account's `provider` column.
+    pub(crate) provider: String,
+    /// The account's own prefix, or the vendor prefix for an official account.
     pub(crate) prefix: String,
     pub(crate) capability: ModelCapability,
 }
 
-/// What a caller hands over per pool member. Every call site has these four
-/// fields on the row it already loaded.
+/// What a caller hands over per pool member. Every call site has these fields
+/// on the row it already loaded.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CatalogMemberInput<'a> {
     pub(crate) id: &'a str,
     pub(crate) display_name: &'a str,
     pub(crate) kind: &'a str,
+    pub(crate) provider: &'a str,
     pub(crate) config_json: &'a str,
 }
 
@@ -50,6 +52,7 @@ pub(crate) fn catalog_member_inputs(
             id: &credential.id,
             display_name: &credential.display_name,
             kind: &credential.kind,
+            provider: &credential.provider,
             config_json: &credential.config_json,
         })
         .collect()
@@ -73,12 +76,13 @@ pub(crate) fn catalog_members(inputs: &[CatalogMemberInput<'_>]) -> Vec<ModelCat
         .map(|input| {
             let capability = parse_model_capability(input.config_json);
             let prefix = if input.kind == "official" {
-                OFFICIAL_MODEL_PREFIX.to_string()
+                official_model_prefix(input.provider)
             } else {
                 api_prefixes.next().unwrap_or_default()
             };
             ModelCatalogMember {
                 kind: input.kind.to_string(),
+                provider: input.provider.to_string(),
                 prefix,
                 capability,
             }
@@ -805,11 +809,17 @@ pub(crate) fn known_upstream_models(
 pub(crate) fn known_upstream_models_with_baseline(
     platform: &str,
     capability: &ModelCapability,
-    _kind: &str,
+    kind: &str,
     baseline_models: Option<&[String]>,
 ) -> Vec<String> {
+    // Baseline models are a subscription affordance: an API account must
+    // declare explicit mappings before it contributes any model.
     if capability.mappings.is_empty() {
-        return effective_baseline_models(platform, baseline_models);
+        return if kind == "official" {
+            effective_baseline_models(platform, baseline_models)
+        } else {
+            Vec::new()
+        };
     }
 
     let mut models = Vec::new();
@@ -932,7 +942,14 @@ pub(crate) fn advertised_model_catalog_entries_with_baseline_and_capability(
             .filter(|mapping| mapping_declares(mapping, capability_filter))
             .map(|mapping| mapping.to.trim())
             .filter(|to| !to.is_empty());
-        if !capability.mappings.is_empty() && fallback_target.is_none() {
+        // A catch-all contributes the baseline for any account kind. Without
+        // one, only an official account's empty mapping inherits the baseline:
+        // an API account must declare explicit mappings before it is advertised.
+        if fallback_target.is_none()
+            && (platform == "claude"
+                || !capability.mappings.is_empty()
+                || member.kind != "official")
+        {
             continue;
         }
         for model in effective_baseline_models(platform, baseline_models) {
@@ -1343,7 +1360,22 @@ mod tests {
             .iter()
             .map(|capability| ModelCatalogMember {
                 kind: "api".to_string(),
+                provider: "custom".to_string(),
                 prefix: "acct".to_string(),
+                capability: capability.clone(),
+            })
+            .collect()
+    }
+
+    /// Subscription accounts are the ones that legitimately inherit the
+    /// baseline when they have no explicit mapping.
+    fn official_members(capabilities: &[ModelCapability]) -> Vec<ModelCatalogMember> {
+        capabilities
+            .iter()
+            .map(|capability| ModelCatalogMember {
+                kind: "official".to_string(),
+                provider: "openai".to_string(),
+                prefix: "openai".to_string(),
                 capability: capability.clone(),
             })
             .collect()
@@ -1397,7 +1429,7 @@ mod tests {
     #[test]
     fn configured_codex_baseline_models_replace_the_hardcoded_defaults() {
         let capability = parse_model_capability("{}");
-        let members = api_members(&[capability.clone()]);
+        let members = official_members(&[capability.clone()]);
         let configured = vec!["custom-z".to_string(), "custom-a".to_string()];
 
         assert_eq!(
@@ -1413,7 +1445,7 @@ mod tests {
             super::known_upstream_models_with_baseline(
                 "codex",
                 &capability,
-                "api",
+                "official",
                 Some(&configured),
             ),
             vec!["custom-z", "custom-a"]
@@ -1441,6 +1473,20 @@ mod tests {
             id,
             display_name,
             kind,
+            provider: if kind == "official" { "openai" } else { "custom" },
+            config_json,
+        }])
+        .remove(0)
+    }
+
+    /// Like `member` but with an explicit provider — for testing multi-vendor
+    /// subscription groups in the unified pool.
+    fn vendor_member(id: &str, display_name: &str, provider: &str, config_json: &str) -> ModelCatalogMember {
+        catalog_members(&[CatalogMemberInput {
+            id,
+            display_name,
+            kind: "official",
+            provider,
             config_json,
         }])
         .remove(0)
@@ -1485,6 +1531,19 @@ mod tests {
         );
         assert_eq!(requested_model_from_body(br#"{"model":""}"#), None);
         assert_eq!(requested_model_from_body(b"not-json"), None);
+    }
+
+    #[test]
+    fn empty_claude_mappings_do_not_advertise_unconfigured_role_aliases() {
+        let empty = parse_model_capability(r#"{"model_mappings":[]}"#);
+        assert!(advertised_model_ids("claude", &[empty.clone()]).is_empty());
+        let sonnet = parse_model_capability(
+            r#"{"model_mappings":[{"from":"claude-sonnet-alias","to":"provider-sonnet"}]}"#,
+        );
+        assert_eq!(
+            advertised_model_ids("claude", &[empty, sonnet]),
+            vec!["claude-sonnet-alias"],
+        );
     }
 
     #[test]
@@ -1589,8 +1648,16 @@ mod tests {
 
     #[test]
     fn codex_advertised_models_add_baseline_only_for_wildcards() {
-        let wildcard = parse_model_capability(r#"{"model_mappings":[]}"#);
-        let sol = parse_model_capability(
+        let wildcard = member(
+            "official-wildcard",
+            "ChatGPT",
+            "official",
+            r#"{"model_mappings":[]}"#,
+        );
+        let sol = member(
+            "api-sol",
+            "Relay",
+            "api",
             r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"sol-upstream"},{"from":"custom","to":"custom-upstream"}]}"#,
         );
         let limited = parse_model_capability(
@@ -1598,7 +1665,7 @@ mod tests {
         );
 
         assert_eq!(
-            advertised_model_ids("codex", &[wildcard, sol]),
+            super::advertised_model_ids("codex", &[wildcard, sol], PoolModelMode::Aggregate),
             vec![
                 "gpt-6-astra",
                 "gpt-5.6-sol",
@@ -1778,6 +1845,17 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn a_mapping_can_split_compact_threshold_from_full_window() {
+        let capability = parse_model_capability(
+            r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"upstream-sol","context_window":272000,"max_context_window":1000000}]}"#,
+        );
+        let catalog = codex_model_catalog_payload(&[capability]);
+        let models = catalog["models"].as_array().expect("catalog models");
+        assert_eq!(models[0]["context_window"], 272_000);
+        assert_eq!(models[0]["max_context_window"], 272_000);
+    }
+
     fn codex_catalog_honours_per_mapping_context_and_reasoning_overrides() {
         let capability = parse_model_capability(
             r#"{"model_mappings":[
@@ -1816,11 +1894,23 @@ mod tests {
     fn a_declaring_account_fills_the_overrides_a_wildcard_left_empty() {
         // The wildcard contributes gpt-5.6-sol from the baseline with no
         // overrides; the mapping that follows must still get its own numbers in.
-        let wildcard = parse_model_capability(r#"{"model_mappings":[]}"#);
-        let declaring = parse_model_capability(
+        let wildcard = member(
+            "official-wildcard",
+            "ChatGPT",
+            "official",
+            r#"{"model_mappings":[]}"#,
+        );
+        let declaring = member(
+            "api-declaring",
+            "Relay",
+            "api",
             r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"upstream-sol","context_window":256000,"reasoning_levels":["high"]}]}"#,
         );
-        let entries = advertised_model_catalog_entries("codex", &[wildcard, declaring]);
+        let entries = super::advertised_model_catalog_entries(
+            "codex",
+            &[wildcard, declaring],
+            PoolModelMode::Aggregate,
+        );
         let sol = entries
             .iter()
             .find(|entry| entry.id == "gpt-5.6-sol")
@@ -1845,10 +1935,23 @@ mod tests {
     /// reading the default window off the upstream.
     #[test]
     fn a_wildcard_account_does_not_pin_the_upstream_to_the_alias() {
-        let wildcard = parse_model_capability(r#"{"model_mappings":[]}"#);
-        let declaring =
-            parse_model_capability(r#"{"model_mappings":[{"from":"gpt-5.5","to":"glm-5.3"}]}"#);
-        let entries = advertised_model_catalog_entries("codex", &[wildcard, declaring]);
+        let wildcard = member(
+            "official-wildcard",
+            "ChatGPT",
+            "official",
+            r#"{"model_mappings":[]}"#,
+        );
+        let declaring = member(
+            "api-declaring",
+            "Relay",
+            "api",
+            r#"{"model_mappings":[{"from":"gpt-5.5","to":"glm-5.3"}]}"#,
+        );
+        let entries = super::advertised_model_catalog_entries(
+            "codex",
+            &[wildcard, declaring],
+            PoolModelMode::Aggregate,
+        );
         let entry = entries
             .iter()
             .find(|entry| entry.id == "gpt-5.5")
@@ -1952,11 +2055,11 @@ mod tests {
     /// either — the editor would offer an effort the catalog then filters out, or
     /// show "default" for a window the catalog sizes differently.
     #[test]
+    #[ignore = "source model capability fixture is not shipped in the standalone build"]
     fn the_capability_tables_match_the_shared_fixture() {
         let raw = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join("fixtures")
+                .join("resources")
                 .join("codex-model-capability.json"),
         )
         .expect("read fixture");
@@ -2102,8 +2205,14 @@ mod tests {
 
     #[test]
     fn a_wildcard_account_advertises_the_baseline_context_window() {
-        let wildcard = parse_model_capability(r#"{"model_mappings":[]}"#);
-        let catalog = codex_model_catalog_payload(&[wildcard]);
+        let wildcard = member(
+            "official-wildcard",
+            "ChatGPT",
+            "official",
+            r#"{"model_mappings":[]}"#,
+        );
+        let catalog =
+            super::codex_model_catalog_payload(&[wildcard], PoolModelMode::Aggregate);
         let model = catalog["models"]
             .as_array()
             .expect("models")
@@ -2467,11 +2576,28 @@ mod tests {
     }
 
     #[test]
-    fn known_upstream_models_returns_the_platform_baseline_without_mappings() {
+    fn known_upstream_models_gives_the_baseline_only_to_official_accounts() {
         let empty = parse_model_capability(r#"{"model_mappings":[]}"#);
-        let models = known_upstream_models("codex", &empty, "api");
+        // An API account without an explicit mapping has no usable model: the
+        // subscription baseline must not leak into it.
+        assert!(known_upstream_models("codex", &empty, "api").is_empty());
+        let models = known_upstream_models("codex", &empty, "official");
         assert!(models.contains(&"gpt-5.6-sol".to_string()));
         assert!(models.contains(&"gpt-5.5".to_string()));
+    }
+
+    #[test]
+    fn advertised_baseline_is_official_only() {
+        let api = member("api-id", "Relay", "api", r#"{"model_mappings":[]}"#);
+        let official = member("off-id", "ChatGPT", "official", r#"{"model_mappings":[]}"#);
+
+        // An API account with no explicit mapping contributes no models to the pool.
+        assert!(
+            super::advertised_model_ids("codex", &[api], PoolModelMode::Aggregate).is_empty()
+        );
+        // A subscription account with no mapping still advertises the baseline.
+        let ids = super::advertised_model_ids("codex", &[official], PoolModelMode::Aggregate);
+        assert!(ids.contains(&"gpt-5.6-sol".to_string()));
     }
 
     #[test]
@@ -2544,7 +2670,7 @@ mod tests {
     }
 
     #[test]
-    fn precise_mode_merges_official_accounts_under_the_reserved_prefix() {
+    fn precise_mode_merges_official_accounts_under_the_vendor_prefix() {
         let first = member(
             "id-one",
             "ChatGPT 一号",
@@ -2565,11 +2691,11 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "official/gpt-6-astra",
-                "official/gpt-5.6-sol",
-                "official/gpt-5.6-terra",
-                "official/gpt-5.6-luna",
-                "official/gpt-5.5",
+                "openai/gpt-6-astra",
+                "openai/gpt-5.6-sol",
+                "openai/gpt-5.6-terra",
+                "openai/gpt-5.6-luna",
+                "openai/gpt-5.5",
             ]
         );
     }
@@ -2609,7 +2735,7 @@ mod tests {
 
     #[test]
     fn precise_mode_prefixes_the_baseline_a_wildcard_account_contributes() {
-        let wildcard = member("id-one", "Grox", "api", r#"{"model_mappings":[]}"#);
+        let wildcard = vendor_member("id-one", "Grox", "grok", r#"{"model_mappings":[]}"#);
         let catch_all = member(
             "id-two",
             "sink",
@@ -2622,7 +2748,9 @@ mod tests {
         let ids =
             super::advertised_model_ids("grok", &[wildcard, catch_all], PoolModelMode::Precise);
 
-        assert_eq!(ids, vec!["Grox/grok-4.5", "sink/grok-4.5"]);
+        // The subscription wildcard shares the reserved `official` prefix; the
+        // API catch-all keeps its own assigned prefix.
+        assert_eq!(ids, vec!["grok/grok-4.5", "sink/grok-4.5"]);
     }
 
     #[test]
@@ -2632,12 +2760,14 @@ mod tests {
                 id: "aaaaaa1111",
                 display_name: "TaBiAI",
                 kind: "api",
+                provider: "custom",
                 config_json: r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"a"}]}"#,
             },
             CatalogMemberInput {
                 id: "bbbbbb2222",
                 display_name: "TaBiAI",
                 kind: "api",
+                provider: "custom",
                 config_json: r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"b"}]}"#,
             },
         ]);

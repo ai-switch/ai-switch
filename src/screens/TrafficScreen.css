@@ -154,3 +154,76 @@ html.dark .traffic-error-details { color: #fca5a5; }
   .traffic-refreshing { animation: none; }
   .traffic-active-path, .traffic-node { transition: none; }
 }
+/* Local-only simulation: reuse the existing compact topology and dialog. */
+.traffic-screen-simulation { grid-template-rows: 44px auto minmax(0, 1fr) 26px; }
+.traffic-simulation-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; padding: 5px 8px; border: 1px solid var(--traffic-border); border-radius: 8px; background: var(--traffic-surface); color: var(--traffic-muted); font-size: 10px; }
+.traffic-simulation-rate { display: inline-flex; align-items: center; gap: 6px; }
+.traffic-simulation-rate input { width: 62px; }
+.traffic-simulation-controls input, .traffic-simulation-settings input[type="number"] { min-width: 0; height: 27px; padding: 0 6px; border: 1px solid var(--traffic-border, #e3e7ee); border-radius: 5px; background: var(--traffic-surface, #fff); color: var(--traffic-ink, #253247); font-size: 11px; font-variant-numeric: tabular-nums; }
+.traffic-simulation-controls button, .traffic-simulation-settings button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 27px; padding: 2px 9px; border: 1px solid var(--traffic-border, #e3e7ee); border-radius: 5px; background: var(--traffic-surface, #fff); color: var(--traffic-ink, #253247); font-size: 11px; cursor: pointer; }
+.traffic-simulation-controls button:hover, .traffic-simulation-settings button:not(:disabled):hover { border-color: #a5b4fc; color: #6366f1; }
+.traffic-toolbar button:disabled, .traffic-simulation-settings button:disabled, .traffic-simulation-settings input:disabled { opacity: .5; cursor: not-allowed; }
+.traffic-simulation-settings { display: grid; gap: 12px; }
+.traffic-simulation-hint { color: #64748b; font-size: 11px; line-height: 1.65; }
+.traffic-simulation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.traffic-simulation-fields > label { display: flex; flex-direction: column; align-items: stretch; gap: 3px; font-size: 11px; }
+.traffic-simulation-fields > .traffic-simulation-rate { flex-direction: column; align-items: stretch; }
+.traffic-simulation-fields > .traffic-simulation-rate input { width: 100%; }
+.traffic-simulation-amount-range { grid-column: 1 / -1; min-width: 0; padding: 0; border: 0; }
+.traffic-simulation-amount-range legend { padding: 0; font-size: 11px; font-weight: 600; }
+.traffic-simulation-amount-range > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.traffic-simulation-amount-range label { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 11px; }
+.traffic-simulation-accounts { min-width: 0; padding: 0; border: 0; }
+.traffic-simulation-accounts legend { padding: 0; font-size: 12px; font-weight: 600; }
+.traffic-simulation-selection-actions { display: flex; gap: 6px; margin: 5px 0 8px; }
+.traffic-simulation-checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; max-height: 210px; overflow-y: auto; padding: 2px; }
+.traffic-simulation-checklist label { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 5px 7px; border: 1px solid var(--traffic-border, #e3e7ee); border-radius: 6px; font-size: 11px; cursor: pointer; }
+.traffic-simulation-checklist input { flex-shrink: 0; accent-color: #6366f1; }
+.traffic-simulation-checklist span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-simulation-checklist small { margin-left: auto; color: #64748b; font-size: 9px; }
+.traffic-simulation-actions { display: flex; justify-content: flex-end; }
+.traffic-simulation-actions button { font-weight: 600; border-color: #a5b4fc; color: #4f46e5; }
+.traffic-simulation-validation, .traffic-simulation-depleted { color: #b91c1c; font-size: 10px; }
+.traffic-simulation-depleted { margin-left: auto; }
+.traffic-simulation-controls input:focus-visible, .traffic-simulation-settings input:focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
+.traffic-simulation-dot { animation: none; transition: offset-distance 50ms linear; }
+.traffic-simulation-request-amount { fill: currentColor; stroke: var(--traffic-surface); stroke-width: 3px; paint-order: stroke; font-size: 10px; font-weight: 750; font-variant-numeric: tabular-nums; transition: offset-distance 50ms linear; }
+.traffic-account-depleted, .traffic-account-depleted:hover { border-color: #fca5a5; background: #fff7f7; }
+.traffic-account-depleted .traffic-account-icon, .traffic-account-depleted .traffic-node-name { color: #b91c1c; }
+.traffic-balance-depleted { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+html.dark .traffic-simulation-settings { --traffic-surface: #1b2636; --traffic-ink: #dbe3f0; --traffic-border: #354254; }
+html.dark .traffic-simulation-hint, html.dark .traffic-simulation-checklist small { color: #a8b5c8; }
+html.dark .traffic-simulation-validation, html.dark .traffic-simulation-depleted { color: #fca5a5; }
+html.dark .traffic-simulation-actions button { color: #c4b5fd; }
+html.dark .traffic-account-depleted, html.dark .traffic-account-depleted:hover { border-color: #9f4656; background: #39232d; }
+html.dark .traffic-account-depleted .traffic-account-icon, html.dark .traffic-account-depleted .traffic-node-name { color: #fca5a5; }
+html.dark .traffic-balance-depleted { border-color: #9f4656; background: #4a1f2a; color: #fca5a5; }
+@media (max-height: 520px) {
+  .traffic-screen-simulation { grid-template-rows: 38px auto minmax(0, 1fr) 22px; }
+}
+@media (max-width: 480px) {
+  .traffic-simulation-checklist { grid-template-columns: minmax(0, 1fr); max-height: 180px; }
+  .traffic-simulation-depleted { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .traffic-simulation-request-amount { display: none; }
+  .traffic-simulation-dot { transition: none; }
+}
+.traffic-simulation-charge { right: calc(100% + 8px); }
+/* Amount-driven audio controls share the settings dialog and compact run bar. */
+.traffic-simulation-sound { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; font-size: 11px; }
+.traffic-simulation-sound label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.traffic-simulation-sound-toggle { cursor: pointer; white-space: nowrap; }
+.traffic-simulation-sound-toggle input { width: 13px; height: 13px; padding: 0; accent-color: #6366f1; }
+.traffic-simulation-sound select { min-width: 0; max-width: 150px; height: 27px; padding: 0 5px; border: 1px solid var(--traffic-border, #e3e7ee); border-radius: 5px; background: var(--traffic-surface, #fff); color: var(--traffic-ink, #253247); font-size: 11px; }
+.traffic-simulation-sound-volume input[type="range"] { width: 66px; height: 20px; min-height: 0; padding: 0; border: 0; accent-color: #6366f1; background: transparent; }
+.traffic-simulation-sound-volume input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--traffic-border, #cbd5e1); }
+.traffic-simulation-sound-volume input[type="range"]::-webkit-slider-thumb { margin-top: -5px; }
+.traffic-simulation-sound-volume input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--traffic-border, #cbd5e1); }
+.traffic-simulation-sound-value { min-width: 28px; font-variant-numeric: tabular-nums; }
+.traffic-simulation-sound-error { flex-basis: 100%; color: #b91c1c; font-size: 10px; }
+.traffic-simulation-sound select:focus-visible, .traffic-simulation-sound button:focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
+.traffic-simulation-controls .traffic-simulation-sound { font-size: 10px; }
+.traffic-simulation-controls .traffic-simulation-sound-style > span, .traffic-simulation-controls .traffic-simulation-sound-volume > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.traffic-simulation-controls .traffic-simulation-sound button:disabled { opacity: .5; cursor: not-allowed; }
+html.dark .traffic-simulation-sound-error { color: #fca5a5; }

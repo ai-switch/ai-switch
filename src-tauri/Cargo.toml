@@ -1,6 +1,6 @@
 [package]
 name = "ai-switch"
-version = "0.21.0"
+version = "0.22.0"
 description = "AI provider and official account switcher"
 authors = ["xyito"]
 edition = "2021"
@@ -85,6 +85,9 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-trait = "0.1"
 tokio-util = "0.7"
 which = "7"
+rquickjs = { version = "0.14", features = ["parallel"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
 portable-pty = "0.8"
 rcgen = { version = "0.13", features = ["x509-parser"] }
 sha1 = "0.10"

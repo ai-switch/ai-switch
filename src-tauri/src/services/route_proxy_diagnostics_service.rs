@@ -534,6 +534,7 @@ mod tests {
     #[test]
     fn settings_summary_keeps_channel_names_but_not_their_endpoints() {
         let mut settings = AppSettings {
+            pipeline: None,
             language: "zh-CN".to_string(),
             theme: "dark".to_string(),
             copy_import_sources: false,

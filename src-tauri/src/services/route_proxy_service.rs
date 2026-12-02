@@ -6528,20 +6528,17 @@ fn resolve_account_scoped_model(
         return (candidates, Some(model), body);
     };
 
-    let official_group = is_official_model_prefix(prefix);
     let matched: Vec<bool> = candidates
         .iter()
         .map(|candidate| {
-            let is_official = candidate.credential.kind == "official";
-            if official_group {
-                // Every official account answers to the reserved prefix: they are
-                // pooled for quota rotation, and pinning one would cancel it.
-                return is_official;
+            if candidate.credential.kind == "official" {
+                // A subscription group is addressed by its vendor prefix. All
+                // accounts of that vendor answer to it and rotate for quota.
+                return is_official_model_prefix(prefix, &candidate.credential.platform);
             }
-            !is_official
-                && accepted_prefixes(&candidate.credential.display_name, &candidate.credential.id)
-                    .iter()
-                    .any(|accepted| accepted.eq_ignore_ascii_case(prefix))
+            accepted_prefixes(&candidate.credential.display_name, &candidate.credential.id)
+                .iter()
+                .any(|accepted| accepted.eq_ignore_ascii_case(prefix))
         })
         .collect();
 
@@ -7401,6 +7398,24 @@ fn build_api_upstream_request(
     // Claude Code request already carries both fields.
     if dialect == ApiDialect::Anthropic && bridge_kind.is_some() {
         rewritten_body = apply_claude_code_body_identity(&rewritten_body, &credential.id);
+    }
+    // C3: the single pipeline execution entry. Opt-in via an explicit v2
+    // pipeline so existing accounts keep byte-for-byte behavior; each stage
+    // runs exactly once and B4 masking is applied exactly once here.
+    if crate::models::pipeline::has_explicit_pipeline(&credential.config_json) {
+        if let (Ok(request_value), Ok(Some(pipeline))) = (
+            serde_json::from_slice::<Value>(&rewritten_body),
+            crate::models::pipeline::resolve_pipeline(&credential.config_json),
+        ) {
+            let outcome = crate::services::plugin_middleware::execute_once(
+                &pipeline,
+                &credential.config_json,
+                request_value,
+            )
+            .map_err(|error| format!("Pipeline execution failed: {error:?}"))?;
+            rewritten_body = serde_json::to_vec(&outcome.value)
+                .map_err(|error| format!("Pipeline serialization failed: {error}"))?;
+        }
     }
     // Everything below this point touches headers and the URL only.
     // Credential-provided custom headers (imported relays ship them in
@@ -9362,6 +9377,7 @@ fn build_models_list_payload_with_baseline(
             id: &credential.id,
             display_name: &credential.display_name,
             kind: &credential.kind,
+            provider: &credential.platform,
             config_json: &credential.config_json,
         })
         .collect::<Vec<_>>();
@@ -17761,6 +17777,37 @@ mod tests {
     }
 
     #[test]
+    fn explicit_pipeline_executes_once_in_upstream_request() {
+        let mut credential = api_credential("openai", "codex");
+        credential.config_json = serde_json::json!({
+            "base_url": "https://api.example.com",
+            "interface_format": "openai",
+            "model_mappings": [],
+            "pipeline": {
+                "version": 2,
+                "request": {"mode": "process", "chain": [
+                    {"id": "builtin.request.compression", "enabled": true, "config": {}}
+                ]},
+                "response": {"mode": "process", "chain": []},
+                "recovery": {"mode": "process", "chain": []}
+            }
+        })
+        .to_string();
+        let (_, _, body) = build_upstream_request(
+            &credential,
+            "codex",
+            "/v1/chat/completions",
+            None,
+            HeaderMap::new(),
+            br#"{"messages":[{"role":"user","content":"sk-synthetic-abcdefgh"}]}"#,
+        )
+        .expect("pipeline request");
+        let text = String::from_utf8(body).unwrap();
+        assert!(!text.contains("sk-synthetic-abcdefgh"));
+        assert!(text.contains("⟦PM_"));
+    }
+
+    #[test]
     fn build_upstream_request_appends_chat_completions_to_base_url() {
         let mut credential = api_credential("root-openai", "openai");
         credential.config_json = serde_json::json!({
@@ -20080,7 +20127,7 @@ data: [DONE]\n\n";
 
     #[test]
     fn filter_credentials_for_model_keeps_baseline_and_matching_mappings_only() {
-        let wildcard = api_credential_with_config("wildcard", r#"{"model_mappings":[]}"#);
+        let wildcard = official_credential("wildcard");
         let sol = api_credential_with_config(
             "sol",
             r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"sol-upstream"}]}"#,
@@ -20114,7 +20161,7 @@ data: [DONE]\n\n";
 
     #[test]
     fn filter_credentials_for_model_keeps_fallback_accounts_for_unmatched_models() {
-        let wildcard = api_credential_with_config("wildcard", r#"{"model_mappings":[]}"#);
+        let wildcard = official_credential("wildcard");
         let sol = api_credential_with_config(
             "sol",
             r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"sol-upstream"}]}"#,
@@ -20450,6 +20497,9 @@ data: [DONE]\n\n";
     fn official_credential(name: &str) -> SelectedCredential {
         let mut credential = api_credential(name, "openai");
         credential.kind = "official".to_string();
+        // Standalone SelectedCredential has no provider column; platform carries
+        // the subscription vendor for prefix resolution.
+        credential.platform = "openai".to_string();
         credential.config_json = r#"{"model_mappings":[]}"#.to_string();
         credential
     }
@@ -20560,8 +20610,8 @@ data: [DONE]\n\n";
         let (accounts, model, _) = resolve_scoped(
             "codex",
             vec![api, first, second],
-            "official/gpt-5.6-sol",
-            r#"{"model":"official/gpt-5.6-sol"}"#,
+            "openai/gpt-5.6-sol",
+            r#"{"model":"openai/gpt-5.6-sol"}"#,
         );
 
         // Both, so quota rotation — the only reason official accounts are pooled —
@@ -20725,7 +20775,7 @@ data: [DONE]\n\n";
         assert!(ids.contains(&"Grox/gpt-5.6-sol"), "ids={ids:?}");
         // Whitespace in the account name would break config keys and shells.
         assert!(ids.contains(&"247-Kan/gpt-5.6-sol"), "ids={ids:?}");
-        assert!(ids.contains(&"official/gpt-5.6-sol"), "ids={ids:?}");
+        assert!(ids.contains(&"openai/gpt-5.6-sol"), "ids={ids:?}");
         // Nothing unprefixed survives: an aggregated id would rotate, which is
         // the opposite of what this mode is for.
         assert!(!ids.contains(&"gpt-5.6-sol"), "ids={ids:?}");
@@ -20733,16 +20783,16 @@ data: [DONE]\n\n";
         let official_ids: Vec<&str> = ids
             .iter()
             .copied()
-            .filter(|id| id.starts_with("official/"))
+            .filter(|id| id.starts_with("openai/"))
             .collect();
         assert_eq!(
             official_ids,
             vec![
-                "official/gpt-6-astra",
-                "official/gpt-5.6-sol",
-                "official/gpt-5.6-terra",
-                "official/gpt-5.6-luna",
-                "official/gpt-5.5",
+                "openai/gpt-6-astra",
+                "openai/gpt-5.6-sol",
+                "openai/gpt-5.6-terra",
+                "openai/gpt-5.6-luna",
+                "openai/gpt-5.5",
             ],
             "ids={ids:?}"
         );
@@ -21203,7 +21253,7 @@ data: [DONE]\n\n";
 
     #[test]
     fn models_list_includes_codex_baseline_when_pool_has_wildcard_account() {
-        let wildcard = api_credential_with_config("wildcard", r#"{"model_mappings":[]}"#);
+        let wildcard = official_credential("wildcard");
         let mut mapped = api_credential("mapped", "openai");
         mapped.config_json = serde_json::json!({
             "model_mappings": [{"from":"gpt-5.6-sol","to":"sol-upstream"}]
@@ -21467,6 +21517,7 @@ data: [DONE]\n\n";
                 id: &credential.id,
                 display_name: &credential.display_name,
                 kind: &credential.kind,
+                provider: &credential.platform,
                 config_json: &credential.config_json,
             }]),
             PoolModelMode::Aggregate,

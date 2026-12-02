@@ -1,10 +1,16 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { BarChart3, ChevronLeft, ChevronRight, List, Settings2 } from "lucide-react";
+import { BarChart3, ChevronLeft, ChevronRight, Download, List, Settings2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ModelPricingDialog } from "./ModelPricingDialog";
 import { MotionNumber } from "../motion/MotionPrimitives";
 import { UsageTrendChart } from "./UsageTrendChart";
-import { getUsageOverview } from "../../lib/api/client";
+import { AccountStatsPopover } from "./AccountStatsPopover";
+import { SubscriptionLoginDialog } from "./SubscriptionLoginDialog";
+import {
+  exportUsageCsv,
+  getQuotaOverview,
+  getUsageOverview,
+} from "../../lib/api/client";
 import { formatCompactCount, formatCostMicros, formatExactCount } from "../../lib/usageFormat";
 import { decodeStoredBody, parseUsageMetadata, prettyJsonOrText } from "../../lib/usageMetadata";
 import type {
@@ -442,6 +448,11 @@ export function UsageOverviewPanel({ standalone = false }: { standalone?: boolea
   const [groupView, setGroupView] = useState<GroupView>("list");
   const [pricingOpen, setPricingOpen] = useState(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [subscriptionOpen, setSubscriptionOpen] = useState(false);
+  const [quota, setQuota] = useState<Awaited<ReturnType<typeof getQuotaOverview>> | null>(null);
 
   const query = useQuery({
     // `since` is deliberately not part of the key. The rolling presets derive it
@@ -508,6 +519,45 @@ export function UsageOverviewPanel({ standalone = false }: { standalone?: boolea
     return notes;
   })();
 
+  useEffect(() => {
+    if (!statsOpen) return;
+    let active = true;
+    getQuotaOverview()
+      .then((value) => {
+        if (active) setQuota(value);
+      })
+      .catch(() => {
+        if (active) setQuota(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [statsOpen]);
+
+  async function handleExport() {
+    setExporting(true);
+    setExportNotice(null);
+    try {
+      const csv = await exportUsageCsv(periodSince(period), null);
+      const blob = new Blob([csv.content], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `usage-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setExportNotice(
+        csv.truncated
+          ? `已导出 ${formatExactCount(csv.row_count)} 条；结果已截断，请缩小时间范围。`
+          : `已导出 ${formatExactCount(csv.row_count)} 条记录。`,
+      );
+    } catch (error) {
+      setExportNotice(errorMessage(error));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div
       className={`space-y-3 px-3 py-3 ${standalone ? "" : "border-t border-stone-200/80"}`}
@@ -520,6 +570,32 @@ export function UsageOverviewPanel({ standalone = false }: { standalone?: boolea
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            aria-label="查看账号额度概览"
+            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-semibold text-stone-500 motion-control hover:text-stone-900"
+            onClick={() => setStatsOpen((value) => !value)}
+            type="button"
+          >
+            额度概览
+          </button>
+          <button
+            aria-label="从本机 CLI 导入订阅"
+            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-semibold text-stone-500 motion-control hover:text-stone-900"
+            onClick={() => setSubscriptionOpen(true)}
+            type="button"
+          >
+            订阅登录
+          </button>
+          <button
+            aria-label="导出现用量为 CSV"
+            className="grid h-8 w-8 place-items-center rounded-lg border border-stone-200 bg-white text-stone-500 motion-control hover:bg-stone-50 hover:text-stone-900 disabled:opacity-50"
+            disabled={exporting}
+            onClick={handleExport}
+            title="导出现用量为 CSV"
+            type="button"
+          >
+            <Download aria-hidden="true" className="h-4 w-4" />
+          </button>
           <button
             aria-label="配置模型价格"
             className="grid h-8 w-8 place-items-center rounded-lg border border-stone-200 bg-white text-stone-500 motion-control hover:bg-stone-50 hover:text-stone-900"
@@ -600,6 +676,19 @@ export function UsageOverviewPanel({ standalone = false }: { standalone?: boolea
             />
           </div>
 
+          {exportNotice ? (
+            <p className="text-[11px] text-stone-500" role="status">
+              {exportNotice}
+            </p>
+          ) : null}
+          {overview?.speed && overview.speed.tps_sample_count > 0 ? (
+            <p className="text-[11px] text-stone-400">
+              输出速度（代理样本 {formatExactCount(overview.speed.tps_sample_count)} 条）：
+              P50 {((overview.speed.tps_p50_milli ?? 0) / 1000).toFixed(1)} tok/s，
+              P95 {((overview.speed.tps_p95_milli ?? 0) / 1000).toFixed(1)} tok/s；
+              首字延迟 P50 {formatExactCount(overview.speed.ttft_p50_ms ?? 0)} ms
+            </p>
+          ) : null}
           {integrityNotes.length > 0 ? (
             <p className="text-[11px] text-stone-400">{integrityNotes.join("；")}。</p>
           ) : null}
@@ -717,7 +806,17 @@ export function UsageOverviewPanel({ standalone = false }: { standalone?: boolea
           </div>
         </>
       )}
+      {statsOpen ? (
+        <div className="rounded-xl border border-stone-200 bg-white p-3">
+          <AccountStatsPopover overview={quota} />
+        </div>
+      ) : null}
       {pricingOpen ? <ModelPricingDialog open onClose={() => setPricingOpen(false)} /> : null}
+      <SubscriptionLoginDialog
+        onClose={() => setSubscriptionOpen(false)}
+        onImported={() => setSubscriptionOpen(false)}
+        open={subscriptionOpen}
+      />
     </div>
   );
 }

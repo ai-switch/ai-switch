@@ -344,6 +344,60 @@ impl ConfigWriteCoordinator {
         }
     }
 
+    /// Restore a client's pre-AI-Switch config by reusing the earliest successful
+    /// write snapshot, which private-backups the exact original bytes.
+    pub async fn restore_native(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        target_key: &str,
+    ) -> Result<ConfigWriteOutcome, AppError> {
+        let home = resolve_home_dir()?;
+        Self::restore_native_for_home(paths, pool, runtime, &home, target_key).await
+    }
+
+    pub(crate) async fn restore_native_for_home(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        home: &Path,
+        target_key: &str,
+    ) -> Result<ConfigWriteOutcome, AppError> {
+        // Companion files belong to the same write group and must be restored
+        // too; a user-owned companion script aborts the whole write elsewhere.
+        if let Some(adapter) = TargetAdapterRegistry::new().by_target_key(target_key) {
+            for companion in adapter.companion_target_keys() {
+                if *companion == target_key {
+                    continue;
+                }
+                Box::pin(Self::restore_native_for_home(
+                    paths, pool, runtime, home, companion,
+                ))
+                .await?;
+            }
+        }
+        let target = TargetRepository::get_by_key(pool, target_key).await?;
+        let earliest = ConfigSnapshotRepository::earliest_successful_write(pool, &target.id)
+            .await?
+            .ok_or_else(|| {
+                rollback_unavailable(
+                    target_key,
+                    "AI Switch has never written this client's config; there is nothing to restore",
+                )
+            })?;
+        if let Some(group_id) = earliest.operation_group_id.as_deref().filter(|id| !id.is_empty()) {
+            let group = ConfigSnapshotRepository::list_by_operation_group(pool, group_id).await?;
+            let mut outcome = None;
+            for snapshot in group {
+                outcome = Some(Self::rollback_for_home(paths, pool, runtime, home, &snapshot.id).await?);
+            }
+            return outcome.ok_or_else(|| {
+                rollback_unavailable(target_key, "config snapshot group has no committed writes")
+            });
+        }
+        Self::rollback_for_home(paths, pool, runtime, home, &earliest.id).await
+    }
+
     pub async fn rollback(
         paths: &AppPaths,
         pool: &SqlitePool,
@@ -1205,6 +1259,88 @@ mod tests {
         assert!(written.contains("approval_policy = \"never\""));
         let serialized = serde_json::to_value(outcome).unwrap();
         assert!(serialized.get("route_proxy_key").is_none());
+    }
+
+    /// A2 fixture: writes stay under a temporary home and keep comments and
+    /// unknown keys from the original native config.
+    #[tokio::test]
+    async fn temp_config_fixture_preserves_comments_and_never_touches_real_home() {
+        let fixture = Fixture::new().await;
+        let path = fixture.codex_path();
+        assert!(path.starts_with(&fixture.home), "config path must be fixture-local");
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        let original = br#"# fixture comment
+approval_policy = "never"
+unknown_fixture_field = "keep-me"
+"#;
+        tokio::fs::write(&path, original).await.unwrap();
+
+        let outcome = ConfigWriteCoordinator::write_one(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            fixture.codex_request(),
+        )
+        .await
+        .expect("write");
+
+        let written = tokio::fs::read_to_string(&path).await.unwrap();
+        assert!(written.contains("# fixture comment"));
+        assert!(written.contains("unknown_fixture_field = \"keep-me\""));
+        assert!(written.contains("model_provider = \"ai-switch\""));
+        let snapshot = ConfigSnapshotRepository::get(
+            &fixture.pool,
+            outcome.snapshot_id.as_deref().expect("snapshot id"),
+        )
+        .await
+        .expect("snapshot");
+        let backup = PathBuf::from(snapshot.backup_path.expect("backup path"));
+        assert!(
+            backup.starts_with(fixture._temp.path()),
+            "backup must stay inside the temporary fixture"
+        );
+        assert_eq!(tokio::fs::read(&backup).await.unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn restore_native_config_failure_preserves_original() {
+        let fixture = Fixture::new().await;
+        let path = fixture.codex_path();
+        tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
+        tokio::fs::write(&path, b"approval_policy = \"never\"\n").await.unwrap();
+
+        let outcome = ConfigWriteCoordinator::write_one(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            fixture.codex_request(),
+        )
+        .await
+        .expect("write");
+        let snapshot_id = outcome.snapshot_id.expect("snapshot id");
+
+        // An external edit after the write creates a conflict; restore must
+        // refuse rather than clobber the user's newer config.
+        tokio::fs::write(&path, b"model = \"changed-by-user\"\n").await.unwrap();
+        let error = ConfigWriteCoordinator::restore_native_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            &fixture.home,
+            "codex",
+        )
+        .await
+        .expect_err("conflicting restore must fail");
+        assert!(format!("{error:?}").contains("conflict"));
+        assert_eq!(
+            tokio::fs::read_to_string(&path).await.unwrap(),
+            "model = \"changed-by-user\"\n"
+        );
+        assert!(ConfigSnapshotRepository::get(&fixture.pool, &snapshot_id)
+            .await
+            .is_ok());
     }
 
     #[tokio::test]

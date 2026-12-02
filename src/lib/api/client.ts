@@ -16,6 +16,7 @@ import type {
   ConfigWriteOutcome,
   ClaudeSlotPlan,
   DirectModeStatus,
+  DirectModeTarget,
   CopyRouteCredentialInput,
   CreateRoutePoolGroupInput,
   DeleteClaudeBackupGroupInput,
@@ -46,6 +47,18 @@ import type {
   ReorderRouteCredentialInput,
   RouteCredentialImportResult,
   QuotaRefreshOutcome,
+  QuotaOverview,
+  PiiModelStatusView,
+  PrivacyMaskAuditRow,
+  PluginPackSummary,
+  PluginPreset,
+  TrafficReplayCursor,
+  TrafficReplayPage,
+  StagedOAuthStatus,
+  StagedOAuthVendor,
+  BuiltinPluginDescriptor,
+  SubscriptionVendor,
+  ImportedCodexAccount,
   RecoveryRule,
   RelayBalanceRefreshOutcome,
   RouteModelsFetchRequest,
@@ -71,6 +84,7 @@ import type {
   TargetConfigStatus,
   TerminalSession,
   UsageOverview,
+  UsageCsv,
   UsageHistoryStorage,
   ResponseBodyCleanup,
   TailscaleFunnelStatus,
@@ -266,6 +280,129 @@ export function saveModelPriceConfigs(configs: Record<string, ModelPriceConfig>)
 
 export function reloadModelPriceOverrides(): Promise<number> {
   return invoke("reload_model_price_overrides");
+}
+
+export function configureGeminiClient(baseUrl: string, apiKey: string): Promise<void> {
+  return invoke("configure_gemini_client", { base_url: baseUrl, api_key: apiKey });
+}
+
+export function startSubscriptionOAuth(input: {
+  vendor: StagedOAuthVendor;
+  method: string;
+  batch_name?: string | null;
+}): Promise<StagedOAuthStatus> {
+  return invoke("start_subscription_oauth", { input });
+}
+
+export function getSubscriptionOAuthStatus(sessionId: string): Promise<StagedOAuthStatus> {
+  return invoke("get_subscription_oauth_status", { session_id: sessionId });
+}
+
+export function cancelSubscriptionOAuth(sessionId: string): Promise<StagedOAuthStatus> {
+  return invoke("cancel_subscription_oauth", { session_id: sessionId });
+}
+
+export function getTrafficReplayEvents(
+  since: string,
+  until: string,
+  cursor: TrafficReplayCursor | null,
+  limit = 100,
+): Promise<TrafficReplayPage> {
+  return invoke("get_traffic_replay_events", { since, until, cursor, limit });
+}
+
+export function listPluginPacks(): Promise<PluginPackSummary[]> {
+  return invoke("list_plugin_packs");
+}
+
+export function getPluginPackDetail(id: string): Promise<{ summary: PluginPackSummary; manifest: unknown; advisory_hash_mismatch: boolean }> {
+  return invoke("get_plugin_pack_detail", { id });
+}
+
+export function installPluginPackFolder(folder: string): Promise<PluginPackSummary> {
+  return invoke("install_plugin_pack_folder", { folder });
+}
+
+export function installPluginPackUrl(url: string, advisoryHash?: string | null): Promise<PluginPackSummary> {
+  return invoke("install_plugin_pack_url", { url, advisoryHash: advisoryHash ?? null });
+}
+
+export function uninstallPluginPack(id: string): Promise<void> {
+  return invoke("uninstall_plugin_pack", { id });
+}
+
+export function setPluginPackEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke("set_plugin_pack_enabled", { id, enabled });
+}
+
+export function listEnabledPluginPresets(): Promise<PluginPreset[]> {
+  return invoke("list_enabled_plugin_presets");
+}
+
+export function listBuiltinPlugins(): Promise<BuiltinPluginDescriptor[]> {
+  return invoke("list_builtin_plugins");
+}
+
+export function getPrivacyMaskInsights(limit = 50): Promise<PrivacyMaskAuditRow[]> {
+  return invoke("get_privacy_mask_insights", { limit });
+}
+
+export function getPiiModelStatus(): Promise<PiiModelStatusView> {
+  return invoke("get_pii_model_status");
+}
+
+export function startPiiModelDownload(mirror?: string | null): Promise<void> {
+  return invoke("start_pii_model_download", { mirror: mirror ?? null });
+}
+
+export function cancelPiiModelDownload(): Promise<void> {
+  return invoke("cancel_pii_model_download");
+}
+
+export function deletePiiModel(): Promise<void> {
+  return invoke("delete_pii_model");
+}
+
+export function warmPiiModel(): Promise<PiiModelStatusView> {
+  return invoke("warm_pii_model");
+}
+
+/** Read-only aggregate of official accounts' last-refreshed quota windows. */
+export function getQuotaOverview(): Promise<QuotaOverview> {
+  return invoke("get_quota_overview");
+}
+
+/** Returns a path only; detection never opens the credentials file. */
+export function detectSubscriptionLogin(
+  vendor: SubscriptionVendor,
+): Promise<string | null> {
+  return invoke("detect_subscription_login", { vendor });
+}
+
+/** Explicit import; the source credentials file is never rewritten. */
+export function importSubscriptionLogin(
+  vendor: SubscriptionVendor,
+  batchName: string,
+  path?: string | null,
+): Promise<ImportedCodexAccount[]> {
+  return invoke("import_subscription_login", { vendor, batchName, path: path ?? null });
+}
+
+/** Restore a client's pre-AI-Switch config from the earliest write snapshot. */
+export function restoreNativeConfig(targetKey: string): Promise<ConfigWriteOutcome> {
+  return invoke("restore_native_config", { targetKey });
+}
+
+/** Export the whole `[since, until]` window, not just the visible overview page. */
+export function exportUsageCsv(
+  since: string | null,
+  until: string | null,
+): Promise<UsageCsv> {
+  return invoke("export_usage_csv", {
+    since,
+    until,
+    utc_offset_minutes: -new Date().getTimezoneOffset(),
+  });
 }
 
 /** Unused space in the database file that a compaction could return. */
@@ -938,6 +1075,10 @@ export function testNotification(kind: NotificationChannelKind): Promise<void> {
 // 仅注册为桌面命令，不向远端 Web/租户开放宿主认证写入。
 export function getClientDirectModes(): Promise<DirectModeStatus[]> {
   return invoke("get_client_direct_modes");
+}
+
+export function getClientDirectTargets(credentialId: string): Promise<DirectModeTarget[]> {
+  return invoke("get_client_direct_targets", { credentialId });
 }
 
 export function enableClientDirectMode(credentialId: string): Promise<DirectModeStatus> {

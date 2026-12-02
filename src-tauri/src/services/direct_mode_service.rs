@@ -232,6 +232,27 @@ impl DirectModeService {
         )
         .await;
         let client = client_for(&credential.platform, protocol)?;
+        // Revalidate the derived pair against the authoritative target list
+        // before touching any client config file.
+        let targets = crate::services::direct_mode_targets::targets_for(
+            &credential.kind,
+            &credential.provider,
+            &credential.config_json,
+        );
+        // The stored platform label is a display/source field; the target list
+        // defines the authoritative platform for a client key.
+        let target_platform = targets
+            .iter()
+            .find(|target| target.client_key == client)
+            .map(|target| target.platform.as_str())
+            .unwrap_or("");
+        crate::services::direct_mode_targets::validate_target(&targets, client, target_platform)
+        .map_err(|_| {
+            failure(
+                "direct_mode.target_invalid",
+                "当前账号不支持直连到该客户端。",
+            )
+        })?;
         let path = config_path(home, client);
         let lock = runtime.lock_for_path(&path).await?;
         let _guard = lock.lock().await;

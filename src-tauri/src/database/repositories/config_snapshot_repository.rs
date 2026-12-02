@@ -110,6 +110,32 @@ impl ConfigSnapshotRepository {
         .ok_or_else(|| snapshot_not_found(id))
     }
 
+    /// All successful snapshots committed in one grouped write, including
+    /// companion targets. Used to roll an agent and its launcher back together.
+    pub async fn list_by_operation_group(
+        pool: &SqlitePool,
+        group_id: &str,
+    ) -> Result<Vec<ConfigSnapshotRecord>, AppError> {
+        sqlx::query_as::<_, ConfigSnapshotRecord>(
+            "SELECT id, target_app_id, platform, operation, operation_group_id,
+                    source_snapshot_id, path, before_hash, after_hash, backup_path,
+                    original_file_existed, metadata_json, status, error_code, created_at, updated_at
+             FROM config_snapshots
+             WHERE operation_group_id = ? AND status = 'succeeded'
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(group_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| {
+            database_error(
+                "database.config_snapshot_group",
+                "Could not load config snapshot group",
+                err,
+            )
+        })
+    }
+
     pub async fn list(
         pool: &SqlitePool,
         target_app_id: Option<&str>,
@@ -159,6 +185,27 @@ impl ConfigSnapshotRepository {
             database_error(
                 "database.config_snapshot_latest",
                 "Could not load latest config snapshot",
+                err,
+            )
+        })
+    }
+
+    /// The earliest successful write is the native pre-AI-Switch snapshot.
+    pub async fn earliest_successful_write(
+        pool: &SqlitePool,
+        target_app_id: &str,
+    ) -> Result<Option<ConfigSnapshotSummary>, AppError> {
+        sqlx::query_as::<_, ConfigSnapshotSummary>(&format!(
+            "{} WHERE target_app_id = ? AND status = 'succeeded' ORDER BY created_at ASC LIMIT 1",
+            SUMMARY_SELECT
+        ))
+        .bind(target_app_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| {
+            database_error(
+                "database.config_snapshot_earliest",
+                "Could not load earliest config snapshot",
                 err,
             )
         })

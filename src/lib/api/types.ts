@@ -708,7 +708,7 @@ export type RoutePoolStats = {
 /**
  * How a platform names the models its pool advertises. `aggregate` merges the
  * pool into one word list and rotates; `precise` gives every API account its own
- * `账号/模型` entries and merges the official accounts under `official/`.
+ * `账号/模型` entries and merges subscription accounts under their vendor prefix (`openai/`, `claude/`, `grok/`, `gemini/`).
  */
 export type RoutePoolModelMode = "aggregate" | "precise";
 
@@ -840,6 +840,9 @@ export type UsageOverviewRow = {
   /** Only ever present on a row that has a proxy side. */
   status?: string | null;
   success: boolean;
+  /** Proxy wall time and time-to-first-token; absent on transcript-only rows. */
+  duration_ms?: number | null;
+  ttft_ms?: number | null;
   input_tokens: number;
   output_tokens: number;
   cache_write_tokens: number;
@@ -924,8 +927,163 @@ export type UsageOverviewIntegrity = {
  * upstream response id. `totals`, `groups` and `series` cover the whole window;
  * `rows` is one page.
  */
+export type DirectModeTarget = {
+  client_key: string;
+  client_name: string;
+  platform: string;
+  restart_required: boolean;
+};
+
+export type OAuthCredentialDraft = Record<string, unknown>;
+export type StagedOAuthVendor = "codex" | "claude" | "gemini" | "grok";
+export type StagedOAuthStatus = {
+  session_id: string;
+  vendor: StagedOAuthVendor;
+  method: string;
+  phase: "starting" | "waiting" | "succeeded" | "cancelled" | "expired" | "failed";
+  credential_json?: OAuthCredentialDraft | null;
+  error?: string | null;
+};
+
+export type TrafficReplayCursor = {
+  occurred_at: string;
+  id: string;
+};
+
+export type TrafficReplayEvent = {
+  id: string;
+  occurred_at: string;
+  credential_id?: string | null;
+  model: string;
+  amount_micros: number;
+  price_source?: string | null;
+};
+
+export type TrafficReplayPage = {
+  events: TrafficReplayEvent[];
+  next_cursor: TrafficReplayCursor | null;
+  has_more: boolean;
+};
+
+export type PluginPackSummary = {
+  id: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  preset_count: number;
+};
+
+export type PluginPreset = {
+  id: string;
+  pack_id: string;
+  label: string;
+  platform?: string | null;
+};
+
+export type BuiltinPluginDescriptor = {
+  id: string;
+  name: string;
+  lane: "request" | "response" | "recovery";
+  kind: "transform" | "schedule";
+  config_fields: { key: string; label: string; kind: string }[];
+  limitations?: string;
+};
+
+export type PipelineMode = "process" | "passthrough";
+export type PluginInstance = {
+  id: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+};
+export type PipelineDirection = {
+  mode: PipelineMode;
+  chain: PluginInstance[];
+};
+export type PipelineConfig = {
+  version: number;
+  catalog_revision?: number;
+  request: PipelineDirection;
+  response: PipelineDirection;
+  recovery?: PipelineDirection;
+};
+
+export type PrivacyMaskAuditRow = {
+  occurred_at: string;
+  platform: string;
+  rule_kind: string;
+  placeholder: string;
+  direction: string;
+  char_length: number;
+  prefix: string;
+};
+
+export type PiiDownloadState =
+  | "idle"
+  | { downloading: { bytes: number; total: number } }
+  | { failed: string }
+  | "ready";
+
+export type PiiModelStatusView = {
+  installed: boolean;
+  runtime_available: boolean;
+  download: PiiDownloadState;
+  message: string;
+};
+
+export type SubscriptionVendor = "claude" | "copilot" | "gemini" | "grok";
+
+export type QuotaOverviewRow = {
+  id: string;
+  display_name: string;
+  provider: string;
+  subscription_type?: string | null;
+  primary_remain?: number | null;
+  weekly_remain?: number | null;
+  reset_primary?: string | null;
+  reset_weekly?: string | null;
+  quota_limit?: number | null;
+  quota_used?: number | null;
+  quota_updated_at?: string | null;
+};
+
+export type QuotaReminder = {
+  credential_id: string;
+  display_name: string;
+  window: string;
+  reset_at: string;
+  minutes_left: number;
+  remaining: number;
+  message: string;
+};
+
+export type QuotaOverview = {
+  rows: QuotaOverviewRow[];
+  reminders: QuotaReminder[];
+  official_account_count: number;
+  with_quota_count: number;
+};
+
+/** Window-wide speed percentiles. TPS is tokens/s × 1000 (integer-safe). */
+export type UsageOverviewSpeed = {
+  ttft_sample_count: number;
+  ttft_p50_ms: number | null;
+  ttft_p95_ms: number | null;
+  tps_sample_count: number;
+  tps_p50_milli: number | null;
+  tps_p95_milli: number | null;
+};
+
+/** Bounded CSV export. `content` is UTF-8 with a BOM for Excel. */
+export type UsageCsv = {
+  content: string;
+  row_count: number;
+  truncated: boolean;
+};
+
 export type UsageOverview = {
   totals: UsageOverviewTotals;
+  /** Older cached responses may omit this; the UI treats it as no samples. */
+  speed?: UsageOverviewSpeed;
   rows: UsageOverviewRow[];
   groups: UsageOverviewGroups;
   series: UsageTrendSeries;
@@ -999,7 +1157,19 @@ export type ActiveProxyAttemptEvent = {
   attempt: ActiveProxyAttempt;
 };
 
+export type RouteProxyAccountBalance = {
+  remaining: number | null;
+  unit: string;
+  unlimited: boolean;
+};
+
+export type RecordedCharge = {
+  amount_micros: number;
+  currency: "usd" | "cny";
+};
+
 export type RouteProxyAccountSummary = {
+  balance?: RouteProxyAccountBalance | null;
   id: string;
   platform: string;
   display_name: string;
@@ -1302,6 +1472,8 @@ export type ClaudeSlotPlan = {
 };
 
 export type AppSettings = {
+  /** Route pipeline config; absent on older settings files. */
+  pipeline?: PipelineConfig | null;
   language: string;
   theme: string;
   copy_import_sources: boolean;

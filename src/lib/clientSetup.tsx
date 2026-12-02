@@ -75,3 +75,23 @@ type ClientIconProps = {
 export function ClientIcon({ clientKey, className = "h-5 w-5" }: ClientIconProps) {
   return <AgentLogo clientKey={clientKey} className={className} />;
 }
+
+/** Extra activation steps are explicit; a config write must not imply they ran. */
+export function clientConfigWriteHint(clientKey: string): string | null {
+  switch (clientKey) {
+    case "pi":
+      return "写入后在 Pi 的 /model 中选择 ai-switch 下的模型；不会覆盖当前会话已选模型。";
+    case "kimi_code":
+      return "写入 Kimi Code 的供应商、模型和默认模型；保留其他供应商配置，兼容旧 config.json。";
+    case "minimax_agent":
+      return "面向 MiniMax 开源 Mini-Agent（~/.mini-agent/config/config.yaml），不是 MiniMax 网页或桌面产品。";
+    case "agy":
+      return "AGY 必须通过生成的启动脚本运行：Windows 使用 powershell -File ~/.gemini/antigravity-cli/ai-switch.ps1；macOS/Linux 使用 sh ~/.gemini/antigravity-cli/ai-switch.sh。脚本只为 CLI 进程注入 Key 和地址，不改全局环境变量；直接运行 agy 不会自动读取这些凭据。";
+    case "trae":
+      return "Trae IDE 没有经过验证的自动配置写入器。请在 Trae 的「设置 → 模型 → 添加模型 → 自定义模型」中手动填写网关地址、Key 与模型；本工具不会标记其为已配置。";
+    case "kiro":
+      return "Kiro 暂未提供经过验证的自定义网关配置写入器；不会猜测设置键名或修改其内部数据库。";
+    default:
+      return null;
+  }
+}

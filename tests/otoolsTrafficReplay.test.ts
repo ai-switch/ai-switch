@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildTrafficReplaySchedule,
+  getRecordedCharge,
+  loadTrafficReplayEvents,
+  toReplayAttempt,
+} from "../src/lib/trafficReplay";
+import type { TrafficReplayEvent, TrafficReplayPage } from "../src/lib/api/types";
+
+const event = (id: string, occurredAt: string, priceSource = "upstream"): TrafficReplayEvent => ({
+  id,
+  occurred_at: occurredAt,
+  credential_id: "cred-1",
+  model: "m",
+  amount_micros: 1000,
+  price_source: priceSource,
+});
+
+describe("traffic replay helpers", () => {
+  it("pages with a stable cursor and stops on cancellation", async () => {
+    const pages: TrafficReplayPage[] = [
+      { events: [event("a", "2026-01-01T00:00:00Z")], next_cursor: { occurred_at: "2026-01-01T00:00:00Z", id: "a" }, has_more: true },
+      { events: [event("b", "2026-01-01T00:00:00Z")], next_cursor: null, has_more: false },
+    ];
+    const loader = vi.fn(async () => pages.shift()!);
+    const result = await loadTrafficReplayEvents(loader, "2025-12-01T00:00:00Z", "2026-02-01T00:00:00Z");
+    expect(result.status).toBe("complete");
+    expect(result.events.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    const cancelled = await loadTrafficReplayEvents(
+      vi.fn(async () => pages[0]),
+      "2025-12-01T00:00:00Z",
+      "2026-02-01T00:00:00Z",
+      undefined,
+      () => true,
+    );
+    expect(cancelled.status).toBe("cancelled");
+  });
+
+  it("rejects a repeated cursor rather than looping forever", async () => {
+    const cursor = { occurred_at: "2026-01-01T00:00:00Z", id: "a" };
+    const loader = vi.fn(async () => ({ events: [event("a", cursor.occurred_at)], next_cursor: cursor, has_more: true }));
+    await expect(loadTrafficReplayEvents(loader, "s", "u")).rejects.toThrow("repeated pagination cursor");
+  });
+
+  it("orders equal timestamps by id and caps replay delay", () => {
+    const schedule = buildTrafficReplaySchedule(
+      [event("b", "2026-01-01T00:00:00Z"), event("a", "2026-01-01T00:00:00Z")],
+      1,
+    );
+    expect(schedule.map((item) => item.event.id)).toEqual(["a", "b"]);
+    expect(schedule.every((item) => item.delay_ms <= 3000)).toBe(true);
+  });
+
+  it("keeps unknown charges unknown and builds attempt metadata", () => {
+    expect(getRecordedCharge(event("a", "t", "estimated"))).toBeNull();
+    expect(getRecordedCharge(event("a", "t"))).toBe(1000);
+    const attempt = toReplayAttempt(event("a", "t"));
+    expect(attempt.attempt_id).toBe("replay:a");
+    expect(attempt.requested_model).toBe("m");
+  });
+});

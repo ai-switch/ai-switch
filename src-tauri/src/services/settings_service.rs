@@ -53,7 +53,14 @@ mod tests {
     async fn save_then_load_round_trips_settings() {
         let dir = tempdir().expect("tempdir");
         let paths = AppPaths::from_data_dir(dir.path().to_path_buf());
+        let pipeline = serde_json::json!({
+            "version": 2,
+            "request": {"mode": "process", "chain": []},
+            "response": {"mode": "process", "chain": []},
+            "recovery": {"mode": "process", "chain": []},
+        });
         let settings = AppSettings {
+            pipeline: Some(pipeline.clone()),
             language: "en".to_string(),
             theme: "dark".to_string(),
             copy_import_sources: true,
@@ -80,6 +87,7 @@ mod tests {
             .expect("save");
         let loaded = SettingsService::load(&paths).await.expect("load");
 
+        assert_eq!(loaded.pipeline, Some(pipeline));
         assert_eq!(loaded.language, "en");
         assert_eq!(loaded.theme, "dark");
         assert!(loaded.copy_import_sources);

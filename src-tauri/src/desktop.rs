@@ -6,7 +6,9 @@ use commands::batch_commands::{
 use commands::codex_oauth_commands::{
     cancel_codex_oauth, get_codex_oauth_status, start_codex_oauth,
 };
-use commands::direct_mode_commands::{enable_client_direct_mode, get_client_direct_modes};
+use commands::direct_mode_commands::{
+    enable_client_direct_mode, get_client_direct_modes, get_client_direct_targets,
+};
 use commands::disk_space_commands::get_disk_space_status;
 use commands::external_client_import_commands::{
     import_external_client_accounts, preview_external_client_import,
@@ -64,9 +66,26 @@ use commands::terminal_commands::{
     create_terminal_session, kill_terminal_session, list_agent_launch_options,
     list_terminal_sessions, resize_terminal, write_terminal_input,
 };
+use commands::gemini_commands::configure_gemini_client;
+use commands::oauth_commands::{
+    cancel_subscription_oauth, get_subscription_oauth_status, start_subscription_oauth,
+};
+use commands::plugin_commands::{
+    get_plugin_pack_detail, install_plugin_pack_folder, install_plugin_pack_url,
+    list_builtin_plugins, list_enabled_plugin_presets, list_plugin_packs, set_plugin_pack_enabled,
+    uninstall_plugin_pack,
+};
+use commands::pii_model_commands::{
+    cancel_pii_model_download, delete_pii_model, get_pii_model_status, start_pii_model_download,
+    warm_pii_model,
+};
+use commands::b2_commands::{
+    detect_subscription_login, get_privacy_mask_insights, get_quota_overview,
+    get_traffic_replay_events, import_subscription_login, restore_native_config,
+};
 use commands::usage_stats_commands::{
-    clear_usage_response_bodies, compact_usage_history, get_model_price_configs,
-    get_session_usage_stats, get_usage_history_storage, get_usage_overview,
+    clear_usage_response_bodies, compact_usage_history, export_usage_csv,
+    get_model_price_configs, get_session_usage_stats, get_usage_history_storage, get_usage_overview,
     reload_model_price_overrides, save_model_price_configs,
 };
 use commands::web_service_commands::{
@@ -645,6 +664,7 @@ pub fn run() {
             get_claude_slot_plan,
             write_route_proxy_configs,
             get_client_direct_modes,
+            get_client_direct_targets,
             enable_client_direct_mode,
             route_config_write_is_stale,
             get_route_proxy_https_status,
@@ -662,6 +682,30 @@ pub fn run() {
             save_model_price_configs,
             get_session_usage_stats,
             get_usage_overview,
+            get_quota_overview,
+            get_privacy_mask_insights,
+            get_traffic_replay_events,
+            detect_subscription_login,
+            import_subscription_login,
+            restore_native_config,
+            get_pii_model_status,
+            start_pii_model_download,
+            cancel_pii_model_download,
+            delete_pii_model,
+            warm_pii_model,
+            list_plugin_packs,
+            get_plugin_pack_detail,
+            install_plugin_pack_folder,
+            install_plugin_pack_url,
+            uninstall_plugin_pack,
+            set_plugin_pack_enabled,
+            list_enabled_plugin_presets,
+            list_builtin_plugins,
+            start_subscription_oauth,
+            get_subscription_oauth_status,
+            cancel_subscription_oauth,
+            configure_gemini_client,
+            export_usage_csv,
             get_usage_history_storage,
             compact_usage_history,
             clear_usage_response_bodies,

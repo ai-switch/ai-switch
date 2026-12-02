@@ -2,6 +2,7 @@
 // 所以对 crate 内可见而不只是 codex_oauth 内部。
 pub(crate) mod credential;
 mod process;
+pub(crate) mod providers;
 
 use crate::error::{ApiError, AppError};
 use chrono::Utc;

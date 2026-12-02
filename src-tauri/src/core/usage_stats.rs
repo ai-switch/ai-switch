@@ -116,6 +116,36 @@ pub(crate) fn parse_window(since: Option<&str>) -> Result<TimeWindow, AppError> 
     })
 }
 
+/// Bounded version used by CSV export. `until` is exclusive; an empty window
+/// is rejected rather than silently widening the export to all history.
+pub(crate) fn parse_window_bounded(
+    since: Option<&str>,
+    until: Option<&str>,
+) -> Result<TimeWindow, AppError> {
+    let mut window = parse_window(since)?;
+    let Some(until) = until.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(window);
+    };
+    let end = chrono::DateTime::parse_from_rfc3339(until)
+        .map(|parsed| parsed.timestamp_millis())
+        .map_err(|error| AppError::Validation {
+            code: "validation.invalid_timestamp",
+            message: format!("`until` must be an RFC 3339 timestamp: {error}"),
+            details: Some(until.to_string()),
+            recoverable: true,
+        })?;
+    if window.start_ms.is_some_and(|start| end <= start) {
+        return Err(AppError::Validation {
+            code: "validation.invalid_timestamp",
+            message: "`until` must be later than `since`".to_string(),
+            details: None,
+            recoverable: true,
+        });
+    }
+    window.end_ms = Some(end);
+    Ok(window)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

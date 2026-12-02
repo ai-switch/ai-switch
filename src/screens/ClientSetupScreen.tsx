@@ -1,13 +1,16 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { HelpCircle, Plug } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { HelpCircle, Plug, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { EndpointRow } from "../components/accounts/EndpointRow";
+import { AgentSetupPanel, defaultAgentSetupItems } from "../components/accounts/AgentSetupPanel";
+import { GeminiClientsPanel } from "../components/accounts/GeminiClientsPanel";
 import { ClaudeSlotSettingsDialog } from "../components/accounts/ClaudeSlotSettingsDialog";
 import {
   getClaudeSlotPlan,
   getCodexLoginState,
   updateClaudeAccountSlotMappings,
   getClientDirectModes,
+  configureGeminiClient,
   getRoutePool,
   getRouteProxyKey,
   getRouteProxyStatus,
@@ -28,6 +31,7 @@ import type {
 import {
   CLAUDE_CODE_CLIENT_KEY,
   ClientIcon,
+  clientConfigWriteHint,
   DEFAULT_AGENT_PLATFORM,
   MESSAGES_AGENT_PLATFORM,
   defaultAgentInterfaceFormat,
@@ -182,7 +186,7 @@ const modelModeOptions: { mode: RoutePoolModelMode; label: string; hint: string 
   {
     mode: "precise",
     label: "路由模式",
-    hint: "每个 API 账号各出「账号/模型」，请求钉在该账号；官方账号合并为「official/模型」继续轮换。",
+    hint: "每个 API 账号各出「账号/模型」，请求钉在该账号；订阅账号按厂商合并为「openai/、claude/、grok/、gemini/ 模型」继续轮换。",
   },
   {
     mode: "aggregate",
@@ -246,6 +250,38 @@ type ClientSetupScreenProps = {
   onOpenAccounts?: (provider: string) => void;
 };
 
+/** Manual-only clients never enter the automatic write list. */
+function TraeManualSetupDialog({ onClose, onOpenManualParams }: { onClose: () => void; onOpenManualParams: () => void }) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-stone-950/35 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }} role="presentation">
+      <section aria-labelledby="trae-manual-setup-title" aria-modal="true" className="w-full max-w-[440px] rounded-2xl bg-white p-5 shadow-2xl" role="dialog">
+        <header className="flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-base font-bold text-stone-900" id="trae-manual-setup-title">Trae IDE 需要手动配置</h2>
+            <p className="mt-1 text-[12px] text-stone-500">此勾选只打开指引，不会执行自动配置。</p>
+          </div>
+          <button aria-label="关闭" autoFocus className="grid h-8 w-8 place-items-center rounded-full text-stone-400 hover:bg-stone-100" onClick={onClose} type="button">
+            <X aria-hidden="true" className="h-4 w-4" />
+          </button>
+        </header>
+        <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-[12px] leading-5 text-amber-950">
+          AI Switch 目前无法自动配置 Trae 的自定义模型。请在 Trae IDE 的「设置 → 模型 → 添加模型 → 自定义模型」中手动填写兼容 API 地址、Key 和模型；此勾选不会写入配置或标记为已配置。
+        </p>
+        <footer className="mt-5 flex flex-wrap justify-end gap-2">
+          <button className="rounded-lg border border-stone-200 px-3.5 py-2 text-[12px] font-semibold" onClick={onClose} type="button">关闭</button>
+          <button className="rounded-lg bg-stone-900 px-3.5 py-2 text-[12px] font-semibold text-white" onClick={onOpenManualParams} type="button">查看 Trae 手动配置参数</button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
 export function ClientSetupScreen({
   focus = null,
   onFocusConsumed,
@@ -256,6 +292,8 @@ export function ClientSetupScreen({
   // `null` until the user picks, so the page defaults to the first-party CLIs.
   const [selection, setSelection] = useState<string[] | null>(null);
   const [focusClientKey, setFocusClientKey] = useState<string | null>(focus?.clientKey ?? null);
+  const [traeManualDialogOpen, setTraeManualDialogOpen] = useState(false);
+  const manualParamsRef = useRef<HTMLDetailsElement>(null);
   const [deepSeekHarnessPathOverride, setDeepSeekHarnessPathOverride] = useState<string | null>(null);
   const [slotDialogOpen, setSlotDialogOpen] = useState(false);
   const [slotSettingsError, setSlotSettingsError] = useState<string | null>(null);
@@ -600,6 +638,34 @@ export function ClientSetupScreen({
 
   const writing = writeConfigsMutation.isPending;
 
+  const openTraeManualParams = () => {
+    setTraeManualDialogOpen(false);
+    const details = manualParamsRef.current;
+    if (!details) return;
+    details.open = true;
+    details.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  };
+
+  const traeManualCard = (
+    <li className="rounded-xl border border-dashed border-amber-200 bg-amber-50/40 p-3" data-testid="client-card-trae">
+      <div className="flex items-center gap-2">
+        <input
+          aria-label="Trae IDE（手动配置）"
+          checked={false}
+          className="h-4 w-4 shrink-0"
+          onChange={() => setTraeManualDialogOpen(true)}
+          type="checkbox"
+        />
+        <ClientIcon className="h-8 w-8 shrink-0" clientKey="trae" />
+        <div className="min-w-0 flex-1">
+          <span className="text-[13px] font-semibold text-stone-800">Trae IDE</span>
+          <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">手动配置</span>
+          <p className="mt-0.5 text-[11px] text-stone-500">需要在 Trae 中添加自定义模型；不会进入一键写入。</p>
+        </div>
+      </div>
+    </li>
+  );
+
   const renderClientCard = (client: UnifiedClient): ReactNode => {
     const checked = selected.includes(client.client_key);
     const direct = directClientKeys.includes(client.client_key);
@@ -679,6 +745,11 @@ export function ClientSetupScreen({
             <span className="text-[10px] leading-4 text-stone-400">
               {interfaceFormatHints[client.interface_format]}
             </span>
+            {clientConfigWriteHint(client.client_key) ? (
+              <p className="text-[11px] leading-5 text-stone-500">
+                {clientConfigWriteHint(client.client_key)}
+              </p>
+            ) : null}
             {client.client_key === "codex" ? (
               <>
                 <label
@@ -734,6 +805,9 @@ export function ClientSetupScreen({
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      {traeManualDialogOpen ? (
+        <TraeManualSetupDialog onClose={() => setTraeManualDialogOpen(false)} onOpenManualParams={openTraeManualParams} />
+      ) : null}
       <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit}>
         <div
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
@@ -860,7 +934,10 @@ export function ClientSetupScreen({
                   暂无可写入的客户端。
                 </p>
               ) : (
-                <ul className="grid list-none gap-2 sm:grid-cols-2">{clients.map(renderClientCard)}</ul>
+                <ul className="grid list-none gap-2 sm:grid-cols-2">
+                  {clients.map(renderClientCard)}
+                  {traeManualCard}
+                </ul>
               )}
 
               {deepSeekHarnessSelected ? (
@@ -902,7 +979,21 @@ export function ClientSetupScreen({
                 </p>
               ) : null}
 
-              <details className="rounded-xl border border-stone-200 bg-white px-3.5 py-3">
+              <AgentSetupPanel
+                items={defaultAgentSetupItems()}
+                onConfigure={(item) => setFocusClientKey(item.targetKey ?? item.key)}
+              />
+              <GeminiClientsPanel
+                clientTagKey=""
+                gatewayUrl={httpEndpoint ?? ""}
+                onWrite={async () => {
+                  const key = routeProxyKeyQuery.data;
+                  if (!key) throw new Error("网关尚未就绪，无法写入 Gemini CLI 配置。");
+                  await configureGeminiClient(httpEndpoint ?? "", key);
+                }}
+              />
+
+              <details className="rounded-xl border border-stone-200 bg-white px-3.5 py-3" ref={manualParamsRef}>
                 <summary className="cursor-pointer text-[12px] font-semibold text-stone-700">
                   手动配置参数（内置支持之外的 Agent）
                 </summary>
@@ -933,6 +1024,12 @@ export function ClientSetupScreen({
                   <p className="text-[11px] leading-5 text-amber-800">
                     这里给出的是主接入 Key（Codex / Chat 协议族）。勾选写入时，网关会按每个客户端的接口格式自动填入对应的
                     Key；Anthropic Messages 客户端使用另一把 Key，已随配置一并写入，无需手工复制。
+                  </p>
+                  <p className="text-[11px] leading-5 text-stone-500">
+                    Trae IDE 请在自定义模型设置中手动填写以上兼容 API 参数；没有经过验证的自动配置写入器，不会显示为已写入。
+                  </p>
+                  <p className="text-[11px] leading-5 text-stone-500">
+                    Kiro 暂未提供经过验证的自定义网关配置写入器；不会猜测设置键名或修改其内部数据库。
                   </p>
                 </div>
               </details>
