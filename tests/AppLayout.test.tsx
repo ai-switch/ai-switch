@@ -79,27 +79,27 @@ describe("AppLayout", () => {
     }
   });
 
-  it("shows SaaS first in system navigation only when enabled", async () => {
-    const onNavigate = vi.fn();
-    const renderLayout = (saasEnabled: boolean) => (
+  it("renders system navigation extensions with the responsive collapsed state", () => {
+    const renderLayout = (collapsed: boolean) => (
       <I18nProvider initialLanguage="zh-CN">
-        <AppLayout activeScreen="SaaS" onNavigate={onNavigate}
-          onToggleSidebar={vi.fn()} sidebarCollapsed={false} saasEnabled={saasEnabled}>
+        <AppLayout
+          activeScreen="Dashboard"
+          onNavigate={vi.fn()}
+          onToggleSidebar={vi.fn()}
+          sidebarCollapsed={collapsed}
+          systemNavigation={(isCollapsed) => (
+            <button aria-label="SaaS extension" data-collapsed={String(isCollapsed)} type="button">SaaS</button>
+          )}
+        >
           <div>content</div>
         </AppLayout>
       </I18nProvider>
     );
     const { rerender } = render(renderLayout(false));
-    expect(screen.queryByRole("button", { name: /SaaS/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "SaaS extension" })).toHaveAttribute("data-collapsed", "false");
     rerender(renderLayout(true));
-    const saas = screen.getByRole("button", { name: /SaaS/ });
-    const mcp = screen.getByRole("button", { name: /MCP/ });
-    expect(saas.compareDocumentPosition(mcp) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(saas).toHaveAttribute("aria-current", "page");
-    await userEvent.click(saas);
-    expect(onNavigate).toHaveBeenCalledWith("SaaS");
+    expect(screen.getByRole("button", { name: "SaaS extension" })).toHaveAttribute("data-collapsed", "true");
   });
-
   it("shows the image generation navigation only when its plugin is enabled", async () => {
     const onNavigate = vi.fn();
     const renderLayout = (imageGenerationEnabled: boolean) => (

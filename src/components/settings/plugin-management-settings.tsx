@@ -1,25 +1,23 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { Images } from "lucide-react";
 import { saveSettings } from "../../lib/api/client";
 import type { AppSettingsView } from "../../lib/api/types";
 import { useI18n } from "../../lib/i18n";
-import { SaasPluginSwitch } from "../../saas";
-import { SaasLocaleProvider } from "../../saas/i18n";
 
 type PluginManagementSettingsProps = {
   settings: AppSettingsView;
   onImageGenerationEnabledChange?: (enabled: boolean) => void;
-  onSaasConfigChanged?: () => void;
+  saasSettings?: ReactNode;
 };
 
 export function PluginManagementSettings({
   settings,
   onImageGenerationEnabledChange,
-  onSaasConfigChanged,
+  saasSettings,
 }: PluginManagementSettingsProps) {
   const queryClient = useQueryClient();
-  const { language, t } = useI18n();
-  const saasLocale = language === "zh-CN" ? "zh" : "en";
+  const { t } = useI18n();
   const imageGenerationMutation = useMutation({
     mutationFn: (enabled: boolean) =>
       saveSettings({ ...settings, image_generation_enabled: enabled }),
@@ -45,12 +43,12 @@ export function PluginManagementSettings({
         </div>
       </div>
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
-          <SaasLocaleProvider locale={saasLocale}>
-            <SaasPluginSwitch onConfigChanged={onSaasConfigChanged} />
-          </SaasLocaleProvider>
-        </div>
+      <div className={`grid gap-3 ${saasSettings ? "lg:grid-cols-2" : ""}`}>
+        {saasSettings ? (
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
+            {saasSettings}
+          </div>
+        ) : null}
         <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-white p-3 text-[12px] font-semibold text-stone-700">
           <input
             aria-label={t("settings.plugins.imageGeneration")}

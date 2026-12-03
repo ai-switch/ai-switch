@@ -73,7 +73,7 @@ type AppLayoutProps = {
   sidebarCollapsed: boolean;
   modalityVisibility?: ModalityVisibility;
   onModalityVisibilityChange?: (visibility: ModalityVisibility) => void;
-  saasEnabled?: boolean;
+  systemNavigation?: (collapsed: boolean) => ReactNode;
   imageGenerationEnabled?: boolean;
 };
 
@@ -173,7 +173,7 @@ export function AppLayout({
   sidebarCollapsed,
   modalityVisibility,
   onModalityVisibilityChange,
-  saasEnabled = false,
+  systemNavigation,
   imageGenerationEnabled = false,
 }: AppLayoutProps) {
   const { language, setLanguage, t } = useI18n();
@@ -466,15 +466,6 @@ export function AppLayout({
                   label={t("nav.stats")}
                   onClick={() => handleNavigate("Stats")}
                 />
-                {saasEnabled && (
-                  <NavButton
-                    active={activeScreen === "SaaS"}
-                    collapsed={sidebarContentCollapsed}
-                    icon={PlugZap}
-                    label="SaaS"
-                    onClick={() => handleNavigate("SaaS")}
-                  />
-                )}
                 {imageGenerationEnabled && (
                   <NavButton
                     active={activeScreen === "ImageGen"}
@@ -519,6 +510,7 @@ export function AppLayout({
                   label={t("nav.about")}
                   onClick={() => handleNavigate("About")}
                 />
+                {systemNavigation?.(sidebarContentCollapsed)}
               </section>
             </div>
           </div>

@@ -9,7 +9,7 @@ import {
   Server,
   Settings2,
 } from "lucide-react";
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { getSettings, saveSettings } from "../lib/api/client";
 import { normalizeLanguage, supportedLanguages, useI18n, type Language } from "../lib/i18n";
 import { normalizeThemePreference, type ThemePreference } from "../lib/theme";
@@ -103,7 +103,7 @@ type SettingsScreenProps = {
   onOpenFeature?: (screen: string) => void;
   modalityVisibility?: ModalityVisibility;
   onModalityVisibilityChange?: (modality: AccountModality, visible: boolean) => void;
-  onSaasConfigChanged?: () => void;
+  saasSettings?: ReactNode;
   onImageGenerationEnabledChange?: (enabled: boolean) => void;
 };
 
@@ -120,7 +120,7 @@ export function SettingsScreen({
   onOpenFeature,
   modalityVisibility,
   onModalityVisibilityChange,
-  onSaasConfigChanged,
+  saasSettings,
   onImageGenerationEnabledChange,
 }: SettingsScreenProps) {
   const queryClient = useQueryClient();
@@ -276,7 +276,7 @@ export function SettingsScreen({
         {activeSection === "plugins" && (
           <PluginManagementSettings
             onImageGenerationEnabledChange={onImageGenerationEnabledChange}
-            onSaasConfigChanged={onSaasConfigChanged}
+            saasSettings={saasSettings}
             settings={settings}
           />
         )}

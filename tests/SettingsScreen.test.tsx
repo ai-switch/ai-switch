@@ -32,6 +32,8 @@ import {
 import { I18nProvider } from "../src/lib/i18n";
 import { createQueryClient } from "../src/lib/query/queryClient";
 import { SettingsScreen } from "../src/screens/SettingsScreen";
+import { SaasSettingsExtension } from "../src/saas/SaasSettingsExtension";
+import { adminCall } from "../src/saas/api";
 import { createDefaultModalityVisibility } from "../src/lib/accountModalities";
 import { settingsFixture } from "../src/test/fixtures";
 
@@ -88,14 +90,10 @@ vi.mock("../src/lib/api/client", () => ({
 vi.mock("../src/lib/transport", () => ({
   isDesktop: vi.fn(() => true),
 }));
-vi.mock("../src/saas", () => ({
-  SaasPluginSwitch: () => (
-    <label>
-      <input aria-label="启用 SaaS 插件" type="checkbox" />
-      启用 SaaS 插件
-    </label>
-  ),
-}));
+vi.mock("../src/saas/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/saas/api")>();
+  return { ...actual, adminCall: vi.fn() };
+});
 
 const httpsStatusFixture = {
   enabled: false,
@@ -148,6 +146,12 @@ describe("SettingsScreen", () => {
       auth_mode: "chatgpt",
     });
     vi.mocked(saveSettings).mockReset();
+    vi.mocked(adminCall).mockReset();
+    vi.mocked(adminCall).mockImplementation(async (operation) => {
+      if (operation === "config.get") return { enabled: true } as never;
+      if (operation === "activation.status") return { unlocked: true } as never;
+      return { enabled: false } as never;
+    });
     vi.mocked(getWebServiceConfig).mockReset();
     vi.mocked(saveWebServiceConfig).mockReset();
     vi.mocked(getWebServerStatus).mockReset();
@@ -506,15 +510,17 @@ describe("SettingsScreen", () => {
     expect(onOpenFeature).toHaveBeenCalledWith("Sessions");
   });
 
-  it("manages SaaS and image generation plugins in one settings section", async () => {
+  it("hosts the SaaS extension and refreshes SaaS state while image settings remain independent", async () => {
     vi.mocked(getSettings).mockResolvedValue(settingsFixture);
     vi.mocked(saveSettings).mockImplementation(async (settings) => settings);
+    const onConfigChanged = vi.fn();
     const onImageGenerationEnabledChange = vi.fn();
 
     render(
       <QueryClientProvider client={createQueryClient()}>
         <I18nProvider initialLanguage="zh-CN">
           <SettingsScreen
+            saasSettings={<SaasSettingsExtension onConfigChanged={onConfigChanged} />}
             onImageGenerationEnabledChange={onImageGenerationEnabledChange}
           />
         </I18nProvider>
@@ -522,10 +528,14 @@ describe("SettingsScreen", () => {
     );
 
     await userEvent.click(await screen.findByRole("button", { name: /插件管理/ }));
-    expect(screen.getByRole("checkbox", { name: "启用 SaaS 插件" })).toBeInTheDocument();
+    const saasSwitch = screen.getByRole("checkbox", { name: /启用 SaaS 插件/ });
+    expect(saasSwitch).toBeChecked();
+    await userEvent.click(saasSwitch);
+    await waitFor(() => expect(onConfigChanged).toHaveBeenCalledTimes(1));
+    expect(adminCall).toHaveBeenCalledWith("config.save", { enabled: false });
+
     const imageGeneration = screen.getByRole("checkbox", { name: "启用生图插件" });
     expect(imageGeneration).not.toBeChecked();
-
     await userEvent.click(imageGeneration);
     await waitFor(() =>
       expect(saveSettings).toHaveBeenCalledWith({
@@ -534,6 +544,31 @@ describe("SettingsScreen", () => {
       }),
     );
     expect(onImageGenerationEnabledChange).toHaveBeenCalledWith(true);
+  });
+
+  it("keeps image-generation settings available when the SaaS extension query fails", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    vi.mocked(saveSettings).mockImplementation(async (settings) => settings);
+    vi.mocked(adminCall).mockRejectedValue(new Error("SaaS unavailable"));
+
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <I18nProvider initialLanguage="zh-CN">
+          <SettingsScreen saasSettings={<SaasSettingsExtension />} />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+
+    await userEvent.click(await screen.findByRole("button", { name: /插件管理/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("SaaS unavailable");
+    const imageGeneration = screen.getByRole("checkbox", { name: "启用生图插件" });
+    await userEvent.click(imageGeneration);
+    await waitFor(() =>
+      expect(saveSettings).toHaveBeenCalledWith({
+        ...settingsFixture,
+        image_generation_enabled: true,
+      }),
+    );
   });
 
   it("opens the HTTPS settings section and enables the local route proxy", async () => {

@@ -36,12 +36,11 @@ import { VibeScreen } from "./screens/VibeScreen";
 import { McpScreen } from "./screens/McpScreen";
 import { SkillsScreen } from "./screens/SkillsScreen";
 import { MotionPage, MotionProvider, type MotionDirection } from "./components/motion/MotionPrimitives";
-import { SaasAdmin } from "./saas";
+import { SaasAdmin, SaasFeatureProvider, SaasNavigationItem, SaasSettingsExtension, useSaasFeature } from "./saas";
 import { ImageGenerationScreen } from "./imagegen/ImageGenerationScreen";
 import { ClientSetupScreen, type ClientSetupFocus } from "./screens/ClientSetupScreen";
 import { CodexChannelsScreen } from "./screens/CodexChannelsScreen";
 import { TrafficScreen } from "./screens/TrafficScreen";
-import { adminCall } from "./saas/api";
 import { getSettings } from "./lib/api/client";
 
 const queryClient = createQueryClient();
@@ -81,16 +80,18 @@ export type PoolScopeFocus = {
 };
 
 export function App() {
+  return (
+    <SaasFeatureProvider>
+      <AppContent />
+    </SaasFeatureProvider>
+  );
+}
+
+function AppContent() {
+  const { refresh: refreshSaas } = useSaasFeature();
   const [webReady, setWebReady] = useState(canSkipWebAuthGate);
-  const [saasEnabled,setSaasEnabled] = useState(false);
   const [imageGenerationEnabled, setImageGenerationEnabled] = useState(false);
-  const refreshSaas = useCallback(async()=>{
-    try {
-      const config = await adminCall<{enabled:boolean}>("config.get");
-      setSaasEnabled(config.enabled);
-    } catch { setSaasEnabled(false); }
-  },[]);
-  useEffect(()=>{if (webReady) void refreshSaas();},[refreshSaas, webReady]);
+  useEffect(() => { if (webReady) void refreshSaas(); }, [refreshSaas, webReady]);
   useEffect(() => {
     if (!webReady) return;
     getSettings()
@@ -139,8 +140,7 @@ export function App() {
   const handleWebAuthenticated = useCallback(() => {
     queryClient.clear();
     setWebReady(true);
-    void refreshSaas();
-  }, [refreshSaas]);
+  }, []);
 
   const navigate = (nextScreen: string) => {
     const screens = Array.from(implementedScreens);
@@ -240,12 +240,12 @@ export function App() {
             )}
             {!vibeActive && (
               <AppLayout
-                saasEnabled={saasEnabled}
                 activeScreen={screen}
                 modalityVisibility={modalityVisibility}
                 onModalityVisibilityChange={setModalityVisibility}
                 onNavigate={navigate}
                 onOpenVibe={() => navigate("Vibe")}
+                systemNavigation={(collapsed) => <SaasNavigationItem activeScreen={screen} collapsed={collapsed} onNavigate={navigate} />}
                 onToggleSidebar={() => setSidebarCollapsed((value) => !value)}
                 sidebarCollapsed={sidebarCollapsed}
                 imageGenerationEnabled={imageGenerationEnabled}
@@ -288,7 +288,7 @@ export function App() {
                     onModalityVisibilityChange={(modality, visible) =>
                       setModalityVisibility((current) => ({ ...current, [modality]: visible }))
                     }
-                    onSaasConfigChanged={() => void refreshSaas()}
+                    saasSettings={<SaasSettingsExtension onConfigChanged={refreshSaas} />}
                     onImageGenerationEnabledChange={setImageGenerationEnabled}
                     onOpenFeature={navigate}
                   />
