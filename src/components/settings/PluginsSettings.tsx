@@ -49,7 +49,7 @@ export function PluginsSettings() {
     mutationFn: (path: string) => pluginPackInstallFolder(path),
     onMutate: () => setInstallWarnings([]),
     onSuccess: async (pack) => {
-      setInstallWarnings(pack.warnings);
+      setInstallWarnings(pack.warnings ?? []);
       setSelectedId(pack.id);
       await refresh();
     },
@@ -59,7 +59,7 @@ export function PluginsSettings() {
       pluginPackInstallUrl(input.url, input.sha256),
     onMutate: () => setInstallWarnings([]),
     onSuccess: async (pack) => {
-      setInstallWarnings(pack.warnings);
+      setInstallWarnings(pack.warnings ?? []);
       setSelectedId(pack.id);
       setUrl("");
       setSha256("");
@@ -121,6 +121,12 @@ export function PluginsSettings() {
 
   const packs = packsQuery.data ?? [];
   const detail = detailQuery.data;
+  const contributions = detail?.manifest.contributes;
+  const presets = contributions?.provider_presets ?? contributions?.presets ?? [];
+  const hasMiddleware = Array.isArray(contributions?.middleware)
+    ? contributions.middleware.length > 0
+    : Boolean(contributions?.middleware);
+
 
   return (
     <div className="space-y-4">
@@ -278,11 +284,17 @@ export function PluginsSettings() {
         </ul>
       )}
 
+      {detail?.advisory_hash_mismatch ? (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800" role="status">
+          {t("settings.plugins.hash_mismatch")}
+        </p>
+      ) : null}
+
       {selectedId && detail ? (
         <div className={cardClass}>
           <h3 className="text-[13px] font-semibold text-stone-950">
             {t("settings.plugins.detail")} · {detail.manifest.name}
-            {detail.manifest.contributes.middleware ? (
+            {hasMiddleware ? (
               <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
                 中间件
               </span>
@@ -293,10 +305,10 @@ export function PluginsSettings() {
             {detail.manifest.license} · {detail.manifest.author}
           </p>
           <div className="mt-3 space-y-1.5">
-            {detail.manifest.contributes.provider_presets.length === 0 ? (
+            {presets.length === 0 ? (
               <p className="text-[11px] text-stone-400">{t("settings.plugins.no_presets")}</p>
             ) : (
-              detail.manifest.contributes.provider_presets.map((preset) => (
+              presets.map((preset) => (
                 <div
                   className="rounded-lg border border-stone-100 bg-stone-50 px-2.5 py-2"
                   key={preset.id}
@@ -308,7 +320,7 @@ export function PluginsSettings() {
                     {preset.base_url}
                   </p>
                   <p className="mt-0.5 text-[10px] text-stone-400">
-                    {t("settings.plugins.mappings", { count: preset.model_mappings.length })}
+                    {t("settings.plugins.mappings", { count: preset.model_mappings?.length ?? 0 })}
                   </p>
                 </div>
               ))

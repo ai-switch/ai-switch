@@ -69,6 +69,23 @@ const detail: PluginDetail = {
   path: "/data/plugins/example-relay",
 };
 
+// Exact serialized fields of the standalone PluginSummary/PluginDetail structs.
+const standalonePack = {
+  id: "standalone-pack", name: "Standalone Pack", version: "1.0.0",
+  enabled: true, preset_count: 1,
+};
+const standaloneDetail = {
+  summary: standalonePack,
+  manifest: {
+    id: "standalone-pack", name: "Standalone Pack", version: "1.0.0",
+    contributes: {
+      presets: [{ id: "native", label: "Native preset", interface_format: "anthropic", platform: "claude", pipeline: null }],
+      middleware: [],
+    },
+  },
+  advisory_hash_mismatch: false,
+};
+
 function renderPanel() {
   return render(
     <QueryClientProvider client={createQueryClient()}>
@@ -98,6 +115,39 @@ describe("PluginsSettings", () => {
     expect(screen.getByText("v1.0.0")).toBeInTheDocument();
     expect(screen.getByText(/1 个预设/)).toBeInTheDocument();
     expect(await screen.findByText("https://example.com/v1")).toBeInTheDocument();
+  });
+
+  it("renders standalone preset details without upstream-only fields", async () => {
+    vi.mocked(pluginPackList).mockResolvedValue([standalonePack]);
+    vi.mocked(pluginPackGetDetail).mockResolvedValue(standaloneDetail);
+    renderPanel();
+    expect(await screen.findByText(/Native preset.*anthropic/)).toBeInTheDocument();
+    expect(screen.queryByText("中间件", { selector: "span" })).not.toBeInTheDocument();
+  });
+
+  it("renders standalone manifests with no contributions", async () => {
+    vi.mocked(pluginPackList).mockResolvedValue([{ ...standalonePack, preset_count: 0 }]);
+    vi.mocked(pluginPackGetDetail).mockResolvedValue({
+      ...standaloneDetail, manifest: { ...standaloneDetail.manifest, contributes: null },
+    });
+    renderPanel();
+    expect(await screen.findByText("该插件包没有贡献预设。")).toBeInTheDocument();
+  });
+
+  it("shows the standalone persisted hash mismatch warning", async () => {
+    vi.mocked(pluginPackList).mockResolvedValue([standalonePack]);
+    vi.mocked(pluginPackGetDetail).mockResolvedValue({ ...standaloneDetail, advisory_hash_mismatch: true });
+    renderPanel();
+    expect(await screen.findByRole("status")).toHaveTextContent(/SHA-256.*不匹配/);
+  });
+
+  it("accepts standalone installation summaries without a warnings array", async () => {
+    vi.mocked(pluginPackInstallUrl).mockResolvedValue(standalonePack);
+    renderPanel();
+    await userEvent.type(await screen.findByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.zip");
+    await userEvent.click(screen.getByRole("button", { name: "安装" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "从 URL 安装" })).toHaveValue(""));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows an empty state when nothing is installed", async () => {
@@ -134,10 +184,10 @@ describe("PluginsSettings", () => {
     );
   });
 
-  it("explains folder scripts separately from JSON-only URL installs", async () => {
+  it("describes the standalone folder and ZIP installers accurately", async () => {
     renderPanel();
-    expect(await screen.findByText(/本地文件夹.*plugin\.json.*middleware\.js/)).toBeInTheDocument();
-    expect(screen.getByText(/URL.*仅.*JSON/)).toBeInTheDocument();
+    expect(await screen.findByText(/本地文件夹.*plugin\.json/)).toBeInTheDocument();
+    expect(screen.getByText(/URL.*ZIP/)).toBeInTheDocument();
     expect(screen.getByText(/SHA-256.*可选.*不.*阻止安装/)).toBeInTheDocument();
   });
 
@@ -145,22 +195,22 @@ describe("PluginsSettings", () => {
     renderPanel();
     const install = await screen.findByRole("button", { name: "安装" });
     expect(install).toBeDisabled();
-    await userEvent.type(screen.getByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.json");
+    await userEvent.type(screen.getByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.zip");
     expect(install).toBeEnabled();
     await userEvent.click(install);
     await waitFor(() =>
-      expect(pluginPackInstallUrl).toHaveBeenCalledWith("https://x.test/plugin.json", ""),
+      expect(pluginPackInstallUrl).toHaveBeenCalledWith("https://x.test/plugin.zip", ""),
     );
     await waitFor(() => expect(screen.getByRole("textbox", { name: "从 URL 安装" })).toHaveValue(""));
   });
 
   it("passes an optional SHA-256 digest to the installer", async () => {
     renderPanel();
-    await userEvent.type(await screen.findByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.json");
+    await userEvent.type(await screen.findByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.zip");
     await userEvent.type(screen.getByRole("textbox", { name: /SHA-256/ }), "a".repeat(64));
     await userEvent.click(screen.getByRole("button", { name: "安装" }));
     await waitFor(() =>
-      expect(pluginPackInstallUrl).toHaveBeenCalledWith("https://x.test/plugin.json", "a".repeat(64)),
+      expect(pluginPackInstallUrl).toHaveBeenCalledWith("https://x.test/plugin.zip", "a".repeat(64)),
     );
   });
 
@@ -168,7 +218,7 @@ describe("PluginsSettings", () => {
     const warning = "SHA-256 校验值格式无效，已跳过校验并继续安装。";
     vi.mocked(pluginPackInstallUrl).mockResolvedValueOnce({ ...pack, warnings: [warning] });
     renderPanel();
-    await userEvent.type(await screen.findByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.json");
+    await userEvent.type(await screen.findByRole("textbox", { name: "从 URL 安装" }), "https://x.test/plugin.zip");
     await userEvent.type(screen.getByRole("textbox", { name: /SHA-256/ }), "not-a-hash");
     await userEvent.click(screen.getByRole("button", { name: "安装" }));
     expect(await screen.findByRole("status")).toHaveTextContent(warning);
@@ -178,7 +228,7 @@ describe("PluginsSettings", () => {
     vi.mocked(pluginPackInstallUrl).mockReturnValueOnce(new Promise((resolve) => {
       finishInstall = resolve;
     }));
-    await userEvent.type(screen.getByRole("textbox", { name: "从 URL 安装" }), "https://x.test/next.json");
+    await userEvent.type(screen.getByRole("textbox", { name: "从 URL 安装" }), "https://x.test/next.zip");
     await userEvent.click(screen.getByRole("button", { name: "安装" }));
     expect(await screen.findByRole("button", { name: "安装中…" })).toBeDisabled();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();

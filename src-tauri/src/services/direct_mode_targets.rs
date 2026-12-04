@@ -18,8 +18,6 @@ fn official_client(provider: &str) -> Option<DirectModeTarget> {
     match provider.trim().to_ascii_lowercase().as_str() {
         "openai" | "codex" => Some(target("codex", "Codex CLI", "codex")),
         "claude" | "anthropic" => Some(target("claude_code", "Claude Code", "claude")),
-        "gemini" | "google" => Some(target("gemini_cli", "Gemini CLI", "gemini")),
-        "grok" | "xai" => Some(target("grok", "Grok", "grok")),
         _ => None,
     }
 }
@@ -30,37 +28,27 @@ fn interface_format(config_json: &str) -> String {
         .and_then(|value| {
             value
                 .get("interface_format")
-                .or_else(|| value.get("interfaceFormat"))
                 .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase)
+                .map(str::to_string)
         })
         .unwrap_or_default()
 }
 
-pub fn targets_for(
-    kind: &str,
-    provider: &str,
-    config_json: &str,
-) -> Vec<DirectModeTarget> {
+pub fn targets_for(kind: &str, provider: &str, config_json: &str) -> Vec<DirectModeTarget> {
     if kind == "official" {
         return official_client(provider).into_iter().collect();
     }
+    // Only advertise profiles supported by the standalone native writer.
+    // Other protocol/client combinations still use the gateway.
+    if kind != "api" {
+        return Vec::new();
+    }
     let format = interface_format(config_json);
-    let mut rows = match format.as_str() {
+    match format.as_str() {
         "openai-responses" => vec![target("codex", "Codex CLI", "codex")],
         "anthropic" => vec![target("claude_code", "Claude Code", "claude")],
-        "gemini" => vec![target("gemini_cli", "Gemini CLI", "gemini")],
-        "openai" => vec![
-            target("codex", "Codex CLI", "codex"),
-            target("grok", "Grok", "grok"),
-            target("opencode", "OpenCode", "opencode"),
-            target("openclaw", "OpenClaw", "openclaw"),
-            target("hermes", "Hermes Agent", "hermes"),
-        ],
         _ => Vec::new(),
-    };
-    rows.dedup_by(|left, right| left.client_key == right.client_key);
-    rows
+    }
 }
 
 pub fn validate_target(
@@ -100,9 +88,8 @@ mod tests {
         let responses = targets_for("api", "any", r#"{"interface_format":"openai-responses"}"#);
         assert_eq!(responses.len(), 1);
         let openai = targets_for("api", "any", r#"{"interface_format":"openai"}"#);
-        assert_eq!(openai.len(), 5);
-        let keys: Vec<&str> = openai.iter().map(|item| item.client_key.as_str()).collect();
-        assert_eq!(keys, vec!["codex", "grok", "opencode", "openclaw", "hermes"]);
+        assert!(openai.is_empty());
+        assert!(targets_for("api", "any", r#"{"interface_format":"gemini"}"#).is_empty());
         assert!(targets_for("api", "any", "{}").is_empty());
     }
 
@@ -112,6 +99,45 @@ mod tests {
         assert!(validate_target(&targets, "claude_code", "claude").is_ok());
         assert!(validate_target(&targets, "codex", "codex").is_err());
         assert!(validate_target(&targets, "claude_code", "codex").is_err());
+    }
+
+    #[test]
+    fn every_discovered_target_has_a_supported_native_profile() {
+        use crate::services::direct_mode_auth::render;
+        let secret = serde_json::json!({
+            "api_key": "test-key", "access_token": "at", "refresh_token": "rt",
+            "id_token": "id", "account_id": "account",
+            "scopes": ["user:inference", "user:profile"]
+        })
+        .to_string();
+        for (kind, provider, dialect) in [
+            ("api", "any", "openai"),
+            ("api", "any", "openai-responses"),
+            ("api", "any", "anthropic"),
+            ("api", "any", "OPENAI-RESPONSES"),
+            ("unsupported", "any", "openai-responses"),
+            ("api", "any", "gemini"),
+            ("official", "openai", ""),
+            ("official", "claude", ""),
+            ("official", "gemini", ""),
+            ("official", "grok", ""),
+        ] {
+            let config = serde_json::json!({
+                "base_url": "https://upstream.example/v1", "interface_format": dialect,
+                "expired": "2099-01-01T00:00:00Z",
+                "model_mappings": [{"from": "alias", "to": "native-model"}]
+            })
+            .to_string();
+            for target in targets_for(kind, provider, &config) {
+                let profile = render(&target.client_key, kind, &secret, &config, None, None);
+                assert!(
+                    profile.is_ok(),
+                    "advertised {kind}/{provider}/{dialect} target {} cannot be rendered: {:?}",
+                    target.client_key,
+                    profile.err()
+                );
+            }
+        }
     }
 
     #[test]

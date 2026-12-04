@@ -52,7 +52,7 @@ import type {
   PrivacyMaskAuditRow,
   PluginPackSummary,
   PluginPreset,
-  PluginPresetDetail,
+  PluginDetail,
   TrafficReplayCursor,
   TrafficReplayPage,
   StagedOAuthStatus,
@@ -316,24 +316,7 @@ export function listPluginPacks(): Promise<PluginPackSummary[]> {
   return invoke("list_plugin_packs");
 }
 
-export function getPluginPackDetail(id: string): Promise<{
-  summary: PluginPackSummary;
-  manifest: {
-    name?: string;
-    version?: string;
-    author?: string;
-    license?: string;
-    contributes: {
-      presets: PluginPresetDetail[];
-      provider_presets: PluginPresetDetail[];
-      middleware?: unknown;
-    };
-  };
-  advisory_hash_mismatch: boolean;
-  enabled?: boolean;
-  source?: string;
-  path?: string;
-}> {
+export function getPluginPackDetail(id: string): Promise<PluginDetail> {
   return invoke("get_plugin_pack_detail", { id });
 }
 

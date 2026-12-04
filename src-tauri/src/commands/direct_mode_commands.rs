@@ -17,7 +17,7 @@ pub async fn get_client_direct_modes(
 
 /// Desktop-only: target discovery is derived from the stored credential, not
 /// from a browser-supplied client/platform pair.
-#[tauri::command(rename_all = "snake_case")]
+#[tauri::command]
 pub async fn get_client_direct_targets(
     state: State<'_, AppState>,
     credential_id: String,

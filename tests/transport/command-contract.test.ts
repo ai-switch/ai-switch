@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import ts from "typescript";
 import { desktopOnlyCommands } from "../../src/lib/api/commandSupport";
 
 function readSource(path: string) {
@@ -72,6 +73,29 @@ describe("command contract", () => {
   it("keeps direct authentication writes desktop-only", () => {
     expect(desktopOnlyCommands).toContain("enable_client_direct_mode");
     expect(readSource("src-tauri/src/web/handlers/mod.rs")).not.toContain('"enable_client_direct_mode" =>');
+  });
+
+  it("matches the required direct-target discovery argument across desktop IPC", () => {
+    const declaration = readSource("src-tauri/src/commands/direct_mode_commands.rs").match(
+      /(#\[tauri::command[^\]]*\])\s*pub async fn get_client_direct_targets\(([\s\S]*?)\) ->/,
+    );
+    expect(declaration).not.toBeNull();
+    const requiredParameter = declaration![2].match(/\b(\w+): String/)![1];
+    const requiredKey = declaration![1].includes('rename_all = "snake_case"')
+      ? requiredParameter
+      : requiredParameter.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+    const call = invokeCalls(readSource("src/lib/api/client.ts"))
+      .find(({ command }) => command === "get_client_direct_targets");
+    expect(call).toBeDefined();
+    const parsed = ts.createSourceFile(
+      "arguments.ts", `const args = {${call!.body}};`, ts.ScriptTarget.Latest, true,
+    );
+    const statement = parsed.statements[0] as ts.VariableStatement;
+    const argumentsObject = statement.declarationList.declarations[0].initializer as ts.ObjectLiteralExpression;
+    const sentKeys = argumentsObject.properties.flatMap((property) =>
+      property.name ? [property.name.getText(parsed).replace(/^['"]|['"]$/g, "")] : [],
+    );
+    expect(sentKeys, "Tauri must receive the required credential identifier").toContain(requiredKey);
   });
 
   it("keeps Codex OAuth login desktop-only", () => {

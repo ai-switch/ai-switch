@@ -977,7 +977,7 @@ export type PluginPackSummary = {
   author?: string;
   license?: string;
   source?: string;
-  warnings: string[];
+  warnings?: string[];
   has_middleware?: boolean;
   middleware_descriptor?: BuiltinPluginDescriptor | null;
 };
@@ -992,22 +992,34 @@ export type PluginPreset = {
 /** Aliases used by the upstream plugin's pack detail tests. */
 export type PluginSummary = PluginPackSummary;
 export type PluginDetail = {
-  manifest: Record<string, unknown>;
-  enabled: boolean;
-  source: string;
-  path: string;
+  manifest: Record<string, unknown> & {
+    name?: string;
+    author?: string;
+    license?: string;
+    // The standalone serializer uses presets and allows null contributions.
+    contributes?: {
+      presets?: PluginPresetDetail[];
+      provider_presets?: PluginPresetDetail[];
+      middleware?: unknown;
+    } | null;
+  };
+  summary?: PluginPackSummary;
+  advisory_hash_mismatch?: boolean;
+  enabled?: boolean;
+  source?: string;
+  path?: string;
 };
 
 /** Provider preset detail rendered by the upstream plugin's pack detail view. */
 export type PluginPresetDetail = {
   id: string;
   label: string;
-  platform: string;
+  platform?: string | null;
   provider?: string;
   default_name?: string;
   base_url?: string;
-  interface_format?: string;
-  model_mappings: unknown[];
+  interface_format?: string | null;
+  model_mappings?: unknown[];
 };
 
 export type PluginConfigField = {
