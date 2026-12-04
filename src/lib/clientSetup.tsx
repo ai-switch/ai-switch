@@ -29,7 +29,7 @@ export const interfaceFormatHints: Record<AgentInterfaceFormat, string> = {
  * 个别第三方客户端（如 ZCode）自己的配置文件里会声明 Responses；卡片上的
  * 徽标表示网关按哪个协议族为它写配置，具体线格式仍由各自的适配器决定。
  */
-export function defaultAgentInterfaceFormat(clientKey: string): AgentInterfaceFormat {
+export function defaultAgentInterfaceFormat(clientKey: string, _platform?: string): AgentInterfaceFormat {
   if (clientKey === "codex") return "responses";
   if (clientKey === "claude_code" || clientKey === "claude") return "messages";
   return "chat";
@@ -75,6 +75,9 @@ type ClientIconProps = {
 export function ClientIcon({ clientKey, className = "h-5 w-5" }: ClientIconProps) {
   return <AgentLogo clientKey={clientKey} className={className} />;
 }
+
+/** Alias used by the upstream plugin's client setup screen. */
+export const interfaceFormatForClient = defaultAgentInterfaceFormat;
 
 /** Extra activation steps are explicit; a config write must not imply they ran. */
 export function clientConfigWriteHint(clientKey: string): string | null {

@@ -31,6 +31,9 @@ pub async fn get_usage_overview_core(
     page: Option<i64>,
     page_size: Option<i64>,
     utc_offset_minutes: Option<i32>,
+    include_session_only: bool,
+    client_key: Option<String>,
+    account_key: Option<String>,
 ) -> Result<UsageOverview, AppError> {
     let window = super::usage_stats::parse_window(since.as_deref())?;
     let (page, page_size) = normalize_pagination(page, page_size);
@@ -44,6 +47,9 @@ pub async fn get_usage_overview_core(
         page_size,
         window,
         normalize_utc_offset(utc_offset_minutes),
+        include_session_only,
+        client_key.as_deref(),
+        account_key.as_deref(),
     )
     .await
 }
@@ -115,10 +121,18 @@ mod tests {
             .await
             .expect("migrations");
 
-        let error =
-            get_usage_overview_core(&pool, Some("last tuesday".to_string()), None, None, None)
-                .await
-                .expect_err("must reject");
+        let error = get_usage_overview_core(
+            &pool,
+            Some("last tuesday".to_string()),
+            None,
+            None,
+            None,
+            true,
+            None,
+            None,
+        )
+        .await
+        .expect_err("must reject");
 
         assert!(matches!(
             error,
@@ -128,4 +142,6 @@ mod tests {
             }
         ));
     }
+
+
 }

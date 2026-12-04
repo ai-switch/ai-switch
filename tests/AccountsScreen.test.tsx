@@ -110,7 +110,7 @@ vi.mock("../src/lib/api/client", () => ({
   getRouteProxyKey: vi.fn(),
   getRouteProxyStatus: vi.fn(),
   getClientDirectModes: vi.fn(),
-  getClientDirectTargets: vi.fn(async () => []),
+  getClientDirectTargets: vi.fn(async () => [{ client_key: "codex", client_name: "Codex", platform: "codex", restart_required: true }]),
   enableClientDirectMode: vi.fn(),
   startSubscriptionOAuth: vi.fn(async () => ({ session_id: "s", phase: "waiting" })),
   getSubscriptionOAuthStatus: vi.fn(async () => ({ session_id: "s", phase: "waiting" })),
@@ -559,7 +559,11 @@ describe("AccountsScreen", () => {
     renderScreen("codex", "out_of_pool", false, createQueryClient(), undefined, onOpenClientSetup);
     await userEvent.click(await screen.findByRole("button", { name: "启用 Team Account 的直连模式" }));
     await userEvent.click(screen.getByRole("button", { name: "确认启用直连" }));
-    await waitFor(() => expect(enableClientDirectMode).toHaveBeenCalledWith("cred-official-1"));
+    await waitFor(() => expect(enableClientDirectMode).toHaveBeenCalledWith(
+      "cred-official-1",
+      "codex",
+      "codex",
+    ));
     expect(await screen.findByRole("button", { name: "Team Account 直连中，恢复算力池" })).toBeInTheDocument();
     expect(localStorage.getItem("ai-switch:direct-mode-notice:v1")).toBe("accepted");
     expect(screen.getByRole("status")).toHaveTextContent(/重启/);
@@ -579,13 +583,15 @@ describe("AccountsScreen", () => {
     expect(screen.queryByRole("button", { name: /直连中，恢复算力池/ })).not.toBeInTheDocument();
   });
 
-  it("已确认说明的用户再次启用直连不重复弹窗", async () => {
+  it("再次启用直连仍需确认目标客户端", async () => {
     localStorage.setItem("ai-switch:direct-mode-notice:v1","accepted");
     vi.mocked(enableClientDirectMode).mockResolvedValue({client_key:"codex",credential_id:"cred-official-1",platform:"codex",credential_kind:"official",status:"active",updated_at:"2026-10-06T00:00:00Z",restart_required:true});
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "启用 Team Account 的直连模式" }));
-    await waitFor(() => expect(enableClientDirectMode).toHaveBeenCalledWith("cred-official-1"));
-    expect(screen.queryByRole("dialog",{name:"启用直连模式"})).not.toBeInTheDocument();
+    // The target picker is always shown; discovery results are authoritative.
+    expect(await screen.findByRole("dialog", { name: "启用直连模式" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "确认启用直连" }));
+    await waitFor(() => expect(enableClientDirectMode).toHaveBeenCalledWith("cred-official-1", "codex", "codex"));
     expect(await screen.findByText(/已为 Codex 启用直连模式/)).toBeInTheDocument();
   });
 

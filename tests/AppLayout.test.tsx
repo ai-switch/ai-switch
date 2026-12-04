@@ -40,6 +40,21 @@ describe("AppLayout", () => {
     (window as Window & { innerWidth: number }).innerWidth = 1024;
   });
 
+  it("keeps request logs separate from statistics and redacted insights", async () => {
+    const onNavigate = vi.fn();
+    render(
+      <I18nProvider initialLanguage="zh-CN">
+        <AppLayout activeScreen="Stats" onNavigate={onNavigate} onToggleSidebar={vi.fn()} sidebarCollapsed={false}>
+          <div>content</div>
+        </AppLayout>
+      </I18nProvider>,
+    );
+    expect(screen.getByRole("button", { name: "统计" })).toHaveAttribute("aria-current", "page");
+    await userEvent.click(screen.getByRole("button", { name: "请求日志" }));
+    expect(onNavigate).toHaveBeenLastCalledWith("RequestLog");
+    expect(screen.getByRole("button", { name: "脱敏审计" })).toBeInTheDocument();
+  });
+
   it("shows five independent account modalities instead of agent platforms", () => {
     window.localStorage.setItem("ai-switch.agent-visibility", JSON.stringify({ codex: false, claude: false }));
     render(

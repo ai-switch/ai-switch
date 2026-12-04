@@ -50,10 +50,22 @@ pub async fn get_usage_overview(
     page: Option<i64>,
     page_size: Option<i64>,
     utc_offset_minutes: Option<i32>,
+    include_session_only: Option<bool>,
+    client_key: Option<String>,
+    account_key: Option<String>,
 ) -> Result<UsageOverview, ApiError> {
-    get_usage_overview_core(&state.pool, since, page, page_size, utc_offset_minutes)
-        .await
-        .map_err(ApiError::from)
+    get_usage_overview_core(
+        &state.pool,
+        since,
+        page,
+        page_size,
+        utc_offset_minutes,
+        include_session_only.unwrap_or(true),
+        client_key,
+        account_key,
+    )
+    .await
+    .map_err(ApiError::from)
 }
 
 /// Export every request in the chosen window, not just the current page.

@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { AccountSourceFilterBar } from "../components/accounts/AccountSourceFilterBar";
+import { StatsDetailsPopover } from "../components/accounts/StatsDetailsPopover";
 import { ModalityAccessPanel, type MediaModality } from "../components/accounts/ModalityAccessPanel";
 import { NativeErrorNotice, formatApiError } from "../components/accounts/NativeErrorNotice";
 import { PlatformSupportBadge } from "../components/platform/PlatformSupportBadge";
@@ -70,9 +71,9 @@ import {
 } from "../components/accounts/ExternalClientImportPanel";
 import { CodexOAuthDialog } from "../components/accounts/CodexOAuthDialog";
 import { CodexBaselineModelsDialog } from "../components/accounts/CodexBaselineModelsDialog";
-import { DirectModeDialog, hasAcceptedDirectModeNotice, rememberDirectModeNotice } from "../components/accounts/DirectModeDialog";
+import { DirectModeDialog, rememberDirectModeNotice } from "../components/accounts/DirectModeDialog";
 import { AgentIcon } from "../components/brand/AgentIcon";
-import type { DirectModeStatus } from "../lib/api/types";
+import type { DirectModeStatus, DirectModeTarget } from "../lib/api/types";
 import { declaresCapability } from "../lib/imageCapability";
 import { FormTabs, type FormTab } from "../components/accounts/FormTabs";
 import { RouteCredentialExportDialog } from "../components/accounts/RouteCredentialExportDialog";
@@ -165,6 +166,7 @@ import {
   routeConfigWriteIsStale,
   writeRouteProxyConfigs,
   getClientDirectModes,
+  getClientDirectTargets,
   enableClientDirectMode,
 } from "../lib/api/client";
 import type {
@@ -3571,8 +3573,19 @@ export function AccountsScreen({
     staleTime: 10_000,
     refetchOnWindowFocus: true,
   });
+  const directTargetsQuery = useQuery({
+    queryKey: ["client-direct-targets", pendingDirectCredential?.id ?? ""],
+    queryFn: () => getClientDirectTargets(pendingDirectCredential!.id),
+    enabled: Boolean(pendingDirectCredential) && configWriteEnabled,
+    staleTime: 10_000,
+  });
   const directModeMutation = useMutation({
-    mutationFn: (credentialId: string) => enableClientDirectMode(credentialId),
+    mutationFn: ({ credentialId, target }: { credentialId: string; target: DirectModeTarget | null }) =>
+      enableClientDirectMode(
+        credentialId,
+        target?.client_key ?? null,
+        target?.platform ?? null,
+      ),
     onMutate: () => { setDirectModeError(null); setDirectModeMessage(null); },
     onSuccess: (status) => {
       rememberDirectModeNotice();
@@ -3593,8 +3606,9 @@ export function AccountsScreen({
   });
   const requestDirectMode = (credential: RouteCredential) => {
     setDirectModeError(null);
-    if (hasAcceptedDirectModeNotice()) directModeMutation.mutate(credential.id);
-    else setPendingDirectCredential(credential);
+    // Always show the dialog so the user can review and pick an available
+    // native client target; the discovery result is authoritative.
+    setPendingDirectCredential(credential);
   };
   const [draftPoolIds, setDraftPoolIds] = useState<Set<string>>(() => new Set());
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(() => new Set());
@@ -8293,8 +8307,43 @@ export function AccountsScreen({
                   );
                   const statsLine = (() => {
                           const requestStats = credentialRequestStats(credential);
+                          const statsMappings = parseModelMappingsFromConfig(credential.config_json);
+                          const displayMappings = expandDisplayModelMappings(
+                            credential.platform,
+                            statsMappings,
+                          );
+                          const modelCount = new Set(
+                            statsMappings.map((mapping) => mapping.to.trim()).filter(Boolean),
+                          ).size;
                           return (
                             <>
+                              <StatsDetailsPopover
+                                label="模型映射详情"
+                                trigger={`${modelCount}个模型`}
+                                width={360}
+                              >
+                                <p className="mb-1.5 text-[11px] font-semibold text-stone-950">
+                                  完整模型映射
+                                </p>
+                                {displayMappings.length > 0 ? (
+                                  <ul className="space-y-1 font-mono text-[10px] leading-5 text-stone-800">
+                                    {displayMappings.map((mapping, index) => (
+                                      <li key={`${mapping.alias}-${index}`}>
+                                        {mapping.alias} → {mapping.target}
+                                        {mapping.label ? ` · ${mapping.label}` : ""}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="text-[10px] leading-5 text-stone-500">
+                                    {modelSummaryLine(
+                                      credential.platform,
+                                      statsMappings,
+                                      routePoolQuery.data?.baseline_models,
+                                    ).title}
+                                  </p>
+                                )}
+                              </StatsDetailsPopover>
                               {requestStats.requestCount <= 0 ? (
                                 <span>暂无请求</span>
                               ) : (
@@ -8309,7 +8358,46 @@ export function AccountsScreen({
                                   >
                                     {` · 成功 ${requestStats.successCount} · 失败 ${requestStats.failureCount}`}
                                   </span>
-                                  <span>{` · 成功率 ${requestStats.rateLabel}`}</span>
+                                  <StatsDetailsPopover
+                                    label="请求统计详情"
+                                    trigger={`成功率 ${requestStats.rateLabel}`}
+                                    triggerLabel={`成功率 ${requestStats.rateLabel} 详情`}
+                                    triggerClassName="font-semibold text-stone-700 hover:text-stone-950"
+                                  >
+                                    <p className="mb-1.5 text-[11px] font-semibold text-stone-950">
+                                      请求统计
+                                    </p>
+                                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+                                      <dt className="text-stone-400">请求</dt>
+                                      <dd className="text-right font-mono text-stone-800">
+                                        {requestStats.requestCount}
+                                      </dd>
+                                      <dt className="text-stone-400">成功 / 失败</dt>
+                                      <dd className="text-right font-mono text-stone-800">
+                                        {requestStats.successCount} / {requestStats.failureCount}
+                                      </dd>
+                                      <dt className="text-stone-400">成功率</dt>
+                                      <dd className="text-right font-mono text-stone-800">
+                                        {requestStats.rateLabel}
+                                      </dd>
+                                      <dt className="text-stone-400">最近耗时</dt>
+                                      <dd className="text-right font-mono text-stone-800">
+                                        {credential.last_duration_ms == null
+                                          ? "—"
+                                          : formatRequestDuration(credential.last_duration_ms)}
+                                      </dd>
+                                      <dt className="text-stone-400">平均耗时</dt>
+                                      <dd className="text-right font-mono text-stone-800">
+                                        {credential.avg_recent_duration_ms == null
+                                          ? "—"
+                                          : formatRequestDuration(credential.avg_recent_duration_ms)}
+                                      </dd>
+                                      <dt className="text-stone-400">并发</dt>
+                                      <dd className="text-right font-mono text-stone-800">
+                                        {credential.active_request_count ?? 0}/{credential.max_concurrency}
+                                      </dd>
+                                    </dl>
+                                  </StatsDetailsPopover>
                                 </>
                               )}
                               {credential.batch_id && (
@@ -9299,11 +9387,17 @@ export function AccountsScreen({
       {pendingDirectCredential ? (
         <DirectModeDialog
           accountName={pendingDirectCredential.display_name}
-          clientName={pendingDirectCredential.platform === "codex" ? "Codex" : "Claude Code"}
+          targets={directTargetsQuery.data ?? []}
+          targetsLoading={directTargetsQuery.isPending}
+          targetsError={directTargetsQuery.isError ? "无法检查可用的原生客户端，请重试。" : null}
           loading={directModeMutation.isPending}
           error={directModeError}
           onClose={() => { if (!directModeMutation.isPending) setPendingDirectCredential(null); }}
-          onConfirm={() => directModeMutation.mutate(pendingDirectCredential.id)}
+          onRetryTargets={() => void directTargetsQuery.refetch()}
+          onConfirm={(target) => directModeMutation.mutate({
+            credentialId: pendingDirectCredential.id,
+            target,
+          })}
         />
       ) : null}
       {exportRequest ? (

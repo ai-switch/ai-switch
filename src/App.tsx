@@ -29,6 +29,8 @@ import { CryptoToolsScreen } from "./screens/CryptoToolsScreen";
 import { OcrScreen } from "./screens/OcrScreen";
 import { ProvidersScreen } from "./screens/ProvidersScreen";
 import { SessionsScreen } from "./screens/SessionsScreen";
+import { RequestLogScreen } from "./screens/RequestLogScreen";
+import { InsightsScreen } from "./screens/InsightsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { TargetsScreen } from "./screens/TargetsScreen";
 import { UpdatesScreen } from "./screens/UpdatesScreen";
@@ -58,12 +60,14 @@ const implementedScreens = new Set([
   "SaaS",
   "ImageGen",
   "Sessions",
+  "Insights",
   "ClientSetup",
   "Updates",
   "Log",
   "MCP",
   "Skills",
   "Stats",
+  "RequestLog",
   "Traffic",
   "About",
   "Vibe",
@@ -281,6 +285,8 @@ function AppContent() {
                 {screen === "CryptoTools" && <CryptoToolsScreen />}
                 {screen === "OCR" && <OcrScreen />}
                 {screen === "Sessions" && <SessionsScreen initialPlatform={sessionPlatform} />}
+                {screen === "Insights" && <InsightsScreen />}
+                {screen === "RequestLog" && <RequestLogScreen />}
                 {screen === "Updates" && <UpdatesScreen />}
                 {screen === "Settings" && (
                   <SettingsScreen
@@ -299,7 +305,7 @@ function AppContent() {
                 {screen === "Skills" && <SkillsScreen />}
                 {screen === "Stats" && (
                   <section className="overflow-hidden rounded-xl border border-stone-200 bg-white shadow-sm">
-                    <UsageOverviewPanel standalone />
+                    <UsageOverviewPanel onOpenLog={() => navigate("RequestLog")} standalone />
                   </section>
                 )}
                 {screen === "Traffic" && <TrafficScreen onBack={() => navigate(modalityScreenById.general)} />}

@@ -24,6 +24,8 @@ pub(super) struct DeepSeekHarnessAdapter {
     /// profile (the CLI runs `web`), so it needs its own target rather than
     /// just a different path: the two profiles hold different documents.
     profile: Option<&'static str>,
+    /// Companion writer for deepseek-acp's own settings document.
+    acp: bool,
 }
 
 impl DeepSeekHarnessAdapter {
@@ -33,6 +35,7 @@ impl DeepSeekHarnessAdapter {
             provider_id: "ai-switch-codex",
             display_name: "AI Switch (Codex)",
             profile: None,
+            acp: false,
         }
     }
 
@@ -42,6 +45,50 @@ impl DeepSeekHarnessAdapter {
             provider_id: "ai-switch-claude",
             display_name: "AI Switch (Claude)",
             profile: None,
+            acp: false,
+        }
+    }
+
+    /// Hidden companion targets which keep the bridge's own settings current.
+    pub(super) const fn acp_codex() -> Self {
+        Self {
+            platform: PlatformId::Codex,
+            provider_id: "ai-switch-codex",
+            display_name: "AI Switch (Codex)",
+            profile: None,
+            acp: true,
+        }
+    }
+
+    pub(super) const fn acp_claude() -> Self {
+        Self {
+            platform: PlatformId::Claude,
+            provider_id: "ai-switch-claude",
+            display_name: "AI Switch (Claude)",
+            profile: None,
+            acp: true,
+        }
+    }
+
+    /// The CLI runs the `web` profile; DSH 0.2 no longer reads its legacy
+    /// settings as a live provider source.
+    pub(super) const fn web_codex() -> Self {
+        Self {
+            platform: PlatformId::Codex,
+            provider_id: "ai-switch-codex",
+            display_name: "AI Switch (Codex)",
+            profile: Some("web"),
+            acp: false,
+        }
+    }
+
+    pub(super) const fn web_claude() -> Self {
+        Self {
+            platform: PlatformId::Claude,
+            provider_id: "ai-switch-claude",
+            display_name: "AI Switch (Claude)",
+            profile: Some("web"),
+            acp: false,
         }
     }
 
@@ -55,6 +102,7 @@ impl DeepSeekHarnessAdapter {
             provider_id: "ai-switch-codex",
             display_name: "AI Switch (Codex)",
             profile: Some("desktop"),
+            acp: false,
         }
     }
 
@@ -64,6 +112,7 @@ impl DeepSeekHarnessAdapter {
             provider_id: "ai-switch-claude",
             display_name: "AI Switch (Claude)",
             profile: Some("desktop"),
+            acp: false,
         }
     }
 
@@ -294,7 +343,7 @@ impl DeepSeekHarnessAdapter {
 
     /// The legacy `~/.dsh/settings.yaml` document: a mapping whose
     /// `llm-pi-ai.providers` holds one entry per provider.
-    fn render_settings(
+    fn render_provider_document(
         &self,
         path: &Path,
         existing: Option<&[u8]>,
@@ -462,17 +511,21 @@ impl DeepSeekHarnessAdapter {
 
 impl TargetAdapter for DeepSeekHarnessAdapter {
     fn target_key(&self) -> &'static str {
-        match (self.profile, self.platform) {
-            (Some(_), PlatformId::Codex) => "deepseek_harness_desktop_codex",
-            (Some(_), PlatformId::Claude) => "deepseek_harness_desktop_claude",
-            (None, PlatformId::Codex) => "deepseek_harness_codex",
-            (None, PlatformId::Claude) => "deepseek_harness_claude",
+        match (self.acp, self.profile, self.platform) {
+            (true, _, PlatformId::Codex) => "deepseek_harness_acp_codex",
+            (true, _, PlatformId::Claude) => "deepseek_harness_acp_claude",
+            (false, Some("web"), PlatformId::Codex) => "deepseek_harness_web_codex",
+            (false, Some("web"), PlatformId::Claude) => "deepseek_harness_web_claude",
+            (false, Some(_), PlatformId::Codex) => "deepseek_harness_desktop_codex",
+            (false, Some(_), PlatformId::Claude) => "deepseek_harness_desktop_claude",
+            (false, None, PlatformId::Codex) => "deepseek_harness_codex",
+            (false, None, PlatformId::Claude) => "deepseek_harness_claude",
             _ => unreachable!(),
         }
     }
 
     fn client_key(&self) -> &'static str {
-        if self.profile.is_some() {
+        if self.profile.is_some_and(|profile| profile != "web") {
             "deepseek_harness_desktop"
         } else {
             "deepseek_harness"
@@ -480,7 +533,11 @@ impl TargetAdapter for DeepSeekHarnessAdapter {
     }
 
     fn client_display_name(&self) -> &'static str {
-        if self.profile.is_some() {
+        if self.acp {
+            "DeepSeek Harness (ACP settings)"
+        } else if self.profile == Some("web") {
+            "DeepSeek Harness (web profile)"
+        } else if self.profile.is_some() {
             "DeepSeek Harness (Desktop)"
         } else {
             "DeepSeek Harness"
@@ -503,7 +560,26 @@ impl TargetAdapter for DeepSeekHarnessAdapter {
         self.platform
     }
 
+    fn companion_target_keys(&self) -> &'static [&'static str] {
+        match (self.acp, self.profile, self.platform) {
+            (false, None, PlatformId::Codex) => {
+                &["deepseek_harness_acp_codex", "deepseek_harness_web_codex"]
+            }
+            (false, None, PlatformId::Claude) => {
+                &["deepseek_harness_acp_claude", "deepseek_harness_web_claude"]
+            }
+            _ => &[],
+        }
+    }
+
+    fn visible_in_setup(&self) -> bool {
+        !self.acp && self.profile != Some("web")
+    }
+
     fn resolve_path(&self, home: &Path) -> PathBuf {
+        if self.acp {
+            return home.join(".dsh").join("deepseek-acp").join("settings.yaml");
+        }
         match self.profile {
             // dsh 0.1.7+ keeps a profile's providers in its patch document, not
             // in the home-level `settings.yaml` it no longer reads.
@@ -517,6 +593,19 @@ impl TargetAdapter for DeepSeekHarnessAdapter {
     }
 
     fn resolve_path_with_context(&self, home: &Path, paths: &RouteConfigPathContext) -> PathBuf {
+        if self.acp {
+            return paths
+                .deepseek_harness_config_path
+                .as_ref()
+                .and_then(|path| path.parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.join(".dsh"))
+                .join("deepseek-acp")
+                .join("settings.yaml");
+        }
+        if self.profile.is_some() {
+            return self.resolve_path(home);
+        }
         paths
             .deepseek_harness_config_path
             .clone()
@@ -531,10 +620,12 @@ impl TargetAdapter for DeepSeekHarnessAdapter {
         existing: Option<&[u8]>,
         input: &RouteConfigInput,
     ) -> Result<Vec<u8>, AppError> {
-        if self.profile.is_some() {
+        if self.acp {
+            self.render_provider_document(path, existing, input)
+        } else if self.profile.is_some() {
             self.render_profile_patch(path, existing, input)
         } else {
-            self.render_settings(path, existing, input)
+            self.render_provider_document(path, existing, input)
         }
     }
 
@@ -923,6 +1014,30 @@ llm-pi-ai:
         );
     }
 
+    fn acp_codex_adapter() -> std::sync::Arc<dyn TargetAdapter> {
+        TargetAdapterRegistry::new()
+            .by_target_key("deepseek_harness_acp_codex")
+            .expect("deepseek_harness ACP codex adapter")
+    }
+
+    fn acp_claude_adapter() -> std::sync::Arc<dyn TargetAdapter> {
+        TargetAdapterRegistry::new()
+            .by_target_key("deepseek_harness_acp_claude")
+            .expect("deepseek_harness ACP claude adapter")
+    }
+
+    fn web_codex_adapter() -> std::sync::Arc<dyn TargetAdapter> {
+        TargetAdapterRegistry::new()
+            .by_target_key("deepseek_harness_web_codex")
+            .expect("deepseek_harness web codex adapter")
+    }
+
+    fn web_claude_adapter() -> std::sync::Arc<dyn TargetAdapter> {
+        TargetAdapterRegistry::new()
+            .by_target_key("deepseek_harness_web_claude")
+            .expect("deepseek_harness web claude adapter")
+    }
+
     fn desktop_codex_adapter() -> std::sync::Arc<dyn TargetAdapter> {
         TargetAdapterRegistry::new()
             .by_client_and_platform("deepseek_harness_desktop", PlatformId::Codex)
@@ -938,6 +1053,141 @@ llm-pi-ai:
     /// The desktop app runs its own `desktop` profile, and from 0.1.7 on dsh
     /// keeps a profile's providers in its patch document rather than in the
     /// home-level `settings.yaml` it no longer reads.
+    #[test]
+    fn deepseek_cli_companions_are_hidden_and_keep_cli_as_primary() {
+        let registry = TargetAdapterRegistry::new();
+        assert_eq!(
+            codex_adapter().companion_target_keys(),
+            &["deepseek_harness_acp_codex", "deepseek_harness_web_codex"]
+        );
+        assert_eq!(
+            claude_adapter().companion_target_keys(),
+            &["deepseek_harness_acp_claude", "deepseek_harness_web_claude"]
+        );
+        for adapter in [desktop_codex_adapter(), desktop_claude_adapter()] {
+            assert!(adapter.companion_target_keys().is_empty());
+        }
+        for adapter in [
+            acp_codex_adapter(),
+            acp_claude_adapter(),
+            web_codex_adapter(),
+            web_claude_adapter(),
+        ] {
+            assert_eq!(adapter.client_key(), "deepseek_harness");
+            assert!(!adapter.visible_in_setup());
+            assert!(adapter.companion_target_keys().is_empty());
+        }
+        assert_eq!(
+            registry
+                .by_client_and_platform("deepseek_harness", PlatformId::Codex)
+                .expect("primary CLI adapter")
+                .target_key(),
+            "deepseek_harness_codex"
+        );
+        assert_eq!(
+            registry
+                .clients_for_platform(PlatformId::Codex)
+                .iter()
+                .filter(|client| client.client_key == "deepseek_harness")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn deepseek_acp_and_web_paths_preserve_custom_path_boundaries() {
+        let home = Path::new("/home/user");
+        let context = RouteConfigPathContext {
+            deepseek_harness_config_path: Some(PathBuf::from("/custom/dsh/settings.yaml")),
+        };
+        assert_eq!(
+            acp_codex_adapter().resolve_path(home),
+            home.join(".dsh").join("deepseek-acp").join("settings.yaml")
+        );
+        assert_eq!(
+            acp_codex_adapter().resolve_path_with_context(home, &context),
+            PathBuf::from("/custom/dsh/deepseek-acp/settings.yaml")
+        );
+        let web = home.join(".dsh/profiles/web/cordis.patch.yml");
+        assert_eq!(web_codex_adapter().resolve_path(home), web);
+        assert_eq!(
+            web_codex_adapter().resolve_path_with_context(home, &context),
+            web
+        );
+        assert_ne!(web, desktop_codex_adapter().resolve_path(home));
+    }
+
+    #[test]
+    fn deepseek_acp_render_merges_provider_document_and_keeps_user_data() {
+        let existing = br#"
+other:
+  keeps: this
+llm-pi-ai:
+  extra: keep-me
+  providers:
+    hand-added:
+      displayName: Hand added
+      baseURL: https://example.com
+"#;
+        let bytes = acp_codex_adapter()
+            .render(
+                Path::new("settings.yaml"),
+                Some(existing),
+                &input(&["gpt-6.1-sol"]),
+            )
+            .expect("render ACP settings");
+        let yaml: Value = serde_yaml::from_slice(&bytes).expect("valid YAML");
+        assert_eq!(yaml["other"]["keeps"], "this");
+        assert_eq!(yaml["llm-pi-ai"]["extra"], "keep-me");
+        assert_eq!(
+            yaml["llm-pi-ai"]["providers"]["hand-added"]["baseURL"],
+            "https://example.com"
+        );
+        assert_eq!(
+            yaml["llm-pi-ai"]["providers"]["ai-switch-codex"]["models"][0]["id"],
+            "gpt-6.1-sol"
+        );
+    }
+
+    #[test]
+    fn deepseek_web_patch_merges_codex_and_claude_into_one_plugin_row() {
+        let existing = b"- id: some-plugin\n  name: '@deepseek-ai/dsh-schedule'\n";
+        let codex = web_codex_adapter()
+            .render(
+                Path::new("cordis.patch.yml"),
+                Some(existing),
+                &input(&["gpt-6.1-sol"]),
+            )
+            .expect("render web profile");
+        let claude = web_claude_adapter()
+            .render(
+                Path::new("cordis.patch.yml"),
+                Some(&codex),
+                &input(&["claude-opus-5"]),
+            )
+            .expect("merge claude provider");
+        let yaml: Value = serde_yaml::from_slice(&claude).expect("valid YAML");
+        let entries = yaml.as_sequence().expect("patch sequence");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["id"], "some-plugin");
+        assert_eq!(entries[1]["id"], "llm-pi-ai");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["id"] == "llm-pi-ai")
+                .count(),
+            1
+        );
+        assert_eq!(
+            entries[1]["config"]["providers"]["ai-switch-codex"]["models"][0]["id"],
+            "gpt-6.1-sol"
+        );
+        assert_eq!(
+            entries[1]["config"]["providers"]["ai-switch-claude"]["models"][0]["id"],
+            "claude-opus-5"
+        );
+    }
+
     #[test]
     fn desktop_resolves_to_the_desktop_profile_patch_document() {
         let home = Path::new("/home/user");

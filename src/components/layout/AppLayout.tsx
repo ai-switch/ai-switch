@@ -3,11 +3,13 @@ import { motion } from "motion/react";
 import {
   BarChart3,
   ChevronDown,
+  Eye,
   Info,
   Images,
   Menu,
   Network,
   PlugZap,
+  ScrollText,
   Settings2,
   Sparkles,
   TerminalSquare,
@@ -465,6 +467,20 @@ export function AppLayout({
                   icon={BarChart3}
                   label={t("nav.stats")}
                   onClick={() => handleNavigate("Stats")}
+                />
+                <NavButton
+                  active={activeScreen === "RequestLog"}
+                  collapsed={sidebarContentCollapsed}
+                  icon={ScrollText}
+                  label={t("nav.requestLog")}
+                  onClick={() => handleNavigate("RequestLog")}
+                />
+                <NavButton
+                  active={activeScreen === "Insights"}
+                  collapsed={sidebarContentCollapsed}
+                  icon={Eye}
+                  label={t("nav.insights")}
+                  onClick={() => handleNavigate("Insights")}
                 />
                 {imageGenerationEnabled && (
                   <NavButton

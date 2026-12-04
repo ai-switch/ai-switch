@@ -1813,6 +1813,42 @@ impl RouteCredentialRepository {
         response_body: Option<&[u8]>,
         scope: FailureScope<'_>,
     ) -> Result<RetryState, AppError> {
+        Self::record_transient_failure_internal(pool, id, kind, message, response_body, scope, None)
+            .await
+    }
+
+    /// The proxy resolves script policy; persistence retains its existing
+    /// account/model transaction and never executes scripts while holding a lock.
+    pub(crate) async fn record_transient_failure_with_policy(
+        pool: &SqlitePool,
+        id: &str,
+        kind: &str,
+        message: &str,
+        response_body: Option<&[u8]>,
+        scope: FailureScope<'_>,
+        policy: RouteCredentialFailurePolicy,
+    ) -> Result<RetryState, AppError> {
+        Self::record_transient_failure_internal(
+            pool,
+            id,
+            kind,
+            message,
+            response_body,
+            scope,
+            Some(policy),
+        )
+        .await
+    }
+
+    async fn record_transient_failure_internal(
+        pool: &SqlitePool,
+        id: &str,
+        kind: &str,
+        message: &str,
+        response_body: Option<&[u8]>,
+        scope: FailureScope<'_>,
+        policy_override: Option<RouteCredentialFailurePolicy>,
+    ) -> Result<RetryState, AppError> {
         let mut tx = pool.begin().await.map_err(|err| AppError::Database {
             code: "database.route_credential_retry_tx",
             message: "Could not start route credential retry update".to_string(),
@@ -1839,7 +1875,8 @@ impl RouteCredentialRepository {
                 recoverable: true,
             });
         };
-        let policy = RouteCredentialFailurePolicy::from_config_json(&config_json);
+        let policy = policy_override
+            .unwrap_or_else(|| RouteCredentialFailurePolicy::from_config_json(&config_json));
         let cooldown_seconds = policy.cooldown_enabled.then_some(policy.cooldown_seconds);
 
         // A model-scoped failure charges the model row first, then asks whether

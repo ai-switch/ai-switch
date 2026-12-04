@@ -52,6 +52,7 @@ import type {
   PrivacyMaskAuditRow,
   PluginPackSummary,
   PluginPreset,
+  PluginPresetDetail,
   TrafficReplayCursor,
   TrafficReplayPage,
   StagedOAuthStatus,
@@ -315,7 +316,24 @@ export function listPluginPacks(): Promise<PluginPackSummary[]> {
   return invoke("list_plugin_packs");
 }
 
-export function getPluginPackDetail(id: string): Promise<{ summary: PluginPackSummary; manifest: unknown; advisory_hash_mismatch: boolean }> {
+export function getPluginPackDetail(id: string): Promise<{
+  summary: PluginPackSummary;
+  manifest: {
+    name?: string;
+    version?: string;
+    author?: string;
+    license?: string;
+    contributes: {
+      presets: PluginPresetDetail[];
+      provider_presets: PluginPresetDetail[];
+      middleware?: unknown;
+    };
+  };
+  advisory_hash_mismatch: boolean;
+  enabled?: boolean;
+  source?: string;
+  path?: string;
+}> {
   return invoke("get_plugin_pack_detail", { id });
 }
 
@@ -334,6 +352,21 @@ export function uninstallPluginPack(id: string): Promise<void> {
 export function setPluginPackEnabled(id: string, enabled: boolean): Promise<void> {
   return invoke("set_plugin_pack_enabled", { id, enabled });
 }
+
+// The upstream plugin lists proxy models via a dedicated host command that this
+// standalone build does not expose; an empty list keeps the ported UI functional
+// (the model picker simply has no extra candidates).
+export function listRouteProxyModels(_platform: string): Promise<Array<{ id: string }>> {
+  return Promise.resolve([]);
+}
+
+// Aliases matching the upstream plugin's naming, used by the ported PluginsSettings UI.
+export const pluginPackList = listPluginPacks;
+export const pluginPackGetDetail = getPluginPackDetail;
+export const pluginPackInstallFolder = installPluginPackFolder;
+export const pluginPackInstallUrl = installPluginPackUrl;
+export const pluginPackSetEnabled = setPluginPackEnabled;
+export const pluginPackUninstall = uninstallPluginPack;
 
 export function listEnabledPluginPresets(): Promise<PluginPreset[]> {
   return invoke("list_enabled_plugin_presets");
@@ -445,11 +478,18 @@ export function getUsageOverview(
   since: string | null,
   page: number,
   pageSize: number,
+  includeSessionOnly = true,
+  clientKey?: string | null,
+  accountKey?: string | null,
 ): Promise<UsageOverview> {
   return invoke("get_usage_overview", {
     since: since ?? null,
     page,
     page_size: pageSize,
+    // Older statistics callers keep the full window; the log explicitly opts out.
+    include_session_only: includeSessionOnly,
+    client_key: clientKey?.trim() || null,
+    account_key: accountKey?.trim() || null,
     // The chart's buckets are cut at *this* client's midnight. `since` is already
     // computed from this calendar, so letting the server use its own offset
     // instead sliced the first and last bucket at a different instant and shifted
@@ -579,7 +619,11 @@ export function writeRouteProxyConfigs(
   baseUrl: string | null | undefined,
   platform: string,
   clientKeys?: string[] | null,
+  codexDefaultModel?: string | null,
 ): Promise<ConfigWriteOutcome[]> {
+  // The standalone backend does not consume the upstream plugin's optional
+  // codexDefaultModel argument; it is accepted for UI source compatibility only.
+  void codexDefaultModel;
   return invoke("write_route_proxy_configs", {
     baseUrl: baseUrl ?? null,
     platform,
@@ -594,6 +638,7 @@ export function routeConfigWriteIsStale(
   baseUrl: string | null | undefined,
   platform: string,
   clientKeys?: string[] | null,
+  _codexDefaultModel?: string | null,
 ): Promise<boolean> {
   return invoke("route_config_write_is_stale", {
     baseUrl: baseUrl ?? null,
@@ -1081,6 +1126,10 @@ export function getClientDirectTargets(credentialId: string): Promise<DirectMode
   return invoke("get_client_direct_targets", { credentialId });
 }
 
-export function enableClientDirectMode(credentialId: string): Promise<DirectModeStatus> {
-  return invoke("enable_client_direct_mode", { credentialId });
+export function enableClientDirectMode(
+  credentialId: string,
+  clientKey?: string | null,
+  platform?: string | null,
+): Promise<DirectModeStatus> {
+  return invoke("enable_client_direct_mode", { credentialId, clientKey, platform });
 }

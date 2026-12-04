@@ -2,12 +2,12 @@ import type { ReactNode } from "react";
 
 /**
  * Brand-coloured vector monograms for the third-party agents whose official
- * artwork is not shipped with the app.
+ * artwork is not shipped with the plugin.
  *
  * The seven first-party ecosystems (Codex / Claude / Gemini / Grok / OpenCode /
  * OpenClaw / Hermes) use their real inline SVG in `AgentIcon`. These smaller
- * tools do not publish a stable, redistributable SVG endpoint, and the app must
- * work fully offline, so instead of a generic outline icon each one gets
+ * tools do not publish a stable, redistributable SVG endpoint, and the plugin
+ * must work fully offline, so instead of a generic outline icon each one gets
  * a deterministic mark built from its own brand colour and initials. They are
  * monograms, not reproductions of the official logos.
  */
@@ -19,7 +19,12 @@ export type AgentBrandKey =
   | "workbuddy_ai"
   | "codebuddy_cli"
   | "qoder_cli"
-  | "qoder_cn_cli";
+  | "qoder_cn_cli"
+  | "pi"
+  | "kimi_code"
+  | "minimax_agent"
+  | "agy"
+  | "trae";
 
 type BrandSpec = {
   color: string;
@@ -46,6 +51,11 @@ function textGlyph(text: string, fontSize = 13) {
 }
 
 const BRANDS: Record<AgentBrandKey, BrandSpec> = {
+  agy: { color: "#4285f4", label: "Antigravity CLI (AGY)", glyph: textGlyph("AG", 10) },
+  pi: { color: "#e36d40", label: "Pi", glyph: textGlyph("Pi", 11) },
+  kimi_code: { color: "#171717", label: "Kimi Code", glyph: textGlyph("K") },
+  minimax_agent: { color: "#e94467", label: "MiniMax Agent", glyph: textGlyph("M") },
+  trae: { color: "#f0644f", label: "Trae IDE（手动配置）", glyph: textGlyph("T") },
   zcode: { color: "#5B5BD6", label: "ZCode", glyph: textGlyph("Z") },
   deepseek_harness: {
     color: "#4D6BFE",

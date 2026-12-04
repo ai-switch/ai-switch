@@ -13,6 +13,7 @@ import {
   getRouteProxyStatus,
   getCodexLoginState,
   getSettings,
+  getPrivacyMaskInsights,
   getTailscaleFunnelStatus,
   getWebServerStatus,
   getWebServiceConfig,
@@ -67,10 +68,16 @@ vi.mock("../src/lib/api/client", () => ({
   getPrivacyMaskInsights: vi.fn(async () => []),
   listBuiltinPlugins: vi.fn(async () => []),
   listPluginPacks: vi.fn(async () => []),
-  getPluginPackDetail: vi.fn(async () => ({ summary: {}, manifest: {}, advisory_hash_mismatch: false })),
+  pluginPackList: vi.fn(async () => []),
+  getPluginPackDetail: vi.fn(async () => ({ summary: {}, manifest: { contributes: { presets: [], provider_presets: [] } }, advisory_hash_mismatch: false })),
+  pluginPackGetDetail: vi.fn(async () => ({ summary: {}, manifest: { contributes: { presets: [], provider_presets: [] } }, advisory_hash_mismatch: false })),
   installPluginPackUrl: vi.fn(async () => ({})),
+  pluginPackInstallUrl: vi.fn(async () => ({})),
+  pluginPackInstallFolder: vi.fn(async () => ({})),
   setPluginPackEnabled: vi.fn(async () => {}),
+  pluginPackSetEnabled: vi.fn(async () => {}),
   uninstallPluginPack: vi.fn(async () => {}),
+  pluginPackUninstall: vi.fn(async () => {}),
   getPiiModelStatus: vi.fn(async () => ({
     installed: false,
     runtime_available: false,
@@ -550,6 +557,10 @@ describe("SettingsScreen", () => {
     vi.mocked(getSettings).mockResolvedValue(settingsFixture);
     vi.mocked(saveSettings).mockImplementation(async (settings) => settings);
     vi.mocked(adminCall).mockRejectedValue(new Error("SaaS unavailable"));
+    vi.mocked(getPrivacyMaskInsights).mockResolvedValueOnce([{
+      occurred_at: "2026-12-04T08:00:00Z", platform: "codex", rule_kind: "email",
+      placeholder: "⟦PM_0000000000000042⟧", direction: "outbound", char_length: 19, prefix: "",
+    }]);
 
     render(
       <QueryClientProvider client={createQueryClient()}>
@@ -561,6 +572,8 @@ describe("SettingsScreen", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: /插件管理/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("SaaS unavailable");
+    expect(await screen.findByText("⟦PM_0000000000000042⟧")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "脱敏审计" })).toBeInTheDocument();
     const imageGeneration = screen.getByRole("checkbox", { name: "启用生图插件" });
     await userEvent.click(imageGeneration);
     await waitFor(() =>

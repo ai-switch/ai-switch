@@ -627,10 +627,31 @@ pub async fn dispatch_command(
             // buckets cut at its midnight rather than the server's.
             let utc_offset_minutes = optional_i64_arg(&args, "utc_offset_minutes")?
                 .and_then(|value| i32::try_from(value).ok());
+            // The log page hides direct CLI calls by default; absent means the
+            // full window so older callers and the Stats page keep every row.
+            let include_session_only = args
+                .get("include_session_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            // Absent or blank means every agent; the log page sends the exact
+            // client key recorded on the gateway route.
+            let client_key = optional_string_arg(&args, "client_key")?;
+            // Stable credential id from the request log, or the synthetic key
+            // for requests with no account. Blank means every account.
+            let account_key = optional_string_arg(&args, "account_key")?;
             to_value(
-                get_usage_overview_core(&state.pool, since, page, page_size, utc_offset_minutes)
-                    .await
-                    .map_err(to_error)?,
+                get_usage_overview_core(
+                    &state.pool,
+                    since,
+                    page,
+                    page_size,
+                    utc_offset_minutes,
+                    include_session_only,
+                    client_key,
+                    account_key,
+                )
+                .await
+                .map_err(to_error)?,
             )
         }
         "start_subscription_oauth" => {
@@ -1820,6 +1841,29 @@ mod tests {
                     .contains("1 MiB"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn usage_overview_validates_log_filters_before_scanning_sessions() {
+        let test = test_state().await;
+        for key in ["client_key", "account_key"] {
+            // An invalid timestamp guards against reading the host's real corpus.
+            let mut args = json!({"since": "last tuesday", "include_session_only": false});
+            args[key] = json!(42);
+            let error = dispatch_command(test.state.clone(), "get_usage_overview", args)
+                .await
+                .expect_err("filter must be parsed at the web boundary");
+            assert_eq!(error.code, "web.argument_invalid");
+            assert!(error.details.as_deref().unwrap_or_default().contains(key));
+        }
+        let error = dispatch_command(
+            test.state.clone(),
+            "get_usage_overview",
+            json!({"since": "last tuesday", "client_key": "gemini_cli", "account_key": "cred-1"}),
+        )
+        .await
+        .expect_err("valid filters must reach shared core validation");
+        assert_eq!(error.code, "validation.invalid_timestamp");
     }
 
     #[tokio::test]

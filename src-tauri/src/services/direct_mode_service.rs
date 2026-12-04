@@ -188,6 +188,18 @@ impl DirectModeService {
         runtime: &ConfigWriteRuntimeState,
         id: &str,
     ) -> Result<DirectModeStatus, AppError> {
+        Self::enable_for_target(paths, pool, runtime, id, None).await
+    }
+
+    /// Enable direct mode for a specific discovered target. `None` keeps the
+    /// legacy derived-client behavior.
+    pub async fn enable_for_target(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        id: &str,
+        target: Option<(&str, &str)>,
+    ) -> Result<DirectModeStatus, AppError> {
         let home = directories::BaseDirs::new()
             .ok_or_else(state_error)?
             .home_dir()
@@ -200,9 +212,13 @@ impl DirectModeService {
             &credential.config_json,
         )
         .await;
-        let client = client_for(&credential.platform, protocol)?;
+        let client = if let Some((client_key, _)) = target {
+            client_key
+        } else {
+            client_for(&credential.platform, protocol)?
+        };
         ensure_environment(client, &home)?;
-        Self::enable_for_home(paths, pool, runtime, &home, id).await
+        Self::enable_for_home_target(paths, pool, runtime, &home, id, target).await
     }
 
     pub(crate) async fn enable_for_home(
@@ -211,6 +227,20 @@ impl DirectModeService {
         runtime: &ConfigWriteRuntimeState,
         home: &Path,
         id: &str,
+    ) -> Result<DirectModeStatus, AppError> {
+        Self::enable_for_home_target(paths, pool, runtime, home, id, None).await
+    }
+
+    /// Enable direct mode for a chosen client target. `None` keeps the legacy
+    /// derived-client behavior; `Some((client_key, platform))` is validated
+    /// against the authoritative target list before any file is touched.
+    pub(crate) async fn enable_for_home_target(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        home: &Path,
+        id: &str,
+        target_override: Option<(&str, &str)>,
     ) -> Result<DirectModeStatus, AppError> {
         let initial = RouteCredentialRepository::get(pool, id).await?;
         let _switch = Self::authentication_guard(&initial.platform).await;
@@ -231,8 +261,12 @@ impl DirectModeService {
             &credential.config_json,
         )
         .await;
-        let client = client_for(&credential.platform, protocol)?;
-        // Revalidate the derived pair against the authoritative target list
+        let derived_client = if let Some((client_key, _)) = target_override {
+            client_key
+        } else {
+            client_for(&credential.platform, protocol)?
+        };
+        // Revalidate the chosen pair against the authoritative target list
         // before touching any client config file.
         let targets = crate::services::direct_mode_targets::targets_for(
             &credential.kind,
@@ -241,18 +275,27 @@ impl DirectModeService {
         );
         // The stored platform label is a display/source field; the target list
         // defines the authoritative platform for a client key.
-        let target_platform = targets
-            .iter()
-            .find(|target| target.client_key == client)
-            .map(|target| target.platform.as_str())
-            .unwrap_or("");
-        crate::services::direct_mode_targets::validate_target(&targets, client, target_platform)
+        let target_platform = if let Some((_, platform)) = target_override {
+            platform
+        } else {
+            targets
+                .iter()
+                .find(|target| target.client_key == derived_client)
+                .map(|target| target.platform.as_str())
+                .unwrap_or("")
+        };
+        crate::services::direct_mode_targets::validate_target(
+            &targets,
+            derived_client,
+            target_platform,
+        )
         .map_err(|_| {
             failure(
                 "direct_mode.target_invalid",
                 "当前账号不支持直连到该客户端。",
             )
         })?;
+        let client = derived_client;
         let path = config_path(home, client);
         let lock = runtime.lock_for_path(&path).await?;
         let _guard = lock.lock().await;

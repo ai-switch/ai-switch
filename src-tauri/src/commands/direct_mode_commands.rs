@@ -32,12 +32,19 @@ pub async fn get_client_direct_targets(
 pub async fn enable_client_direct_mode(
     state: State<'_, AppState>,
     credential_id: String,
+    client_key: Option<String>,
+    platform: Option<String>,
 ) -> Result<DirectModeStatus, ApiError> {
-    DirectModeService::enable(
+    let target = match (client_key.as_deref(), platform.as_deref()) {
+        (Some(client), Some(platform)) => Some((client, platform)),
+        _ => None,
+    };
+    DirectModeService::enable_for_target(
         &state.paths,
         &state.pool,
         &state.config_writes,
         &credential_id,
+        target,
     )
     .await
     .map_err(ApiError::from)

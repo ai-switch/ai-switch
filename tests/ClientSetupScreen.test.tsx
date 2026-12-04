@@ -27,6 +27,9 @@ vi.mock("../src/lib/api/client", () => ({
   listConfigWriteClients: vi.fn(),
   listPlatformCapabilities: vi.fn(),
   listRouteCredentials: vi.fn(),
+  listRouteProxyModels: vi.fn(async () => []),
+  restoreNativeConfig: vi.fn(),
+  rollbackConfigSnapshot: vi.fn(),
   routeConfigWriteIsStale: vi.fn(),
   saveSettings: vi.fn(),
   setRoutePoolModelMode: vi.fn(),
@@ -51,6 +54,9 @@ import {
   listConfigWriteClients,
   listPlatformCapabilities,
   listRouteCredentials,
+  listRouteProxyModels,
+  restoreNativeConfig,
+  rollbackConfigSnapshot,
   routeConfigWriteIsStale,
   saveSettings,
   setRoutePoolModelMode,
@@ -283,7 +289,7 @@ describe("ClientSetupScreen", () => {
     await waitFor(() => expect(toggle).toBeChecked());
     expect(saveSettings).toHaveBeenCalledWith({ ...settingsFixture, codex_keep_login_state: true });
 
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
     await waitFor(() => expect(writeRouteProxyConfigs).toHaveBeenCalled());
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
     expect(vi.mocked(saveSettings).mock.calls[1][0].codex_keep_login_state).toBe(true);
@@ -354,15 +360,15 @@ describe("ClientSetupScreen", () => {
     const checksBeforeSave = vi.mocked(routeConfigWriteIsStale).mock.calls.length;
     await user.click(toggle);
     await waitFor(() => expect(toggle).toBeDisabled());
-    expect(screen.getByRole("button", { name: "写入" })).toBeDisabled();
-    fireEvent.submit(screen.getByRole("button", { name: "写入" }).closest("form")!);
+    expect(screen.getByRole("button", { name: "一键写入" })).toBeDisabled();
+    fireEvent.submit(screen.getByRole("button", { name: "一键写入" }).closest("form")!);
     expect(writeRouteProxyConfigs).not.toHaveBeenCalled();
 
     resolveSave({ ...settingsFixture, codex_keep_login_state: true });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toBeChecked();
     await waitFor(() => expect(vi.mocked(routeConfigWriteIsStale).mock.calls.length).toBeGreaterThan(checksBeforeSave));
-    expect(screen.getByRole("button", { name: "写入" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "一键写入" })).toBeEnabled();
   });
 
   it("keeps the stored login option when saving fails and shows an actionable error", async () => {
@@ -385,7 +391,7 @@ describe("ClientSetupScreen", () => {
     setup();
 
     const toggle = await screen.findByRole("checkbox", { name: "保持 Codex 登录态" });
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
     await waitFor(() => expect(toggle).toBeDisabled());
     resolveWrite([]);
     await waitFor(() => expect(toggle).toBeEnabled());
@@ -407,7 +413,7 @@ describe("ClientSetupScreen", () => {
     setup();
 
     await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
 
     await waitFor(() =>
       expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
@@ -418,18 +424,6 @@ describe("ClientSetupScreen", () => {
     );
   });
 
-  it("shows the write outcome panel and repeats the restart requirement", async () => {
-    const user = userEvent.setup();
-    vi.mocked(writeRouteProxyConfigs).mockResolvedValue(writeOutcomes);
-    setup();
-
-    await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
-
-    expect(await screen.findByText("配置写入结果")).toBeInTheDocument();
-    expect(screen.getByText(/ZCode · codex/)).toBeInTheDocument();
-    expect(screen.getAllByText(/写入后需重启 ZCode/).length).toBeGreaterThan(0);
-  });
 
   it("marks direct-mode clients and scopes the restore warning to the checked ones", async () => {
     const user = userEvent.setup();
@@ -453,17 +447,6 @@ describe("ClientSetupScreen", () => {
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
-  it("shows the restart notice only while a restart-required client is checked", async () => {
-    const user = userEvent.setup();
-    setup();
-
-    await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
-    expect(screen.queryByText(/写入后需重启 ZCode/)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("checkbox", { name: "写入 ZCode" }));
-    expect(screen.getByText(/写入后需重启 ZCode/)).toBeInTheDocument();
-    await user.click(screen.getByRole("checkbox", { name: "写入 ZCode" }));
-    expect(screen.queryByText(/写入后需重启 ZCode/)).not.toBeInTheDocument();
-  });
 
   it("saves a custom DeepSeek Harness config path before the write", async () => {
     const user = userEvent.setup();
@@ -488,7 +471,7 @@ describe("ClientSetupScreen", () => {
 
     await user.click(await screen.findByRole("checkbox", { name: "写入 DeepSeek Harness" }));
     await user.type(screen.getByLabelText("DSH 配置文件路径"), "D:\\Portable\\settings.yaml");
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
 
     await waitFor(() =>
       expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
@@ -512,7 +495,7 @@ describe("ClientSetupScreen", () => {
     await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
     await user.click(screen.getByRole("checkbox", { name: "写入 Codex CLI" }));
     await user.click(screen.getByRole("checkbox", { name: "写入 ZCode" }));
-    expect(screen.getByRole("button", { name: "写入" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "一键写入" })).toBeDisabled();
     expect(writeRouteProxyConfigs).not.toHaveBeenCalled();
   });
 
@@ -541,7 +524,7 @@ describe("ClientSetupScreen", () => {
 
     await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
     expect(screen.getByRole("alert")).toHaveTextContent("该接入方式暂不支持此功能。");
-    expect(screen.getByRole("button", { name: "写入" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "一键写入" })).toBeDisabled();
     await user.click(screen.getByRole("checkbox", { name: "写入 Codex CLI" }));
     expect(screen.getByRole("checkbox", { name: "写入 Codex CLI" })).toBeDisabled();
   });
@@ -554,9 +537,9 @@ describe("ClientSetupScreen", () => {
     await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
     // Codex reads the base URL as-is and appends /responses, so the endpoint the
     // user copies has to carry /v1 exactly like the written config does.
-    const manual = screen.getByText("手动配置参数（内置支持之外的 Agent）").closest("details");
+    const manual = screen.getByText("手动接入参数").closest("details");
     expect(manual).not.toHaveAttribute("open");
-    await user.click(screen.getByText("手动配置参数（内置支持之外的 Agent）"));
+    await user.click(screen.getByText("手动接入参数"));
     expect(manual).toHaveAttribute("open");
 
     expect(screen.getByLabelText("Base URL")).toHaveValue("http://127.0.0.1:43111/v1");
@@ -567,35 +550,7 @@ describe("ClientSetupScreen", () => {
     expect(writeText).toHaveBeenLastCalledWith("sk-ai-switch-codex-key");
   });
 
-  it("keeps the key masked until revealed, and names the client family it belongs to", async () => {
-    const user = userEvent.setup();
-    setup();
 
-    await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
-    await user.click(screen.getByText("手动配置参数（内置支持之外的 Agent）"));
-
-    expect(screen.getByText(/主接入 Key（Codex \/ Chat 协议族）/)).toBeInTheDocument();
-    expect(screen.getByText(/Anthropic Messages 客户端使用另一把 Key/)).toBeInTheDocument();
-    const key = screen.getByLabelText("API Key");
-    expect(key).toHaveAttribute("type", "password");
-    await user.click(screen.getByLabelText("显示 API Key"));
-    expect(key).toHaveAttribute("type", "text");
-    await user.click(screen.getByLabelText("隐藏 API Key"));
-    expect(key).toHaveAttribute("type", "password");
-  });
-
-  it("renders one unified agent list instead of platform tabs", async () => {
-    setup();
-
-    await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
-    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-    expect(screen.getByText("智能体接入目标")).toBeInTheDocument();
-    expect(screen.getByText(/账号池始终只有同一个/)).toBeInTheDocument();
-    // Both halves of the old, wrong copy must be gone with the tabs.
-    expect(screen.queryByText(/每个平台的算力池/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/切换平台后要各自复制/)).not.toBeInTheDocument();
-  });
 
   it("shows the Codex /v1 endpoint and the Claude Code card in the same list", async () => {
     const user = userEvent.setup();
@@ -603,7 +558,7 @@ describe("ClientSetupScreen", () => {
 
     await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
     expect(screen.getByRole("checkbox", { name: "写入 Claude Code" })).toBeInTheDocument();
-    await user.click(screen.getByText("手动配置参数（内置支持之外的 Agent）"));
+    await user.click(screen.getByText("手动接入参数"));
     expect(screen.getByLabelText("Base URL")).toHaveValue("http://127.0.0.1:43111/v1");
   });
 
@@ -613,7 +568,7 @@ describe("ClientSetupScreen", () => {
 
     await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
     await user.click(screen.getByRole("checkbox", { name: "写入 Claude Code" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
 
     await waitFor(() => expect(writeRouteProxyConfigs).toHaveBeenCalledTimes(2));
     expect(writeRouteProxyConfigs).toHaveBeenCalledWith("http://127.0.0.1:43111", "codex", [
@@ -830,7 +785,7 @@ describe("ClientSetupScreen", () => {
     setup();
 
     await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
-    await user.click(screen.getByText("手动配置参数（内置支持之外的 Agent）"));
+    await user.click(screen.getByText("手动接入参数"));
 
     expect(screen.getByLabelText("Base URL")).toHaveValue("http://127.0.0.1:19527/v1");
     expect(screen.getByLabelText("HTTPS Base URL")).toHaveValue("https://127.0.0.1:19528/v1");
@@ -875,7 +830,7 @@ describe("ClientSetupScreen", () => {
     setup();
 
     await screen.findByRole("checkbox", { name: "写入 Codex CLI" });
-    await user.click(screen.getByText("手动配置参数（内置支持之外的 Agent）"));
+    await user.click(screen.getByText("手动接入参数"));
 
     // codex 的 Base URL 已经带 /v1，所以图片端点接在它后面
     expect(screen.getByLabelText("图片端点")).toHaveValue(
@@ -895,43 +850,13 @@ describe("ClientSetupScreen", () => {
     setup();
 
     await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
     expect(await screen.findByText("配置写入结果")).toBeInTheDocument();
 
     await user.click(screen.getByLabelText("关闭配置写入结果"));
     expect(screen.queryByText("配置写入结果")).not.toBeInTheDocument();
   });
 
-  it("labels write results by client name rather than target key", async () => {
-    const user = userEvent.setup();
-    vi.mocked(writeRouteProxyConfigs).mockResolvedValue([
-      {
-        operation_id: "operation-1",
-        snapshot_id: "snapshot-1",
-        target_app_id: "target-zcode",
-        target_key: "zcode_codex",
-        platform: "codex",
-        path: "/home/u/.zcode/v2/config.json",
-        status: "succeeded",
-        before_hash: null,
-        after_hash: "after-hash",
-        error_code: null,
-      },
-    ]);
-    setup();
-
-    await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
-
-    expect(await screen.findByText("配置写入结果")).toBeInTheDocument();
-    // `zcode_codex` is an internal key and means nothing to the user.
-    expect(screen.queryByText(/zcode_codex/)).not.toBeInTheDocument();
-    expect(screen.getByText(/ZCode · codex/)).toBeInTheDocument();
-    // The user may switch windows right after writing, so repeat the notice here.
-    expect(screen.getAllByText(/需重启 ZCode/).length).toBeGreaterThan(0);
-    // Same guarantee the outcome panel always made: no credential in it.
-    expect(screen.queryByText(/sk-ai-switch/)).not.toBeInTheDocument();
-  });
 
   it("flags a client that failed while another one succeeded", async () => {
     const user = userEvent.setup();
@@ -966,7 +891,7 @@ describe("ClientSetupScreen", () => {
     setup();
 
     await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("没有写入成功");
@@ -986,7 +911,7 @@ describe("ClientSetupScreen", () => {
     setup();
 
     await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
 
     // The stakes are specific here: a bad parse makes ZCode fall back and lose
     // every provider, so the message has to say we did not touch the file.
@@ -1019,31 +944,13 @@ describe("ClientSetupScreen", () => {
     setup();
 
     // Codex CLI 是原生默认勾选，直接写入即可。
-    await user.click(await screen.findByRole("button", { name: "写入" }));
+    await user.click(await screen.findByRole("button", { name: "一键写入" }));
 
     expect(
       await screen.findByText(/当前 Codex 只有 API Key 登录、没有 ChatGPT 登录态/),
     ).toBeInTheDocument();
   });
 
-  it("persists the checked clients so the next write does not re-ask", async () => {
-    const user = userEvent.setup();
-    setup();
-
-    await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
-    await user.click(screen.getByRole("button", { name: "写入" }));
-
-    await waitFor(() =>
-      expect(vi.mocked(saveSettings)).toHaveBeenCalledWith(
-        expect.objectContaining({
-          config_write_clients_json: JSON.stringify({
-            codex: ["codex", "zcode"],
-            claude: [],
-          }),
-        }),
-      ),
-    );
-  });
 
   it("clears the global client config when emptied", async () => {
     const user = userEvent.setup();

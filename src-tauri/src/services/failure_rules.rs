@@ -1,6 +1,8 @@
 //! Declarative failure rules used by the recovery stage. Rules are data, not
 //! code: a rule can only name a known action and never reads credentials.
 
+pub(super) mod ot;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

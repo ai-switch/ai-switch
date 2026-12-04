@@ -26,55 +26,112 @@ pub struct PluginConfigField {
     pub key: String,
     pub label: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuiltinPluginDescriptor {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
     pub lane: PluginLane,
     pub kind: PluginKind,
+    pub stage: String,
     #[serde(default)]
     pub config_fields: Vec<PluginConfigField>,
     #[serde(default)]
+    pub defaults: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
     pub limitations: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_editor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_limits_editor: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_rules: Option<serde_json::Value>,
 }
 
-fn descriptor(id: &str, name: &str, lane: PluginLane, kind: PluginKind) -> BuiltinPluginDescriptor {
-    BuiltinPluginDescriptor {
-        id: id.to_string(),
-        name: name.to_string(),
-        lane,
-        kind,
-        config_fields: Vec::new(),
-        limitations: String::new(),
-    }
-}
+const MANIFEST: &str = include_str!("builtin_plugins/scripts/manifest.json");
 
 pub fn list() -> Vec<BuiltinPluginDescriptor> {
-    use PluginKind::{Schedule, Transform};
-    use PluginLane::{Recovery, Request, Response};
-    let mut rows = vec![
-        descriptor("builtin.request.compression", "请求压缩", Request, Transform),
-        descriptor("builtin.request.contentRejection", "请求内容拒绝", Request, Transform),
-        descriptor("builtin.request.imageLimit", "图片数量限制", Request, Transform),
-        descriptor("builtin.request.forceReasoning", "强制推理", Request, Transform),
-        descriptor("builtin.request.inlineRemoteImages", "内联远程图片", Request, Transform),
-        descriptor("builtin.request.turnReminder", "轮次提醒", Request, Transform),
-        descriptor("builtin.request.customToolCompat", "自定义工具兼容", Request, Transform),
-        descriptor("builtin.response.plaintextReasoning", "明文推理还原", Response, Transform),
-        descriptor("builtin.response.crossResourceStrip", "跨资源剥离", Response, Transform),
-        descriptor("builtin.response.encryptedContentCleanup", "加密内容清理", Response, Transform),
-        descriptor("builtin.recovery.retry", "失败重试", Recovery, Schedule),
-        descriptor("builtin.recovery.accountHealth", "账号健康", Recovery, Schedule),
-        descriptor("builtin.recovery.stream", "流式恢复", Recovery, Schedule),
-    ];
+    let mut rows: Vec<BuiltinPluginDescriptor> = serde_json::from_str(MANIFEST)
+        .expect("embedded builtin plugin manifest must match its descriptor schema");
     rows.sort_by(|left, right| left.id.cmp(&right.id));
     rows
 }
 
+/// Resolve legacy persisted response IDs to the canonical manifest descriptor.
+fn manifest_id(id: &str) -> &str {
+    match id {
+        "builtin.request.imageLimit" | "builtin.request.inlineRemoteImages" => {
+            "builtin.request.imageProcessing"
+        }
+        "builtin.response.plaintextReasoning" => "builtin.request.plaintextReasoning",
+        "builtin.response.crossResourceStrip" => "builtin.request.crossResourceStrip",
+        "builtin.response.encryptedContentCleanup" => "builtin.request.encryptedContentCleanup",
+        _ => id,
+    }
+}
+
 pub fn get(id: &str) -> Option<BuiltinPluginDescriptor> {
-    list().into_iter().find(|descriptor| descriptor.id == id)
+    let mut descriptor = list()
+        .into_iter()
+        .find(|descriptor| descriptor.id == manifest_id(id))?;
+    if descriptor.id != id {
+        descriptor.id = id.to_string();
+        if id == "builtin.request.imageLimit" || id == "builtin.request.inlineRemoteImages" {
+            descriptor.stage = if id.ends_with("imageLimit") {
+                "imageLimit"
+            } else {
+                "inlineRemote"
+            }
+            .into();
+            descriptor.stages = None;
+            descriptor.hooks = Some(if id.ends_with("imageLimit") {
+                vec!["onRequest".into(), "onFailure".into()]
+            } else {
+                vec!["onRequest".into()]
+            });
+            descriptor.defaults.clear();
+            if id.ends_with("imageLimit") {
+                if let Some(capabilities) = &mut descriptor.capabilities {
+                    capabilities.retain(|capability| capability != "network.image");
+                }
+            }
+        }
+        if id.starts_with("builtin.response.") {
+            descriptor.lane = PluginLane::Response;
+            descriptor.stage = "response".into();
+            descriptor.stages = None;
+            descriptor.hooks = Some(vec!["onResponse".into()]);
+            if let Some(capabilities) = &mut descriptor.capabilities {
+                for capability in capabilities {
+                    if capability == "request.transform" {
+                        *capability = "response.transform".into();
+                    }
+                }
+            }
+        }
+    }
+    Some(descriptor)
 }
 
 pub fn is_known_builtin(id: &str) -> bool {
@@ -83,28 +140,115 @@ pub fn is_known_builtin(id: &str) -> bool {
 
 pub fn stage_for(id: &str) -> String {
     get(id)
-        .map(|descriptor| match descriptor.lane {
-            PluginLane::Request => "request".to_string(),
-            PluginLane::Response => "response".to_string(),
-            PluginLane::Recovery => "recovery".to_string(),
-        })
+        .map(|descriptor| descriptor.stage)
         .unwrap_or_else(|| "unknown".to_string())
 }
 
 pub fn embedded_sources() -> Vec<(&'static str, &'static str)> {
-    // Small, capability-free scripts executed by the restricted QuickJS host.
     vec![
         (
-            "builtin.request.compression",
-            "function handle(event, config) { if (config && config.mode === 'off') return event; return { ...event, compression_hint: 'auto' }; }",
+            "builtin.request.requestHeaders",
+            include_str!("builtin_plugins/scripts/builtin.request.requestHeaders.js"),
         ),
         (
-            "builtin.response.plaintextReasoning",
-            "function handle(event) { return event; }",
+            "builtin.request.imageProcessing",
+            include_str!("builtin_plugins/scripts/builtin.request.imageProcessing.js"),
         ),
         (
             "builtin.recovery.retry",
-            "function handle(event, config) { return { ...event, retry_budget: config && config.retry_count || 0 }; }",
+            include_str!("builtin_plugins/scripts/builtin.recovery.retry.js"),
+        ),
+        (
+            "builtin.recovery.stream",
+            include_str!("builtin_plugins/scripts/builtin.recovery.stream.js"),
+        ),
+        (
+            "builtin.recovery.accountHealth",
+            include_str!("builtin_plugins/scripts/builtin.recovery.accountHealth.js"),
+        ),
+        (
+            "builtin.request.plaintextReasoning",
+            include_str!("builtin_plugins/scripts/builtin.response.plaintextReasoning.js"),
+        ),
+        (
+            "builtin.request.crossResourceStrip",
+            include_str!("builtin_plugins/scripts/builtin.response.crossResourceStrip.js"),
+        ),
+        (
+            "builtin.request.encryptedContentCleanup",
+            include_str!("builtin_plugins/scripts/builtin.response.encryptedContentCleanup.js"),
+        ),
+        (
+            "builtin.request.compression",
+            include_str!("builtin_plugins/scripts/builtin.request.compression.js"),
+        ),
+        (
+            "builtin.request.contentRejection",
+            include_str!("builtin_plugins/scripts/builtin.request.contentRejection.js"),
+        ),
+        (
+            "builtin.request.imageLimit",
+            include_str!("builtin_plugins/scripts/builtin.request.imageLimit.js"),
+        ),
+        (
+            "builtin.request.forceReasoning",
+            include_str!("builtin_plugins/scripts/builtin.request.forceReasoning.js"),
+        ),
+        (
+            "builtin.request.inlineRemoteImages",
+            include_str!("builtin_plugins/scripts/builtin.request.inlineRemoteImages.js"),
+        ),
+        (
+            "builtin.request.turnReminder",
+            include_str!("builtin_plugins/scripts/builtin.request.turnReminder.js"),
+        ),
+        (
+            "builtin.request.customToolCompat",
+            include_str!("builtin_plugins/scripts/builtin.request.customToolCompat.js"),
+        ),
+        (
+            "builtin.schedule.retry",
+            include_str!("builtin_plugins/scripts/builtin.schedule.retry.js"),
+        ),
+        (
+            "builtin.schedule.semanticThreshold",
+            include_str!("builtin_plugins/scripts/builtin.schedule.semanticThreshold.js"),
+        ),
+        (
+            "builtin.schedule.cooldown",
+            include_str!("builtin_plugins/scripts/builtin.schedule.cooldown.js"),
+        ),
+        (
+            "builtin.schedule.errorStatus",
+            include_str!("builtin_plugins/scripts/builtin.schedule.errorStatus.js"),
+        ),
+        (
+            "builtin.schedule.streamPrelude",
+            include_str!("builtin_plugins/scripts/builtin.schedule.streamPrelude.js"),
+        ),
+        (
+            "builtin.schedule.streamSalvage",
+            include_str!("builtin_plugins/scripts/builtin.schedule.streamSalvage.js"),
+        ),
+        (
+            "builtin.schedule.streamContinue",
+            include_str!("builtin_plugins/scripts/builtin.schedule.streamContinue.js"),
+        ),
+        (
+            "builtin.schedule.failover",
+            include_str!("builtin_plugins/scripts/builtin.schedule.failover.js"),
+        ),
+        (
+            "builtin.response.plaintextReasoning",
+            include_str!("builtin_plugins/scripts/builtin.response.plaintextReasoning.js"),
+        ),
+        (
+            "builtin.response.crossResourceStrip",
+            include_str!("builtin_plugins/scripts/builtin.response.crossResourceStrip.js"),
+        ),
+        (
+            "builtin.response.encryptedContentCleanup",
+            include_str!("builtin_plugins/scripts/builtin.response.encryptedContentCleanup.js"),
         ),
     ]
 }
@@ -123,7 +267,12 @@ pub fn validate(pipeline: &PipelineConfig) -> Result<(), AppError> {
         .chain
         .iter()
         .chain(pipeline.response.chain.iter())
-        .chain(pipeline.recovery.iter().flat_map(|stage| stage.chain.iter()))
+        .chain(
+            pipeline
+                .recovery
+                .iter()
+                .flat_map(|stage| stage.chain.iter()),
+        )
         .find(|item| item.id.starts_with("builtin.") && !is_known_builtin(&item.id));
     match unknown {
         Some(item) => Err(AppError::Validation {
@@ -136,6 +285,83 @@ pub fn validate(pipeline: &PipelineConfig) -> Result<(), AppError> {
     }
 }
 
+/// V2 policy is owned by enabled script plugins, not stale legacy flags.
+pub fn effective_policy(
+    config_json: &str,
+) -> crate::models::route_credential::RouteCredentialFailurePolicy {
+    policy_for_config(config_json, "request")
+}
+
+pub fn stream_policy(
+    config_json: &str,
+) -> crate::models::route_credential::RouteCredentialFailurePolicy {
+    policy_for_config(config_json, "stream")
+}
+
+fn policy_for_config(
+    config_json: &str,
+    domain: &str,
+) -> crate::models::route_credential::RouteCredentialFailurePolicy {
+    use crate::models::pipeline::{has_explicit_pipeline, resolve_pipeline};
+    use crate::models::route_credential::RouteCredentialFailurePolicy as Policy;
+    if !has_explicit_pipeline(config_json) {
+        return Policy::from_config_json(config_json);
+    }
+    let mut policy = Policy::default();
+    policy.retry_count = 0;
+    policy.retry_class_limits = Default::default();
+    policy.capacity_retry_interval_ms = 0;
+    policy.max_retry_elapsed_seconds = 0;
+    policy.cooldown_enabled = false;
+    policy.error_status_enabled = false;
+    policy.stream_continue_enabled = false;
+    policy.stream_salvage_enabled = false;
+    policy.failover_enabled = false;
+    policy.stream_prelude_wait_ms = 0;
+    let Ok(Some(pipeline)) = resolve_pipeline(config_json) else {
+        return policy;
+    };
+    let mut seen = std::collections::HashSet::new();
+    for entry in super::plugin_middleware::enabled(&pipeline) {
+        if !seen.insert(&entry.id) {
+            continue;
+        }
+        let entries = vec![(
+            entry.id.clone(),
+            serde_json::Value::Object(entry.config.clone()),
+        )];
+        let Some(patch) = super::plugin_middleware::policy_chain(
+            &entries,
+            &serde_json::json!({"domain":domain,"phase":"policy"}),
+        ) else {
+            continue;
+        };
+        let Some(patch) = patch.as_object() else {
+            continue;
+        };
+        let mut merged = serde_json::to_value(policy).unwrap_or_default();
+        if let Some(map) = merged.as_object_mut() {
+            for (key, value) in patch {
+                if map.contains_key(key) && !value.is_null() {
+                    map.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        match serde_json::from_value::<Policy>(merged)
+            .ok()
+            .filter(|p| p.validate().is_ok())
+        {
+            Some(next) => policy = next,
+            None => super::plugin_host::record_host_diagnostic(
+                &entry.id,
+                "policy.configure",
+                "invalid policy patch",
+            ),
+        }
+    }
+    policy
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,12 +370,109 @@ mod tests {
     fn builtin_catalog_is_stable_and_validates() {
         let rows = list();
         assert!(rows.len() >= 13);
-        assert_eq!(stage_for("builtin.recovery.retry"), "recovery");
+        assert_eq!(stage_for("builtin.recovery.retry"), "policy");
         assert!(is_known_builtin("builtin.request.compression"));
         assert!(!is_known_builtin("builtin.request.unknown"));
-        assert_eq!(embedded_sources().len(), 3);
-        assert!(embedded_script("builtin.recovery.retry").is_some_and(|s| s.contains("handle")));
+        assert!(embedded_sources().len() >= 25);
+        assert!(embedded_script("builtin.recovery.retry").is_some_and(|s| s.contains("policy")));
         assert!(embedded_script("builtin.request.unknown").is_none());
+    }
+
+    #[test]
+    fn descriptors_match_manifest_and_resolve_embedded_sources() {
+        use std::collections::HashSet;
+
+        let manifest: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("builtin_plugins/scripts/manifest.json")).unwrap();
+        let catalog = list();
+        assert_eq!(manifest.len(), 13);
+        assert_eq!(catalog.len(), manifest.len());
+
+        let manifest_ids: HashSet<&str> = manifest
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            manifest_ids.len(),
+            manifest.len(),
+            "manifest ids must be unique"
+        );
+
+        let source_ids: HashSet<&str> = embedded_sources().iter().map(|(id, _)| *id).collect();
+        assert_eq!(
+            source_ids.len(),
+            embedded_sources().len(),
+            "embedded source ids must be unique"
+        );
+
+        for expected in &manifest {
+            let id = expected["id"].as_str().unwrap();
+            let descriptor =
+                get(id).unwrap_or_else(|| panic!("manifest descriptor missing from catalog: {id}"));
+            let actual = serde_json::to_value(descriptor).unwrap();
+
+            for field in [
+                "id",
+                "name",
+                "description",
+                "lane",
+                "kind",
+                "stage",
+                "config_fields",
+                "limitations",
+                "api_version",
+                "hooks",
+                "stages",
+                "capabilities",
+                "policy_domain",
+                "rule_editor",
+                "class_limits_editor",
+                "legacy_rules",
+            ] {
+                if let Some(expected_value) = expected.get(field) {
+                    assert_eq!(actual.get(field), Some(expected_value), "{id}.{field}");
+                }
+            }
+
+            let expected_defaults = expected["defaults"].as_object().unwrap();
+            let actual_defaults = actual["defaults"].as_object().unwrap();
+            for (key, expected_value) in expected_defaults {
+                if key == "rules" && expected["rule_editor"].is_string() {
+                    continue; // Rules are supplied by the target failure-rules service.
+                }
+                assert_eq!(
+                    actual_defaults.get(key),
+                    Some(expected_value),
+                    "{id}.defaults.{key}"
+                );
+            }
+
+            let source =
+                embedded_script(id).unwrap_or_else(|| panic!("manifest source missing: {id}"));
+            assert!(!source.trim().is_empty(), "embedded source is empty: {id}");
+        }
+
+        assert_eq!(stage_for("builtin.request.compression"), "wire");
+        assert_eq!(stage_for("builtin.recovery.retry"), "policy");
+        assert_eq!(
+            embedded_script("builtin.request.plaintextReasoning"),
+            embedded_script("builtin.response.plaintextReasoning"),
+            "response aliases must keep existing persisted chain ids while routing to the same source",
+        );
+        let legacy_response = get("builtin.response.plaintextReasoning").unwrap();
+        assert_eq!(legacy_response.lane, PluginLane::Response);
+        assert_eq!(legacy_response.stage, "response");
+        assert_eq!(legacy_response.hooks, Some(vec!["onResponse".into()]));
+        assert!(legacy_response
+            .capabilities
+            .unwrap()
+            .contains(&"response.transform".into()));
+        assert_eq!(
+            stage_for("builtin.request.plaintextReasoning"),
+            "postBridgePlaintext"
+        );
+        assert!(is_known_builtin("builtin.response.plaintextReasoning"));
+        assert!(embedded_script("builtin.schedule.retry").is_some());
     }
 
     #[test]
@@ -161,3 +484,7 @@ mod tests {
         assert!(validate(&pipeline).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "builtin_plugins/real_script_tests.rs"]
+mod real_script_tests;

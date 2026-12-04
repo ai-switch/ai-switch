@@ -25,6 +25,28 @@ impl TargetRepository {
                 "claude",
                 "DeepSeek Harness (Claude)",
             ),
+            // Hidden companions of the CLI targets: ACP has a separate
+            // settings file and DSH 0.2 reads the `web` profile patch.
+            (
+                "deepseek_harness_acp_codex",
+                "codex",
+                "DeepSeek Harness ACP settings (Codex)",
+            ),
+            (
+                "deepseek_harness_acp_claude",
+                "claude",
+                "DeepSeek Harness ACP settings (Claude)",
+            ),
+            (
+                "deepseek_harness_web_codex",
+                "codex",
+                "DeepSeek Harness web profile (Codex)",
+            ),
+            (
+                "deepseek_harness_web_claude",
+                "claude",
+                "DeepSeek Harness web profile (Claude)",
+            ),
             (
                 "deepseek_harness_desktop_codex",
                 "codex",

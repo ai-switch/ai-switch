@@ -2,12 +2,16 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getModelPriceConfigs, getRouteProxyKey, getRouteProxyStatus, getUsageOverview, saveModelPriceConfigs } from "../src/lib/api/client";
+import { detectSubscriptionLogin, exportUsageCsv, getQuotaOverview, importSubscriptionLogin, getModelPriceConfigs, getRouteProxyKey, getRouteProxyStatus, getUsageOverview, saveModelPriceConfigs } from "../src/lib/api/client";
 import { createQueryClient } from "../src/lib/query/queryClient";
 import { UsageOverviewPanel } from "../src/components/accounts/UsageOverviewPanel";
 import type { UsageOverview, UsageOverviewRow, UsageTrendSeries } from "../src/lib/api/types";
 
 vi.mock("../src/lib/api/client", () => ({
+  detectSubscriptionLogin: vi.fn(),
+  exportUsageCsv: vi.fn(),
+  getQuotaOverview: vi.fn(),
+  importSubscriptionLogin: vi.fn(),
   getModelPriceConfigs: vi.fn(),
   getRouteProxyKey: vi.fn(),
   getRouteProxyStatus: vi.fn(),
@@ -357,58 +361,6 @@ describe("UsageOverviewPanel", () => {
     expect(vi.mocked(getUsageOverview).mock.calls.length).toBe(settled);
   });
 
-  it("labels each row with its source", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({
-        rows: [
-          rowFixture({ id: "a", source: "matched" }),
-          rowFixture({ id: "b", source: "session_only", account_name: null }),
-          rowFixture({ id: "c", source: "proxy_only" }),
-        ],
-        row_count: 3,
-      }),
-    );
-
-    renderPanel();
-
-    expect(await screen.findByText("匹配")).toBeInTheDocument();
-    expect(screen.getByText("仅会话")).toBeInTheDocument();
-    expect(screen.getByText("仅代理")).toBeInTheDocument();
-  });
-
-  it("shows a status chip only on a failed row", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({
-        rows: [
-          rowFixture({ id: "ok", status: "200", success: true }),
-          rowFixture({ id: "bad", status: "401", success: false }),
-        ],
-        row_count: 2,
-      }),
-    );
-
-    renderPanel();
-
-    // A transcript row has no HTTP status at all, so a permanent status column
-    // would be mostly blank; only failures earn a chip.
-    expect(await screen.findByText("401")).toBeInTheDocument();
-    expect(screen.queryByText("200")).not.toBeInTheDocument();
-  });
-
-  it("marks rows that never went through the proxy", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({
-        rows: [rowFixture({ source: "session_only", account_name: null, account_id: null })],
-        // Drop the group fixture so 未经代理 can only come from the row.
-        groups: { by_model: [], by_platform: [], by_account: [], by_source: [] },
-      }),
-    );
-
-    renderPanel();
-
-    expect(await screen.findByText("未经代理")).toBeInTheDocument();
-  });
-
   it("states how complete the totals are", async () => {
     renderPanel();
 
@@ -426,123 +378,6 @@ describe("UsageOverviewPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "累计" }));
 
     await waitFor(() => expect(getUsageOverview).toHaveBeenLastCalledWith(null, 1, 20));
-  });
-
-  it("pages within the panel", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({ row_count: 42, page: 1, page_size: 20 }),
-    );
-
-    renderPanel();
-    expect(await screen.findByText("1/3")).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "下一页" }));
-
-    await waitFor(() =>
-      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 2, 20),
-    );
-  });
-
-  it("expands one request into a detail panel and collapses it again", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({
-        rows: [
-          rowFixture({
-            metadata_json: JSON.stringify({
-              path: "/v1/messages",
-              target_url: "https://api.anthropic.com/v1/messages",
-              status: 200,
-              success: true,
-              duration_ms: 1842,
-              trace_id: "trace-1",
-              requested_model: "claude-opus-5",
-              upstream_model: "opus-upstream",
-              response_body: '{"id":"msg_a"}',
-            }),
-          }),
-        ],
-      }),
-    );
-
-    renderPanel();
-    const toggle = await screen.findByRole("button", { name: "查看请求 row-1 详情" });
-    expect(screen.queryByLabelText("请求 row-1 详情")).not.toBeInTheDocument();
-
-    await userEvent.click(toggle);
-
-    const detail = await screen.findByLabelText("请求 row-1 详情");
-    expect(within(detail).getByText("请求详情")).toBeInTheDocument();
-    expect(within(detail).getByText("Team Account")).toBeInTheDocument();
-    expect(within(detail).getByText("cred-1")).toBeInTheDocument();
-    // Exact token counts: the row itself only shows a compacted total.
-    expect(within(detail).getByText("120")).toBeInTheDocument();
-    expect(within(detail).getByText("30")).toBeInTheDocument();
-    expect(within(detail).getByText("$0.004200（上游价格）")).toBeInTheDocument();
-    expect(within(detail).getByText("1842 ms")).toBeInTheDocument();
-    expect(within(detail).getByText("claude-opus-5 → opus-upstream")).toBeInTheDocument();
-    expect(within(detail).getByText(/"trace_id": "trace-1"/)).toBeInTheDocument();
-    expect(within(detail).getByText(/"id": "msg_a"/)).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "隐藏请求 row-1 详情" }));
-
-    expect(screen.queryByLabelText("请求 row-1 详情")).not.toBeInTheDocument();
-  });
-
-  it("shows the raw metadata when it cannot be parsed", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({ rows: [rowFixture({ metadata_json: "{bad json" })] }),
-    );
-
-    renderPanel();
-    await userEvent.click(await screen.findByRole("button", { name: "查看请求 row-1 详情" }));
-
-    const detail = await screen.findByLabelText("请求 row-1 详情");
-    expect(
-      within(detail).getByText("metadata_json 无法解析，显示原始内容。"),
-    ).toBeInTheDocument();
-    expect(within(detail).getByText("{bad json")).toBeInTheDocument();
-  });
-
-  it("says why a transcript-only request has no proxy metadata", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({
-        rows: [
-          rowFixture({
-            source: "session_only",
-            account_id: null,
-            account_name: null,
-            source_label: null,
-            path: null,
-            status: null,
-            metadata_json: null,
-          }),
-        ],
-      }),
-    );
-
-    renderPanel();
-    await userEvent.click(await screen.findByRole("button", { name: "查看请求 row-1 详情" }));
-
-    const detail = await screen.findByLabelText("请求 row-1 详情");
-    // An empty panel would read as a load failure rather than as an absence.
-    expect(within(detail).getByText(/没有经过本代理/)).toBeInTheDocument();
-    expect(within(detail).getByText("成功")).toBeInTheDocument();
-  });
-
-  it("keeps only one detail panel open at a time", async () => {
-    vi.mocked(getUsageOverview).mockResolvedValue(
-      overviewFixture({
-        rows: [rowFixture({ id: "a" }), rowFixture({ id: "b" })],
-        row_count: 2,
-      }),
-    );
-
-    renderPanel();
-    await userEvent.click(await screen.findByRole("button", { name: "查看请求 a 详情" }));
-    await userEvent.click(screen.getByRole("button", { name: "查看请求 b 详情" }));
-
-    expect(await screen.findByLabelText("请求 b 详情")).toBeInTheDocument();
-    expect(screen.queryByLabelText("请求 a 详情")).not.toBeInTheDocument();
   });
 
   it("reports a failure instead of rendering zeros", async () => {
@@ -602,4 +437,69 @@ describe("UsageOverviewPanel", () => {
       },
     }));
   });
+  it("keeps only aggregates and links request inspection to the separate log", async () => {
+    const onOpenLog = vi.fn();
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <UsageOverviewPanel onOpenLog={onOpenLog} standalone />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("1.1万");
+    expect(screen.queryByText("请求列表")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /查看请求 row-1 详情/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /请求日志.*前往/ }));
+    expect(onOpenLog).toHaveBeenCalledOnce();
+  });
+
+  it("preserves independent quota and explicit local subscription import", async () => {
+    vi.mocked(getQuotaOverview).mockResolvedValue({
+      official_account_count: 1,
+      with_quota_count: 1,
+      reminders: [],
+      rows: [{ id: "cred-1", display_name: "Quota retained", provider: "claude", primary_remain: 30 }],
+    });
+    vi.mocked(detectSubscriptionLogin).mockResolvedValue("C:/fixture/credentials.json");
+    vi.mocked(importSubscriptionLogin).mockResolvedValue([]);
+    renderPanel();
+    await screen.findByText("1.1万");
+    await userEvent.click(screen.getByRole("button", { name: "查看账号额度概览" }));
+    expect(await screen.findByText("Quota retained")).toBeInTheDocument();
+    expect(getQuotaOverview).toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "从本机 CLI 导入订阅" }));
+    const dialog = screen.getByRole("dialog", { name: "订阅登录导入" });
+    await within(dialog).findByText(/C:\/fixture\/credentials.json/);
+    expect(importSubscriptionLogin).not.toHaveBeenCalled();
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "订阅导入批次名称" }), "retained batch");
+    await userEvent.click(within(dialog).getByRole("button", { name: "显式导入" }));
+    await waitFor(() => expect(importSubscriptionLogin).toHaveBeenCalledWith("claude", "retained batch", "C:/fixture/credentials.json"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "订阅登录导入" })).not.toBeInTheDocument());
+  });
+
+  it("preserves whole-window CSV export and the truncation warning", async () => {
+    const createObjectURL = vi.fn(() => "blob:usage-test");
+    const revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    vi.mocked(exportUsageCsv).mockResolvedValue({ content: "\uFEFFheader\n", row_count: 42, truncated: true });
+    try {
+      renderPanel();
+      await screen.findByText("1.1万");
+      await userEvent.click(screen.getByRole("button", { name: "累计" }));
+      await waitFor(() => expect(getUsageOverview).toHaveBeenLastCalledWith(null, 1, 20));
+      const since = vi.mocked(getUsageOverview).mock.calls.at(-1)?.[0];
+      await userEvent.click(screen.getByRole("button", { name: "导出现用量为 CSV" }));
+      expect(await screen.findByText("已导出 42 条；结果已截断，请缩小时间范围。")).toBeInTheDocument();
+      expect(exportUsageCsv).toHaveBeenLastCalledWith(since, null);
+      expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:usage-test");
+      expect(click).toHaveBeenCalledOnce();
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
 });

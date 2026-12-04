@@ -39,3 +39,8 @@ export function agentClientInfo(clientKey: string): AgentClientInfo {
     ? CLIENTS[clientKey]
     : { label: clientKey, color: "#64748b" };
 }
+
+/** Known agent keys for the log page's client filter; "unknown" is not selectable. */
+export const AGENT_CLIENT_FILTER_KEYS = Object.keys(CLIENTS).filter(
+  (key) => key !== "unknown",
+);

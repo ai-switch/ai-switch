@@ -243,6 +243,12 @@ impl TargetAdapterRegistry {
                 Arc::new(ZCodeAdapter::claude()),
                 Arc::new(DeepSeekHarnessAdapter::codex()),
                 Arc::new(DeepSeekHarnessAdapter::claude()),
+                // Hidden companions remain under the CLI client identity and
+                // must follow the visible entries so they cannot replace them.
+                Arc::new(DeepSeekHarnessAdapter::acp_codex()),
+                Arc::new(DeepSeekHarnessAdapter::acp_claude()),
+                Arc::new(DeepSeekHarnessAdapter::web_codex()),
+                Arc::new(DeepSeekHarnessAdapter::web_claude()),
                 // The official desktop app runs its own `desktop` profile, so
                 // it is a second install with a second config document rather
                 // than the same client under another name.

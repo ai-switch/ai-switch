@@ -52,4 +52,21 @@ describe("usage stats and CSV export contracts", () => {
     expect(invoke.mock.calls[0][0]).toBe("get_usage_overview");
     expect(invoke.mock.calls[0][1]).toMatchObject({ since: null, page: 1, page_size: 20 });
   });
+  it("forwards request log filters without changing the statistics default", async () => {
+    invoke.mockResolvedValue({ totals: {}, rows: [] });
+    await getUsageOverview(null, 2, 20, false, "gemini_cli", "credential-stable-id");
+    expect(invoke.mock.calls[0][1]).toMatchObject({
+      include_session_only: false,
+      client_key: "gemini_cli",
+      account_key: "credential-stable-id",
+      page: 2,
+    });
+    await getUsageOverview(null, 1, 20);
+    expect(invoke.mock.calls[1][1]).toMatchObject({
+      include_session_only: true,
+      client_key: null,
+      account_key: null,
+    });
+  });
+
 });

@@ -723,7 +723,10 @@ pub(crate) struct BuiltUpstreamRequest {
     pub(crate) tool_namespaces: BTreeMap<String, String>,
     pub(crate) streaming_request: bool,
     pub(crate) reasoning_sanitized: bool,
+    pub(crate) privacy_records: crate::services::privacy_mask_service::MaskRecords,
 }
+
+include!("route_proxy_service/plugin_pipeline.rs");
 
 impl RouteProxyKeyCache {
     fn get_if_fresh(&self, proxy_key: &str) -> Option<Option<String>> {
@@ -1456,6 +1459,7 @@ async fn forward_request_in_generation(
     // One recovery rewrite per compatibility rule per client request. Reasoning
     // cleanup is idempotent and must not spend the account's retry budget.
     let mut thinking_stripped = false;
+    let mut request_recoveries = HashSet::new();
     let mut reasoning_sanitized = false;
     // Set once the missing-reasoning self-heal has rewritten this request, so a
     // still-failing upstream falls through to normal failover instead of looping.
@@ -1477,8 +1481,26 @@ async fn forward_request_in_generation(
             if retry_indexes.is_empty() {
                 break;
             }
-            let Some(next_body) = request_content_rejection::elide_old_tool_outputs(&body_bytes)
-            else {
+            let next_body = if let Some(credential) = retry_indexes
+                .iter()
+                .map(|index| &credentials[*index])
+                .find(|credential| {
+                    crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
+                }) {
+                let next = apply_account_plugin_stage(
+                    credential,
+                    &platform,
+                    &path,
+                    "retryRecovery",
+                    None,
+                    &body_bytes,
+                    &mut outbound_headers,
+                );
+                (next != body_bytes.as_ref()).then_some(next)
+            } else {
+                request_content_rejection::elide_old_tool_outputs(&body_bytes)
+            };
+            let Some(next_body) = next_body else {
                 break;
             };
             body_bytes = axum::body::Bytes::from(next_body);
@@ -1574,8 +1596,8 @@ async fn forward_request_in_generation(
                     continue;
                 }
             };
-        let failure_policy =
-            RouteCredentialFailurePolicy::from_config_json(&credential.config_json);
+        let mut failure_policy =
+            crate::services::builtin_plugins::effective_policy(&credential.config_json);
         let client =
             match state.outbound_client_for_config(&default_client, &credential.config_json) {
                 Ok(client) => client,
@@ -1655,6 +1677,7 @@ async fn forward_request_in_generation(
             tool_namespaces,
             streaming_request,
             reasoning_sanitized: outbound_reasoning_sanitized,
+            privacy_records,
         } = match upstream_request {
             Ok(request) => request,
             Err(error) => {
@@ -1738,6 +1761,7 @@ async fn forward_request_in_generation(
             None | Some(ProtocolBridgeKind::ResponsesToChat) | Some(ProtocolBridgeKind::ClaudeToChat)
         );
         if chat_bridge
+            && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
             && (reasoning_forced
                 || force_reasoning_content_enabled(
                     &parse_json_object(&credential.config_json, "config").unwrap_or(Value::Null),
@@ -1751,13 +1775,14 @@ async fn forward_request_in_generation(
         // body and its transport headers receive provider-specific encoding.
         let upstream_request_bytes = outbound_body.clone();
         let upstream_model = requested_model_from_body(&outbound_body);
-        let outbound_body = request_compression::encode_request_body(
+        let outbound_body = prepare_plugin_wire(
+            &credential,
+            &platform,
+            &path,
             &target_url,
             &mut request_headers,
-            &outbound_body,
-            &parse_json_object(&credential.config_json, "config").unwrap_or(Value::Null),
-        )
-        .unwrap_or(outbound_body);
+            outbound_body,
+        );
         let mut active_attempt = activity_request_id.as_deref().and_then(|request_id| {
             state.active_attempts.begin_in_generation(generation, request_id, &platform, client_key, &credential.id, &credential.display_name)
         });
@@ -1781,7 +1806,15 @@ async fn forward_request_in_generation(
                     &error,
                     state.upstream_timeouts,
                 );
-                let failure_class = RouteFailureClass::Transport;
+                let plugin_recovery = constrain_plugin_failure_policy(
+                    &credential,
+                    &mut failure_policy,
+                    None,
+                    None,
+                    true,
+                );
+                let failure_class =
+                    plugin_failure_class(plugin_recovery.as_ref(), RouteFailureClass::Transport);
                 let should_retry_same_credential = retry_allowed(
                     failure_policy,
                     failure_class,
@@ -1859,6 +1892,15 @@ async fn forward_request_in_generation(
         let status =
             StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let mut upstream_headers = upstream.headers().clone();
+        apply_account_header_hook(
+            &credential,
+            &platform,
+            &path,
+            "onResponseHeaders",
+            "response",
+            Some(status.as_u16()),
+            &mut upstream_headers,
+        );
 
         if let Some(dialect) = audio_stream_dialect.filter(|_| status.is_success()) {
             let mut adapter = crate::audiogen::stream::SpeechStreamAdapter::new(dialect);
@@ -1957,6 +1999,14 @@ async fn forward_request_in_generation(
             upstream_headers.insert(
                 axum::http::header::CONTENT_TYPE,
                 HeaderValue::from_static("text/event-stream"),
+            );
+            let body = apply_plugin_stream_response(
+                body,
+                &credential,
+                &platform,
+                &path,
+                &upstream_headers,
+                privacy_records,
             );
             return proxy_upstream_stream_response(status, upstream_headers, body);
         }
@@ -2105,6 +2155,9 @@ async fn forward_request_in_generation(
                         // persist the account flag for later requests. Restricted to
                         // Chat-body shapes, matching the buffered self-heal.
                         if !reasoning_forced
+                            && !crate::models::pipeline::has_explicit_pipeline(
+                                &credential.config_json,
+                            )
                             && matches!(
                                 bridge_kind,
                                 None
@@ -2196,9 +2249,27 @@ async fn forward_request_in_generation(
             };
             if let Some((error_message, retry_delay)) = prime_failure {
                 drop(active_attempt.take());
-                let failure_class = class_for_body(
-                    status,
+                if let Some(recovered) = recover_account_plugin_request(
+                    &credential,
+                    status.as_u16(),
+                    &primed,
+                    &body_bytes,
+                    &mut request_recoveries,
+                ) {
+                    body_bytes = recovered.into();
+                    retry_queue.push_front((credential_index, credential_retry_count));
+                    continue;
+                }
+                let plugin_recovery = constrain_plugin_failure_policy(
+                    &credential,
+                    &mut failure_policy,
+                    Some(status.as_u16()),
                     (!primed.is_empty()).then_some(primed.as_slice()),
+                    primed.is_empty(),
+                );
+                let failure_class = plugin_failure_class(
+                    plugin_recovery.as_ref(),
+                    class_for_body(status, (!primed.is_empty()).then_some(primed.as_slice())),
                 );
                 // The image limit reported in a 200 opening frame gets the same
                 // self-heal as the buffered path: switch the account's
@@ -2206,6 +2277,7 @@ async fn forward_request_in_generation(
                 // again. Doing it here rather than inside the handler keeps the
                 // rewrite next to the body it changes.
                 if !images_trimmed
+                    && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
                     && detect_response_failed(&primed)
                         .as_ref()
                         .is_some_and(is_too_many_images_failure)
@@ -2258,7 +2330,11 @@ async fn forward_request_in_generation(
                     &mut rejected_indexes,
                 )
                 .await;
-                if terminal {
+                if terminal
+                    || plugin_recovery
+                        .as_ref()
+                        .is_some_and(|action| action["type"] == "return")
+                {
                     let failure = detect_response_failed(&primed);
                     if let Some(failure) = failure
                         .as_ref()
@@ -2331,6 +2407,14 @@ async fn forward_request_in_generation(
                 completion,
             ));
             upstream_headers.remove(axum::http::header::CONTENT_LENGTH);
+            let body = apply_plugin_stream_response(
+                body,
+                &credential,
+                &platform,
+                &path,
+                &upstream_headers,
+                privacy_records,
+            );
             return proxy_upstream_stream_response(status, upstream_headers, body);
         }
 
@@ -2345,7 +2429,15 @@ async fn forward_request_in_generation(
                     &error,
                     state.upstream_timeouts,
                 );
-                let failure_class = RouteFailureClass::Transport;
+                let plugin_recovery = constrain_plugin_failure_policy(
+                    &credential,
+                    &mut failure_policy,
+                    None,
+                    None,
+                    true,
+                );
+                let failure_class =
+                    plugin_failure_class(plugin_recovery.as_ref(), RouteFailureClass::Transport);
                 let should_retry_same_credential = retry_allowed(
                     failure_policy,
                     failure_class,
@@ -2543,6 +2635,22 @@ async fn forward_request_in_generation(
                 restore_custom_tools_in_responses_payload(&response_bytes, &custom_tool_names)
                     .into();
         }
+        response_bytes = apply_plugin_buffered_response(
+            &credential,
+            &platform,
+            &path,
+            &response_bytes,
+            &mut upstream_headers,
+            &privacy_records,
+        )
+        .into();
+        let plugin_recovery = constrain_plugin_failure_policy(
+            &credential,
+            &mut failure_policy,
+            Some(status.as_u16()),
+            Some(&response_bytes),
+            false,
+        );
         // Capture official subscription/quota signals (e.g. Grok free-usage-exhausted).
         let quota_exhausted = if credential.kind == "official" {
             if let Ok(body_text) = std::str::from_utf8(&response_bytes) {
@@ -2647,6 +2755,33 @@ async fn forward_request_in_generation(
         let next_index = (credential_index + 1) % credentials.len();
         let _ = RoutePoolRepository::save_cursor_index(pool, &platform, next_index as i64).await;
 
+        if should_retry {
+            if let Some(recovered) = recover_account_plugin_request(
+                &credential,
+                status.as_u16(),
+                &response_bytes,
+                &body_bytes,
+                &mut request_recoveries,
+            ) {
+                body_bytes = recovered.into();
+                retry_queue.push_front((credential_index, credential_retry_count));
+                continue;
+            }
+        }
+        if should_retry
+            && plugin_recovery
+                .as_ref()
+                .is_some_and(|action| action["type"] == "return")
+            && plugin_failure_event(
+                Some(status.as_u16()),
+                Some(&response_bytes),
+                false,
+                "before_output",
+            )["terminal"]
+                != true
+        {
+            return proxy_upstream_response(status, upstream_headers, response_bytes.to_vec());
+        }
         // A text-only Chat gateway rejects an image/file part from history. Every
         // account pointed at that model would reject the same conversation, and
         // retrying cannot rewrite the client's history, so return the actionable
@@ -2703,6 +2838,9 @@ async fn forward_request_in_generation(
             .as_ref()
             .is_some_and(is_too_many_images_failure)
         {
+            if crate::models::pipeline::has_explicit_pipeline(&credential.config_json) {
+                return proxy_upstream_response(status, upstream_headers, response_bytes.to_vec());
+            }
             enable_image_limit_compat_in_background(pool, &credential.id);
             if !images_trimmed {
                 images_trimmed = true;
@@ -2731,7 +2869,9 @@ async fn forward_request_in_generation(
             .as_ref()
             .is_some_and(|failure| is_thinking_signature_failure(&failure.message))
         {
-            if !thinking_stripped {
+            if !thinking_stripped
+                && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
+            {
                 if let Some(stripped) = strip_replayed_thinking_from_bytes(&body_bytes) {
                     body_bytes = axum::body::Bytes::from(stripped);
                     thinking_stripped = true;
@@ -2760,6 +2900,7 @@ async fn forward_request_in_generation(
             bridge_kind,
             None | Some(ProtocolBridgeKind::ResponsesToChat) | Some(ProtocolBridgeKind::ClaudeToChat)
         ) && !reasoning_forced
+            && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
             && semantic_failure
                 .as_ref()
                 .is_some_and(is_missing_reasoning_failure)
@@ -2802,6 +2943,7 @@ async fn forward_request_in_generation(
                 .is_some_and(is_encrypted_content_failure)
         {
             if !reasoning_sanitized
+                && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
                 && !outbound_reasoning_sanitized
                 // The bridge may already have cleared an unstored orphan ID.
                 // Only retry if cleanup can still change the body actually sent.
@@ -2915,10 +3057,13 @@ async fn forward_request_in_generation(
             continue;
         }
         if let Some(failure) = semantic_failure.as_ref() {
-            let failure_class = class_for_failure(status, Some(failure));
-            let can_retry_same_credential = !matches!(status, StatusCode::UNAUTHORIZED
-                | StatusCode::FORBIDDEN)
-                && !is_invalid_parameter_failure(status, &failure.message);
+            let failure_class = plugin_failure_class(
+                plugin_recovery.as_ref(),
+                class_for_failure(status, Some(failure)),
+            );
+            let can_retry_same_credential =
+                !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                    && !is_invalid_parameter_failure(status, &failure.message);
             if can_retry_same_credential
                 && retry_allowed(
                     failure_policy,
@@ -2950,7 +3095,8 @@ async fn forward_request_in_generation(
         }
         if should_retry_same_credential_status(status) {
             let error_message = format!("upstream returned {}", status.as_u16());
-            let failure_class = class_for_failure(status, None);
+            let failure_class =
+                plugin_failure_class(plugin_recovery.as_ref(), class_for_failure(status, None));
             if retry_allowed(
                 failure_policy,
                 failure_class,
@@ -3037,6 +3183,9 @@ async fn forward_request_in_generation(
 /// and guessing at a broken config would change a request the user never asked
 /// to have changed.
 fn image_limit_trim_enabled(config_json: &str) -> bool {
+    if crate::models::pipeline::has_explicit_pipeline(config_json) {
+        return false;
+    }
     parse_json_object(config_json, "config")
         .ok()
         .is_some_and(|config| request_image_limit::trim_enabled(&config))
@@ -3066,9 +3215,14 @@ fn content_rejection_retry_indexes(
         .filter(|index| *index < credentials.len())
         .filter(|index| seen.insert(*index))
         .filter(|index| {
-            parse_json_object(&credentials[*index].config_json, "config")
-                .ok()
-                .is_some_and(|config| request_content_rejection::trim_enabled(&config))
+            let config = &credentials[*index].config_json;
+            if crate::models::pipeline::has_explicit_pipeline(config) {
+                has_account_plugin_stage(config, "retryRecovery")
+            } else {
+                parse_json_object(config, "config")
+                    .ok()
+                    .is_some_and(|config| request_content_rejection::trim_enabled(&config))
+            }
         })
         .collect()
 }
@@ -4336,7 +4490,8 @@ impl StreamCompletion {
             // be recovered here — but the account can: switch its image
             // compatibility on so the next request sends only its newest images
             // instead of hitting the same limit again.
-            if outcome
+            if !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
+                && outcome
                 .failure
                 .as_ref()
                 .is_some_and(is_too_many_images_failure)
@@ -4859,7 +5014,7 @@ impl StreamPump {
         // 上游侧瞬时失败」的那一轮才放行——`salvage_class` 就是这个凭据。
         // 用 take 而不是复制：凭据只对当前这一轮有效，否则后续普通断流续写
         // 也会误用容量类预算与间隔，甚至绕过语义失败这道门。
-        let salvage = self.salvage_class.take();
+        let mut salvage = self.salvage_class.take();
         if self
             .guard
             .completion
@@ -4905,7 +5060,23 @@ impl StreamPump {
             // 换号只决定这一轮续写请求打给谁——被换到的账号的策略不参与本轮决策，
             // 否则两个账号的策略会互相引用，绕不出来。
             let policy =
-                RouteCredentialFailurePolicy::from_config_json(&completion.credential.config_json);
+                crate::services::builtin_plugins::stream_policy(&completion.credential.config_json);
+            let stream_action = account_plugin_failure_action(
+                &completion.credential,
+                "stream",
+                Some(self.current_status),
+                (!self.held_failure_blocks.is_empty())
+                    .then_some(self.held_failure_blocks.as_bytes()),
+                salvage.is_none(),
+            );
+            if stream_action.as_ref().is_some_and(|action| {
+                !matches!(action["type"].as_str(), Some("continue" | "retry"))
+            }) {
+                return false;
+            }
+            if let Some(class) = salvage {
+                salvage = Some(plugin_failure_class(stream_action.as_ref(), class));
+            }
             // 普通断流续写沿用原来的开关与轮次；流内救回是「容量类重试」在
             // 已输出内容之后的延续，因此借同一个按类别预算和专用间隔。
             let (allowed, max_rounds) = match salvage {
@@ -5017,13 +5188,14 @@ impl StreamPump {
             };
             // 与原请求同一条编码路径，别让压缩设置上的差异暴露出来。
             let mut request_headers = built.headers;
-            let outbound_body = request_compression::encode_request_body(
+            let outbound_body = prepare_plugin_wire(
+                &credential,
+                &platform,
+                &path,
                 &built.target_url,
                 &mut request_headers,
-                &built.body,
-                &parse_json_object(&credential.config_json, "config").unwrap_or(Value::Null),
-            )
-            .unwrap_or(built.body);
+                built.body,
+            );
             let active_attempt = self.guard.completion.as_ref().and_then(|completion| {
                 completion.activity_request_id.as_deref().and_then(|request_id| {
                     state.active_attempts.begin_in_generation(completion.activity_generation, request_id, &platform, completion.client_key.as_deref(), &credential.id, &credential.display_name)
@@ -5383,10 +5555,9 @@ fn observed_upstream_stream(
     let cancellation = completion.state.access_scope.is_none().then(|| {
         (completion.state.active_attempts.clone(), completion.activity_generation)
     });
-    let salvage_enabled = RouteCredentialFailurePolicy::from_config_json(
-        &completion.credential.config_json,
-    )
-    .stream_salvage_enabled;
+    let salvage_enabled =
+        crate::services::builtin_plugins::stream_policy(&completion.credential.config_json)
+            .stream_salvage_enabled;
     let pump = StreamPump {
         stream: replayed,
         current_credential: completion.credential.clone(),
@@ -5819,6 +5990,12 @@ async fn record_route_credential_failure_with_status(
     message: &str,
     response_body: Option<&[u8]>,
 ) {
+    let plugin_policy = account_plugin_health_policy(credential, status, response_body, message);
+    if crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
+        && plugin_policy.is_none()
+    {
+        return;
+    }
     // Without a model name there is nothing to charge but the account — Gemini
     // keeps its model in the path, and some routes carry none at all.
     let baseline_models = if platform.eq_ignore_ascii_case("codex") {
@@ -5843,17 +6020,29 @@ async fn record_route_credential_failure_with_status(
         (Some(key), Some(siblings)) => FailureScope::Model { key, siblings },
         _ => FailureScope::Account,
     };
-    if RouteCredentialRepository::record_transient_failure(
-        pool,
-        &credential.id,
-        kind,
-        message,
-        response_body,
-        scope,
-    )
-    .await
-    .is_ok()
-    {
+    let result = if let Some(policy) = plugin_policy {
+        RouteCredentialRepository::record_transient_failure_with_policy(
+            pool,
+            &credential.id,
+            kind,
+            message,
+            response_body,
+            scope,
+            policy,
+        )
+        .await
+    } else {
+        RouteCredentialRepository::record_transient_failure(
+            pool,
+            &credential.id,
+            kind,
+            message,
+            response_body,
+            scope,
+        )
+        .await
+    };
+    if result.is_ok() {
         activity.notify_status_change(platform, &credential.id);
     }
 }
@@ -6928,6 +7117,9 @@ const INLINE_IMAGE_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// upstreams that fetch `image_url` links and reject non-`image/*` responses,
 /// e.g. OSS objects served as `text/plain`).
 fn selected_credential_inlines_images(credential: &SelectedCredential) -> bool {
+    if crate::models::pipeline::has_explicit_pipeline(&credential.config_json) {
+        return false;
+    }
     parse_json_object(&credential.config_json, "config")
         .ok()
         .is_some_and(|config| inline_remote_images_enabled(&config))
@@ -7175,14 +7367,37 @@ fn build_upstream_request_internal(
     let secret = parse_json_object(&credential.secret_payload_json, "secret")?;
     let config = parse_json_object(&credential.config_json, "config")?;
 
-    if credential.kind == "api" {
+    let mut input = body.to_vec();
+    if explicit_plugin_pipeline(&credential.config_json).is_some() {
+        apply_account_header_hook(
+            credential,
+            platform,
+            path,
+            "onRequestHeaders",
+            "before_auth",
+            None,
+            &mut headers,
+        );
+        for stage in ["perAttempt", "inlineRemote", "imageLimit"] {
+            input = apply_account_plugin_stage(
+                credential,
+                platform,
+                path,
+                stage,
+                None,
+                &input,
+                &mut headers,
+            );
+        }
+    }
+    let mut request = if credential.kind == "api" {
         build_api_upstream_request(
             credential,
             platform,
             path,
             query,
             &mut headers,
-            body,
+            &input,
             &secret,
             &config,
             codex_history,
@@ -7196,12 +7411,52 @@ fn build_upstream_request_internal(
             path,
             query,
             &mut headers,
-            body,
+            &input,
             &secret,
             &config,
             model_match_mode,
         )
+    }?;
+    if explicit_plugin_pipeline(&credential.config_json).is_some() {
+        apply_account_header_hook(
+            credential,
+            platform,
+            path,
+            "onRequestHeaders",
+            "after_auth",
+            None,
+            &mut request.headers,
+        );
+        if matches!(
+            request.bridge_kind,
+            None | Some(ProtocolBridgeKind::ResponsesToChat)
+                | Some(ProtocolBridgeKind::ClaudeToChat)
+        ) {
+            request.body = apply_account_plugin_stage(
+                credential,
+                platform,
+                path,
+                "forceReasoning",
+                Some(&request.target_url),
+                &request.body,
+                &mut request.headers,
+            );
+        }
+        let rules = crate::services::privacy_mask_service::PrivacyRules::from_json(Some(
+            &credential.config_json,
+        ));
+        if let Ok((masked, records)) =
+            crate::services::privacy_mask_service::mask_body(&request.body, &rules)
+        {
+            if !records.is_empty() {
+                request.body = masked;
+                request.headers.remove(axum::http::header::CONTENT_LENGTH);
+                request.privacy_records = records;
+            }
+        }
+        request.streaming_request = request_body_requests_stream(&request.body);
     }
+    Ok(request)
 }
 
 fn build_api_upstream_request(
@@ -7306,7 +7561,9 @@ fn build_api_upstream_request(
             ApiDialect::OpenAi | ApiDialect::Anthropic | ApiDialect::Gemini
         )
         && is_responses_path(&upstream_path);
-    if (responses_custom_tool_compat_enabled(config) || bridge_requires_custom_tool_compat)
+    if ((!crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
+        && responses_custom_tool_compat_enabled(config))
+        || bridge_requires_custom_tool_compat)
         && should_rewrite_custom_tools_for_api(&upstream_path)
     {
         rewritten_body = apply_responses_custom_tool_compat(&rewritten_body);
@@ -7335,6 +7592,15 @@ fn build_api_upstream_request(
             }
         }
     }
+    rewritten_body = apply_account_plugin_stage(
+        credential,
+        platform.as_str(),
+        path,
+        "preBridge",
+        Some(base_url),
+        &rewritten_body,
+        headers,
+    );
     let PreparedBridgeRequest {
         kind: bridge_kind,
         upstream_path,
@@ -7356,6 +7622,7 @@ fn build_api_upstream_request(
     // 先于密文清理由此执行：密文清理是形状感知的，会保留外形合法的外来密文，
     // 而这里恰恰要把它们全部去掉，让请求变成任何资源都能接受的无状态形态。
     if bridge_kind == Some(ProtocolBridgeKind::ResponsesToResponses)
+        && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
         && crate::services::responses_cross_resource_strip::enabled(config)
     {
         if let Some(stripped) = crate::services::responses_cross_resource_strip::strip(&rewritten_body)
@@ -7366,6 +7633,7 @@ fn build_api_upstream_request(
     // 目标账号专属的出站适配：切到 Chat/Anthropic/Gemini 不经过此分支，
     // 客户端传入的历史字节从未修改，密文清理由下方独立开关控制。
     if bridge_kind == Some(ProtocolBridgeKind::ResponsesToResponses)
+        && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
         && crate::services::responses_plaintext_reasoning::enabled(config)
     {
         if let Some(normalized) =
@@ -7376,6 +7644,7 @@ fn build_api_upstream_request(
     }
     let mut reasoning_sanitized = false;
     if bridge_kind == Some(ProtocolBridgeKind::ResponsesToResponses)
+        && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
         && responses_encrypted_content_cleanup_enabled(config)
     {
         if let Some(cleaned) =
@@ -7385,11 +7654,45 @@ fn build_api_upstream_request(
             reasoning_sanitized = true;
         }
     }
-    if turn_reminder == TurnReminderMode::Apply {
+    if bridge_kind == Some(ProtocolBridgeKind::ResponsesToResponses) {
+        for stage in [
+            "postBridgeCross",
+            "postBridgePlaintext",
+            "postBridgeEncrypted",
+        ] {
+            let next = apply_account_plugin_stage(
+                credential,
+                platform.as_str(),
+                path,
+                stage,
+                Some(base_url),
+                &rewritten_body,
+                headers,
+            );
+            if stage == "postBridgeEncrypted" && next != rewritten_body {
+                reasoning_sanitized = true;
+            }
+            rewritten_body = next;
+        }
+    }
+    if turn_reminder == TurnReminderMode::Apply
+        && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
+    {
         if let Some(reminder) = turn_reminder_text(config) {
             rewritten_body =
                 turn_reminder::append_turn_reminder(dialect, &rewritten_body, &reminder);
         }
+    }
+    if turn_reminder == TurnReminderMode::Apply {
+        rewritten_body = apply_account_plugin_stage(
+            credential,
+            platform.as_str(),
+            path,
+            "postBridgeReminder",
+            Some(base_url),
+            &rewritten_body,
+            headers,
+        );
     }
     // A bridged body carries the *client's* system prompt, and no client except
     // Claude Code sends Claude Code's. Relays gating on the Claude Code signature
@@ -7398,24 +7701,6 @@ fn build_api_upstream_request(
     // Claude Code request already carries both fields.
     if dialect == ApiDialect::Anthropic && bridge_kind.is_some() {
         rewritten_body = apply_claude_code_body_identity(&rewritten_body, &credential.id);
-    }
-    // C3: the single pipeline execution entry. Opt-in via an explicit v2
-    // pipeline so existing accounts keep byte-for-byte behavior; each stage
-    // runs exactly once and B4 masking is applied exactly once here.
-    if crate::models::pipeline::has_explicit_pipeline(&credential.config_json) {
-        if let (Ok(request_value), Ok(Some(pipeline))) = (
-            serde_json::from_slice::<Value>(&rewritten_body),
-            crate::models::pipeline::resolve_pipeline(&credential.config_json),
-        ) {
-            let outcome = crate::services::plugin_middleware::execute_once(
-                &pipeline,
-                &credential.config_json,
-                request_value,
-            )
-            .map_err(|error| format!("Pipeline execution failed: {error:?}"))?;
-            rewritten_body = serde_json::to_vec(&outcome.value)
-                .map_err(|error| format!("Pipeline serialization failed: {error}"))?;
-        }
     }
     // Everything below this point touches headers and the URL only.
     // Credential-provided custom headers (imported relays ship them in
@@ -7488,6 +7773,9 @@ fn build_api_upstream_request(
     }
 
     apply_credential_user_agent(headers, config)?;
+    if dialect == ApiDialect::Gemini {
+        apply_gemini_client_identity(headers, &credential.id);
+    }
     // After the credential's own User-Agent, never before: the identity has to be
     // decided from the value that actually goes out. See [`may_impersonate_codex_cli`].
     if matches!(dialect, ApiDialect::OpenAi | ApiDialect::OpenAiResponses)
@@ -7506,6 +7794,7 @@ fn build_api_upstream_request(
         tool_namespaces,
         streaming_request,
         reasoning_sanitized,
+        privacy_records: Default::default(),
     })
 }
 
@@ -7547,6 +7836,7 @@ fn build_video_upstream_request(
         tool_namespaces: BTreeMap::new(),
         streaming_request: false,
         reasoning_sanitized: false,
+        privacy_records: Default::default(),
     })
 }
 
@@ -7641,6 +7931,7 @@ fn build_audio_upstream_request(
         tool_namespaces: BTreeMap::new(),
         streaming_request,
         reasoning_sanitized: false,
+        privacy_records: Default::default(),
     })
 }
 
@@ -7758,6 +8049,7 @@ fn build_audio_transcribe_upstream_request(
         tool_namespaces: BTreeMap::new(),
         streaming_request: false,
         reasoning_sanitized: false,
+        privacy_records: Default::default(),
     })
 }
 
@@ -7899,6 +8191,7 @@ fn build_official_upstream_request(
         tool_namespaces: BTreeMap::new(),
         streaming_request,
         reasoning_sanitized: false,
+        privacy_records: Default::default(),
     })
 }
 
@@ -9812,6 +10105,23 @@ fn may_impersonate_codex_cli(config: &Value) -> bool {
 /// inference request, and sub2api requires one such header by default. Nothing
 /// bridged from another protocol carries it, which is how an account can serve the
 /// claude platform happily and 403 on every codex-platform turn.
+fn apply_gemini_client_identity(headers: &mut HeaderMap, credential_id: &str) {
+    fill_header_if_absent(
+        headers,
+        "user-agent",
+        "GeminiCLI-tui/0.72.0 (win32; x64; terminal)",
+    );
+    fill_header_if_absent(
+        headers,
+        "x-goog-api-client",
+        "google-genai-sdk/1.30.0 gl-node/v22.22.2",
+    );
+    let privileged = client_identity::codex_engine_window_id(&format!(
+        "gemini-privileged-user:{credential_id}"
+    ));
+    fill_header_if_absent(headers, "x-gemini-api-privileged-user-id", &privileged);
+}
+
 fn apply_codex_cli_identity(headers: &mut HeaderMap, credential_id: &str) {
     match codex_client_originator(headers) {
         // A real Codex client: keep its own UA and version, and pair the originator
@@ -10492,6 +10802,11 @@ mod live_responses_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod plugin_pipeline {
+        include!("route_proxy_service/plugin_pipeline_tests.rs");
+    }
+
 
     mod continuation_safety {
         include!("route_proxy_service/continuation_safety_tests.rs");
@@ -16139,6 +16454,44 @@ mod tests {
         assert!(url.contains("trace=1"));
         assert!(url.contains("alt=sse"));
         assert!(url.contains("key="));
+    }
+
+    #[test]
+    fn gemini_upstream_has_cli_identity_and_preserves_client_headers() {
+        let credential = api_credential("gemini-identity", "gemini");
+        let (_, headers, _) = build_upstream_request(
+            &credential, "codex", "/v1/responses", None,
+            HeaderMap::new(), br#"{"model":"test","input":"hello"}"#,
+        ).expect("Gemini request");
+        assert_eq!(headers["user-agent"], "GeminiCLI-tui/0.72.0 (win32; x64; terminal)");
+        assert_eq!(headers["x-goog-api-client"], "google-genai-sdk/1.30.0 gl-node/v22.22.2");
+        assert!(headers.contains_key("x-gemini-api-privileged-user-id"));
+        assert!(!headers.contains_key("x-goog-api-key"));
+
+        let mut inbound = HeaderMap::new();
+        inbound.insert("user-agent", HeaderValue::from_static("MyAgent/1.0"));
+        inbound.insert("x-goog-api-client", HeaderValue::from_static("custom-client/2.0"));
+        let (_, headers, _) = build_upstream_request(
+            &credential, "codex", "/v1/responses", None,
+            inbound, br#"{"model":"test","input":"hello"}"#,
+        ).expect("Gemini request");
+        assert_eq!(headers["user-agent"], "MyAgent/1.0");
+        assert_eq!(headers["x-goog-api-client"], "custom-client/2.0");
+    }
+
+    #[test]
+    fn gemini_account_headers_override_default_client_identity() {
+        let credential = api_credential_with_config("gemini-configured-identity", &serde_json::json!({
+            "base_url":"https://api.example.com", "interface_format":"gemini",
+            "headers":{"User-Agent":"ExplicitPlugin/1.0","x-goog-api-client":"explicit/2"},
+            "model_mappings":[]
+        }).to_string());
+        let (_, headers, _) = build_upstream_request(
+            &credential, "codex", "/v1/responses", None,
+            HeaderMap::new(), br#"{"model":"test","input":"hello"}"#,
+        ).expect("Gemini request");
+        assert_eq!(headers["user-agent"], "ExplicitPlugin/1.0");
+        assert_eq!(headers["x-goog-api-client"], "explicit/2");
     }
 
     #[test]

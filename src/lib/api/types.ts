@@ -935,7 +935,9 @@ export type DirectModeTarget = {
 };
 
 export type OAuthCredentialDraft = Record<string, unknown>;
-export type StagedOAuthVendor = "codex" | "claude" | "gemini" | "grok";
+/** Alias used by the upstream plugin's OAuth panels. */
+export type OAuthVendor = "codex" | "claude" | "gemini" | "grok";
+export type StagedOAuthVendor = OAuthVendor;
 export type StagedOAuthStatus = {
   session_id: string;
   vendor: StagedOAuthVendor;
@@ -971,6 +973,13 @@ export type PluginPackSummary = {
   version: string;
   enabled: boolean;
   preset_count: number;
+  description?: string;
+  author?: string;
+  license?: string;
+  source?: string;
+  warnings: string[];
+  has_middleware?: boolean;
+  middleware_descriptor?: BuiltinPluginDescriptor | null;
 };
 
 export type PluginPreset = {
@@ -980,13 +989,53 @@ export type PluginPreset = {
   platform?: string | null;
 };
 
+/** Aliases used by the upstream plugin's pack detail tests. */
+export type PluginSummary = PluginPackSummary;
+export type PluginDetail = {
+  manifest: Record<string, unknown>;
+  enabled: boolean;
+  source: string;
+  path: string;
+};
+
+/** Provider preset detail rendered by the upstream plugin's pack detail view. */
+export type PluginPresetDetail = {
+  id: string;
+  label: string;
+  platform: string;
+  provider?: string;
+  default_name?: string;
+  base_url?: string;
+  interface_format?: string;
+  model_mappings: unknown[];
+};
+
+export type PluginConfigField = {
+  key: string;
+  label: string;
+  kind: string;
+  default?: unknown;
+  min?: number;
+  max?: number;
+};
 export type BuiltinPluginDescriptor = {
   id: string;
   name: string;
-  lane: "request" | "response" | "recovery";
+  description: string;
+  lane: "request" | "response" | "recovery" | "both";
   kind: "transform" | "schedule";
-  config_fields: { key: string; label: string; kind: string }[];
+  config_fields: PluginConfigField[];
+  stage?: string;
+  defaults?: Record<string, unknown>;
+  legacy_rules?: unknown[];
   limitations?: string;
+  api_version?: number;
+  hooks?: string[];
+  stages?: string[];
+  capabilities?: string[];
+  policy_domain?: string;
+  rule_editor?: "" | "retry" | "stream" | "health";
+  class_limits_editor?: boolean;
 };
 
 export type PipelineMode = "process" | "passthrough";
@@ -999,6 +1048,8 @@ export type PipelineDirection = {
   mode: PipelineMode;
   chain: PluginInstance[];
 };
+/** Alias used by the upstream plugin's pipeline editor. */
+export type DirectionConfig = PipelineDirection;
 export type PipelineConfig = {
   version: number;
   catalog_revision?: number;
@@ -1028,6 +1079,15 @@ export type PiiModelStatusView = {
   runtime_available: boolean;
   download: PiiDownloadState;
   message: string;
+};
+/** Flat progress shape used by the upstream plugin's PII settings panel. */
+export type PiiDownloadProgress = {
+  state: "idle" | "downloading" | "verifying" | "extracting" | "ready" | "failed" | "cancelled";
+  artifact: string;
+  completed: number;
+  total: number;
+  percent: number;
+  error?: string | null;
 };
 
 export type SubscriptionVendor = "claude" | "copilot" | "gemini" | "grok";
@@ -1080,12 +1140,21 @@ export type UsageCsv = {
   truncated: boolean;
 };
 
+/** Stable credential id, name-prefixed fallback, or __unassigned__. */
+export type UsageAccountOption = {
+  key: string;
+  label: string;
+  request_count: number;
+};
+
 export type UsageOverview = {
   totals: UsageOverviewTotals;
   /** Older cached responses may omit this; the UI treats it as no samples. */
   speed?: UsageOverviewSpeed;
   rows: UsageOverviewRow[];
   groups: UsageOverviewGroups;
+  /** Options computed before filtering by account, across the full window. */
+  account_options?: UsageAccountOption[];
   series: UsageTrendSeries;
   row_count: number;
   page: number;
@@ -1474,6 +1543,9 @@ export type ClaudeSlotPlan = {
 export type AppSettings = {
   /** Route pipeline config; absent on older settings files. */
   pipeline?: PipelineConfig | null;
+  /** PII masking switches used by the upstream plugin's PII settings panel. */
+  pii_model_enabled?: boolean;
+  pii_model_mirror_base_url?: string | null;
   language: string;
   theme: string;
   copy_import_sources: boolean;

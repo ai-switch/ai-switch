@@ -5,6 +5,7 @@ export const GROK_WORKSPACE_USER_AGENT = "xai-grok-workspace/0.2.93";
 // 区间外就整个账号被拒（沿用旧版本的账号会看到「Codex version … below the minimum」）。
 export const CODEX_CLI_USER_AGENT = "codex_cli_rs/0.153.4 (MacOS 15.7.2; arm64) Terminal";
 export const CLAUDE_CLI_USER_AGENT = "claude-cli/2.1.2 (external, cli)";
+export const GEMINI_CLI_USER_AGENT = "GeminiCLI-tui/0.72.0 (win32; x64; terminal)";
 export const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
@@ -13,6 +14,7 @@ export type UserAgentPresetId =
   | "grok-workspace"
   | "codex-cli"
   | "claude-cli"
+  | "gemini-cli"
   | "browser"
   | "custom";
 
@@ -25,6 +27,7 @@ export const USER_AGENT_PRESETS: Array<{
   { id: "grok-workspace", label: "Grok Workspace", value: GROK_WORKSPACE_USER_AGENT },
   { id: "codex-cli", label: "Codex CLI", value: CODEX_CLI_USER_AGENT },
   { id: "claude-cli", label: "Claude CLI", value: CLAUDE_CLI_USER_AGENT },
+  { id: "gemini-cli", label: "Gemini CLI", value: GEMINI_CLI_USER_AGENT },
   { id: "browser", label: "Browser", value: BROWSER_USER_AGENT },
   { id: "custom", label: "自定义", value: "" },
 ];

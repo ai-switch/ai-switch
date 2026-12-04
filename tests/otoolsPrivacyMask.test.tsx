@@ -42,4 +42,13 @@ describe("privacy mask audit", () => {
     render(<PrivacyMaskSettings />);
     expect(await screen.findByText("窗口内没有脱敏记录。")).toBeTruthy();
   });
+
+  it("keeps audit read failures visible without inventing records", async () => {
+    invoke.mockRejectedValueOnce(new Error("audit service unavailable"));
+    render(<PrivacyMaskSettings />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("audit service unavailable");
+    expect(screen.getByRole("heading", { name: "脱敏审计" })).toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    expect(screen.queryByText("窗口内没有脱敏记录。")).not.toBeInTheDocument();
+  });
 });

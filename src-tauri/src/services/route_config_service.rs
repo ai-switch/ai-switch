@@ -3878,6 +3878,58 @@ model_provider = "ai-switch"
     }
 
     #[tokio::test]
+    async fn deepseek_harness_cli_write_updates_legacy_acp_and_web_documents() {
+        let fixture = ServiceFixture::new().await;
+        seed_codex_pool_member(&fixture.pool, "gpt-6.1-sol").await;
+        let outcomes = RouteConfigService::write_configs_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&["deepseek_harness".to_string()]),
+        )
+        .await
+        .expect("write all CLI-owned documents");
+        assert_eq!(outcomes.len(), 3);
+        assert!(outcomes.iter().all(|outcome| outcome.status == "succeeded"));
+
+        let legacy = fixture.home.join(".dsh/settings.yaml");
+        let acp = fixture.home.join(".dsh/deepseek-acp/settings.yaml");
+        let web = fixture.home.join(".dsh/profiles/web/cordis.patch.yml");
+        for path in [&legacy, &acp, &web] {
+            assert!(path.is_file(), "missing {:?}", path);
+        }
+        let legacy_yaml: serde_yaml::Value =
+            serde_yaml::from_slice(&tokio::fs::read(&legacy).await.expect("legacy file"))
+                .expect("legacy yaml");
+        let acp_yaml: serde_yaml::Value =
+            serde_yaml::from_slice(&tokio::fs::read(&acp).await.expect("ACP file")).expect("ACP yaml");
+        let web_yaml: serde_yaml::Value =
+            serde_yaml::from_slice(&tokio::fs::read(&web).await.expect("web profile file"))
+                .expect("web yaml");
+        assert_eq!(
+            legacy_yaml["llm-pi-ai"]["providers"]["ai-switch-codex"]["models"][0]["id"],
+            "gpt-6.1-sol"
+        );
+        assert_eq!(
+            acp_yaml["llm-pi-ai"]["providers"]["ai-switch-codex"]["models"][0]["id"],
+            "gpt-6.1-sol"
+        );
+        let web_entry = web_yaml
+            .as_sequence()
+            .expect("web patch")
+            .iter()
+            .find(|entry| entry["id"] == "llm-pi-ai")
+            .expect("plugin row");
+        assert_eq!(
+            web_entry["config"]["providers"]["ai-switch-codex"]["models"][0]["id"],
+            "gpt-6.1-sol"
+        );
+    }
+
+    #[tokio::test]
     async fn deepseek_harness_write_uses_the_configured_custom_path() {
         let fixture = ServiceFixture::new().await;
         // Declare efforts explicitly: writers now mirror the account verbatim
