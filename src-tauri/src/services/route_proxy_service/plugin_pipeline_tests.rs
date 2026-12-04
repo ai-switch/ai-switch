@@ -594,6 +594,43 @@ async fn ot_pipeline_terminal_auth_failure_still_revokes_the_account() {
 }
 
 #[tokio::test]
+async fn ot_pipeline_retry_stop_cannot_bypass_permanent_auth_revocation() {
+    let error = r#"{"error":{"code":"invalid_grant","message":"refresh token has been revoked"}}"#;
+    assert_eq!(
+        classify_proxy_failure(Some(StatusCode::BAD_REQUEST), Some(error)),
+        ProxyFailureKind::Permanent,
+    );
+    let upstream = start_fixed_upstream(StatusCode::BAD_REQUEST, error).await;
+    let chain = pipeline(
+        json!([]),
+        json!([]),
+        json!([{
+            "id": "builtin.recovery.retry", "enabled": true,
+            "config": {"rules": [], "retry_count": 1, "retry_interval_ms": 0}
+        }]),
+    );
+    let (state, id, headers) = pipeline_proxy_fixture(&upstream, chain).await;
+    let response = proxy_handler(
+        AxumState(state.clone()),
+        Method::POST,
+        headers,
+        "/v1/chat/completions".parse().unwrap(),
+        Body::from(r#"{"model":"test","messages":[]}"#),
+    )
+    .await;
+    drop(response);
+    let status: String = sqlx::query_scalar("SELECT status FROM route_credentials WHERE id = ?")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        status, "revoked",
+        "retry.stop must not bypass permanent auth settlement"
+    );
+}
+
+#[tokio::test]
 async fn ot_pipeline_account_health_action_sets_cooldown_and_disabled_lane_does_not_write() {
     for enabled in [true, false] {
         let pool = create_memory_pool().await.unwrap();

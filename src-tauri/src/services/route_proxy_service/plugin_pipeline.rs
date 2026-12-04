@@ -372,7 +372,17 @@ fn plugin_failure_event(
     phase: &str,
 ) -> Value {
     let failure = body.and_then(detect_response_failed);
-    let terminal = status.is_some_and(|s| matches!(s, 401 | 403))
+    // Revoked OAuth credentials may surface as 400 (or even 200), not just 401/403.
+    // A script's stop/return must not skip their authoritative failure settlement.
+    let permanent_auth_failure = matches!(
+        classify_proxy_failure(
+            status.and_then(|status| StatusCode::from_u16(status).ok()),
+            body.and_then(|body| std::str::from_utf8(body).ok()),
+        ),
+        ProxyFailureKind::Permanent
+    );
+    let terminal = permanent_auth_failure
+        || status.is_some_and(|s| matches!(s, 401 | 403))
         || failure.as_ref().is_some_and(|failure| {
             is_context_length_failure(failure)
                 || is_quota_exhaustion_failure(failure)

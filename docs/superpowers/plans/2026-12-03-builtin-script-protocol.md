@@ -137,4 +137,12 @@
 - 聚焦：real_scripts 6/6、catalog + Review Focus 11/11、plugin_pipeline 35/35；相关 Vitest 7 文件 / 70 项通过。
 - 最终全量：typecheck、build、rust:check、server:check 通过；Vitest 130 文件 / 1359 项通过；Rust **2573 passed / 13 ignored / 0 failed**，main/doc-tests 通过。
 - 定向 rustfmt 与 git diff --check 通过；没有改变既定 AI 构建通道，没有放宽栈/中断/内存/网络边界。
-- 验收文档：`docs/validation/2026-12-04-builtin-script-protocol.md`。整批 fresh-context 审查进行中，修复与最终结论单独记录；不开始后续子计划、不提交、不推送。
+- 验收文档：`docs/validation/2026-12-04-builtin-script-protocol.md`。实现与原验证成果已按用户要求在 `main` 本地提交为 `a6b412b`；最终独立审查和 I-1 修复现已收口，详见下方新记录。本次修复随用户要求的后续本地修复提交归档；不开始后续子计划、不推送。
+
+### 最终审查收口（2026-12-04）
+
+- 原审查代理网络错误且未落盘，替代 fresh-context 审查分段保存报告，完成宿主授权、资源/网络边界、真实代理阶段及终局结算的有界检查；原始报告归档为 `docs/validation/2026-12-04-builtin-script-final-review.md`。
+- 发现 1 项 Important：HTTP 400 `invalid_grant` 可被脚本 return 提前返回，跳过账号 revoked 结算。真实代理/数据库回归先 RED（`ok` 而非 `revoked`），再通过复用既有永久失败分类器得到 GREEN。
+- 新聚焦 36/36；新全量前端 130 文件 / 1359 项、Rust 2574 项 / 13 忽略 / 0 失败；typecheck、build、rust:check、server:check 均退出 0。
+- 无剩余确证 Critical / Important / Minor；不对审查报告明确列出的未覆盖动态网络、资源压测、所有分支组合等作通过保证。
+- Task 1–5 与本轮审查修复完成；本轮仅 2 个 Rust 文件和相关文档发生变化，未重做前序移植或启动 OAuth / Gateway / Settings / Traffic。
