@@ -90,3 +90,12 @@ describe("traffic state", () => {
     expect(model.total_attempts).toBe(0);
   });
 });
+
+it("accepts only the next event for transient effects, never duplicates gaps or old epochs", () => {
+  const current = snapshot(3, []);
+  const event: ActiveProxyAttemptEvent = { epoch: "epoch-a", sequence: 4, action: "finished", attempt: attempt("a", "zcode", "0") };
+  expect(applyTrafficEvent(current, event)).toMatchObject({ accepted: true, needsSnapshot: false });
+  expect(applyTrafficEvent(current, { ...event, sequence: 3 })).toMatchObject({ accepted: false, needsSnapshot: false });
+  expect(applyTrafficEvent(current, { ...event, sequence: 5 })).toMatchObject({ accepted: false, needsSnapshot: true });
+  expect(applyTrafficEvent(current, { ...event, epoch: "epoch-b" })).toMatchObject({ accepted: false, needsSnapshot: true });
+});

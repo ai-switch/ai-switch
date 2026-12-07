@@ -113,27 +113,19 @@ fn apply_managed_config(
     document["model_catalog_json"] = value(CODEX_MODEL_CATALOG_FILENAME);
     // Resolve both values before touching the document: `existing_model` borrows
     // it, and the writes below need it mutably.
-    let selected_model = document
-        .get("model")
-        .and_then(Item::as_str)
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .filter(|model| input.client_models.iter().any(|item| item.id == *model))
-        .or_else(|| {
-            input
-                .client_models
-                .first()
-                .map(|item| item.id.as_str())
-        })
-        .map(str::to_string);
+    let selected_model = input.codex_default_model.clone().or_else(|| {
+        document
+            .get("model")
+            .and_then(Item::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .filter(|model| input.client_models.iter().any(|item| item.id == *model))
+            .or_else(|| input.client_models.first().map(|item| item.id.as_str()))
+            .map(str::to_string)
+    });
     let selected_levels = selected_model
         .as_deref()
-        .and_then(|model| {
-            input
-                .client_models
-                .iter()
-                .find(|item| item.id == model)
-        })
+        .and_then(|model| input.client_models.iter().find(|item| item.id == model))
         .map(|item| item.reasoning_levels.clone());
     if let Some(model) = selected_model {
         // The root-level effort is what the client starts on. Writing a fixed
@@ -391,6 +383,7 @@ mod tests {
 
     fn input(keep_login_state: bool) -> RouteConfigInput {
         RouteConfigInput {
+            codex_default_model: None,
             base_url: "http://127.0.0.1:43111".to_string(),
             route_proxy_key: "sk-ai-switch-test".to_string(),
             route_proxy_key_aliases: Vec::new(),

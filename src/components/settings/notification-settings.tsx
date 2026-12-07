@@ -1,8 +1,9 @@
+import { updateSettings } from "../../lib/api/settingsUpdates";
 import { useState, useCallback, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bell, BellOff, Plus, Trash2, Send, Check, X } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
-import { getSettings, saveSettings, testNotification, type NotificationChannelKind } from "../../lib/api/client";
+import { getSettings, testNotification, type NotificationChannelKind } from "../../lib/api/client";
 import type { AppSettingsView } from "../../lib/api/types";
 
 type NotificationChannelConfig =
@@ -65,8 +66,8 @@ export function NotificationSettings({ settings }: NotificationSettingsProps) {
   const [testResult, setTestResult] = useState<{ index: number; ok: boolean } | null>(null);
 
   const saveMutation = useMutation({
-    mutationFn: (nextConfig: NotificationConfig) =>
-      saveSettings({ ...settings, notification_config_json: toNotificationConfigJson(nextConfig) }),
+    mutationFn: (updater: (current: NotificationConfig) => NotificationConfig) =>
+      updateSettings((latest) => ({ notification_config_json: toNotificationConfigJson(updater(parseNotificationConfig(latest.notification_config_json))) })),
     onSuccess: (saved) => {
       queryClient.setQueryData(["settings"], saved);
     },
@@ -74,10 +75,9 @@ export function NotificationSettings({ settings }: NotificationSettingsProps) {
 
   const updateConfig = useCallback(
     (updater: (config: NotificationConfig) => NotificationConfig) => {
-      const next = updater(config);
-      saveMutation.mutate(next);
+      saveMutation.mutate(updater);
     },
-    [config, saveMutation],
+    [saveMutation],
   );
 
   const handleToggleEnabled = () => {

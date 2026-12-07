@@ -31,11 +31,17 @@ export function useTrafficSimulation(catalog: TrafficCatalog | undefined, demoAc
   const running = session !== null;
   const depleted = Boolean(session && Object.values(session.balances).every((balance) => balance === 0));
   const settled = depleted && session?.pending.length === 0 && session?.charges.length === 0;
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => {
+    const change = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", change);
+    return () => document.removeEventListener("visibilitychange", change);
+  }, []);
   const rateRef = useRef(settings.requestsPerSecond);
   rateRef.current = settings.requestsPerSecond;
 
   useEffect(() => {
-    if (!running || settled) return;
+    if (!running || settled || !visible) return;
     const interval = window.setInterval(() => {
       if (document.visibilityState === "hidden") return;
       setSession((current) => {
@@ -45,7 +51,7 @@ export function useTrafficSimulation(catalog: TrafficCatalog | undefined, demoAc
       });
     }, 50);
     return () => window.clearInterval(interval);
-  }, [running, settled]);
+  }, [running, settled, visible]);
 
   const display = useMemo(() => session ? trafficSimulationDisplay(session) : null, [session]);
   return {

@@ -10,6 +10,7 @@ import { adminCall } from "../src/saas/api";
 import { settingsFixture } from "../src/test/fixtures";
 
 vi.mock("../src/lib/api/client", () => ({
+  getSettings: vi.fn(async () => settingsFixture),
   saveSettings: vi.fn(async (settings) => settings),
 }));
 vi.mock("../src/saas/api", async (importOriginal) => {
@@ -23,7 +24,7 @@ function renderSettings(saasSettings?: React.ReactNode, onImageGenerationEnabled
       <I18nProvider initialLanguage="zh-CN">
         <PluginManagementSettings
           onImageGenerationEnabledChange={onImageGenerationEnabledChange}
-          saasSettings={saasSettings}
+          extensionContent={saasSettings}
           settings={settingsFixture}
         />
       </I18nProvider>

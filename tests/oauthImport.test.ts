@@ -43,3 +43,21 @@ describe("OAuth import owner", () => {
     expect(JSON.parse(object)).toHaveLength(2);
   });
 });
+
+
+describe("provider-bound browser authorization", () => {
+  it.each([
+    ["gemini","https://accounts.google.com/o/oauth2/v2/auth?state=s",true],
+    ["claude","https://claude.ai/oauth/authorize?state=s",true],
+    ["grok","https://auth.x.ai/oauth2/authorize?state=s",true],
+    ["codex","https://auth.openai.com/codex/device",true],
+    ["grok","https://accounts.google.com/o/oauth2/v2/auth",false],
+    ["gemini","https://accounts.google.com.evil.test/o/oauth2/v2/auth",false],
+    ["claude","https://claude.ai/logout",false],
+    ["grok","https://user@auth.x.ai/oauth2/authorize",false],
+    ["gemini","https://accounts.google.com:444/o/oauth2/v2/auth",false],
+  ] as const)("validates %s %s", async (vendor,url,expected) => {
+    const { isSafeOAuthAuthorizationUrl } = await import("../src/lib/oauthImport");
+    expect(isSafeOAuthAuthorizationUrl(url,vendor)).toBe(expected);
+  });
+});

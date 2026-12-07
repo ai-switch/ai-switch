@@ -1,4 +1,9 @@
 use app_state::{AppState, CloseToTrayRuntime};
+use commands::b2_commands::{
+    detect_subscription_login, get_privacy_mask_insights, get_quota_overview,
+    get_traffic_replay_events, import_subscription_login, prepare_subscription_login,
+    restore_native_config,
+};
 use commands::batch_commands::{
     create_batch, create_official_account, create_provider, get_official_account,
     list_batch_groups, update_official_account,
@@ -13,13 +18,26 @@ use commands::disk_space_commands::get_disk_space_status;
 use commands::external_client_import_commands::{
     import_external_client_accounts, preview_external_client_import,
 };
+use commands::gemini_commands::configure_gemini_client;
 use commands::imagegen_commands::{
     imagegen_create_session, imagegen_delete_session, imagegen_generate, imagegen_get_conversation,
     imagegen_list_models, imagegen_list_sessions, imagegen_read_asset, imagegen_update_session,
 };
 use commands::import_commands::import_example_json;
 use commands::notification_commands::test_notification;
+use commands::oauth_commands::{
+    cancel_subscription_oauth, get_subscription_oauth_status, start_subscription_oauth,
+};
+use commands::pii_model_commands::{
+    cancel_pii_model_download, delete_pii_model, get_pii_model_status, start_pii_model_download,
+    warm_pii_model,
+};
 use commands::platform_commands::list_platform_capabilities;
+use commands::plugin_commands::{
+    get_plugin_pack_detail, install_plugin_pack_folder, install_plugin_pack_url,
+    list_builtin_plugins, list_enabled_plugin_presets, list_plugin_packs, set_plugin_pack_enabled,
+    uninstall_plugin_pack,
+};
 use commands::route_credential_commands::{
     archive_route_credentials, clear_route_credential_failure_state,
     clear_route_credential_model_state, copy_route_credential, create_api_route_credential,
@@ -29,8 +47,8 @@ use commands::route_credential_commands::{
     refresh_route_credential_relay_balance, refresh_route_credentials_quota,
     refresh_route_credentials_relay_balance, reorder_route_credentials, restore_route_credentials,
     set_route_credential_cooldown, set_route_credential_model_status,
-    set_route_credential_recovery, set_route_credential_statuses, update_claude_account_slot_mappings,
-    update_route_credential,
+    set_route_credential_recovery, set_route_credential_statuses,
+    update_claude_account_slot_mappings, update_route_credential,
 };
 use commands::route_credential_transfer_commands::{
     export_route_credentials, import_route_credentials, preview_route_credential_import,
@@ -46,7 +64,8 @@ use commands::route_pool_commands::{
 use commands::route_proxy_commands::{
     get_claude_slot_plan, get_route_proxy_active_attempts, get_route_proxy_key,
     get_route_proxy_pool_member_ids, get_route_proxy_status, list_route_proxy_account_summaries,
-    route_config_write_is_stale, start_route_proxy, stop_route_proxy, write_route_proxy_configs,
+    list_route_proxy_models, route_config_write_is_stale, start_route_proxy, stop_route_proxy,
+    write_route_proxy_configs,
 };
 use commands::route_proxy_diagnostics_commands::save_route_proxy_diagnostics_export;
 use commands::route_proxy_https_commands::{
@@ -57,7 +76,6 @@ use commands::route_proxy_https_commands::{
 };
 use commands::session_commands::{get_session_messages, list_sessions, open_session_terminal};
 use commands::settings_commands::{get_codex_login_state, get_settings, save_settings};
-use commands::update_commands::check_update;
 use commands::target_commands::{
     list_config_snapshots, list_config_write_clients, list_target_apps,
     list_target_config_statuses, rollback_config_snapshot,
@@ -66,26 +84,10 @@ use commands::terminal_commands::{
     create_terminal_session, kill_terminal_session, list_agent_launch_options,
     list_terminal_sessions, resize_terminal, write_terminal_input,
 };
-use commands::gemini_commands::configure_gemini_client;
-use commands::oauth_commands::{
-    cancel_subscription_oauth, get_subscription_oauth_status, start_subscription_oauth,
-};
-use commands::plugin_commands::{
-    get_plugin_pack_detail, install_plugin_pack_folder, install_plugin_pack_url,
-    list_builtin_plugins, list_enabled_plugin_presets, list_plugin_packs, set_plugin_pack_enabled,
-    uninstall_plugin_pack,
-};
-use commands::pii_model_commands::{
-    cancel_pii_model_download, delete_pii_model, get_pii_model_status, start_pii_model_download,
-    warm_pii_model,
-};
-use commands::b2_commands::{
-    detect_subscription_login, get_privacy_mask_insights, get_quota_overview,
-    get_traffic_replay_events, import_subscription_login, restore_native_config,
-};
+use commands::update_commands::check_update;
 use commands::usage_stats_commands::{
-    clear_usage_response_bodies, compact_usage_history, export_usage_csv,
-    get_model_price_configs, get_session_usage_stats, get_usage_history_storage, get_usage_overview,
+    clear_usage_response_bodies, compact_usage_history, export_usage_csv, get_model_price_configs,
+    get_session_usage_stats, get_usage_history_storage, get_usage_overview,
     reload_model_price_overrides, save_model_price_configs,
 };
 use commands::web_service_commands::{
@@ -109,9 +111,7 @@ use services::deeplink_protocol_service::{
 use services::deeplink_service::{parse_deeplink_url, DeepLinkErrorPayload};
 use services::route_proxy_https_service::RouteProxyHttpsService;
 use services::route_proxy_service::RouteProxyRuntimeState;
-use services::route_recovery_service::RouteRecoveryService;
 use services::web_service::{WebService, WebServiceRuntimeState};
-use web::tailscale_funnel as tailscale_funnel_mod;
 use skills::command::{
     skills_delete, skills_install_package, skills_list, skills_list_agents, skills_list_packages,
     skills_read, skills_read_package, skills_save, skills_uninstall_package,
@@ -124,6 +124,7 @@ use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use terminal_manager::TerminalManager;
 use web::event_bridge::{EventEmitter, WebEventBroadcaster};
+use web::tailscale_funnel as tailscale_funnel_mod;
 
 const AUTOSTART_ARG: &str = "--autostart";
 
@@ -351,10 +352,14 @@ pub fn run() {
     // it up for the process's lifetime. A disabled setting leaves externally
     // set proxy env vars untouched.
     let route_proxy = RouteProxyRuntimeState::default();
-    if let Some(settings) = &startup_settings {
-        route_proxy.set_request_body_limit_mib(settings.route_proxy_request_body_limit_mib);
-        services::proxy_service::apply_startup(settings);
-    }
+    services::core_runtime::prepare_core(
+        &paths,
+        startup_settings.as_ref(),
+        &route_proxy,
+        crate::core_runtime_host::prepare_ports(crate::core_runtime_host::HostProfile::Desktop),
+    );
+    let core = crate::core_runtime_host::new_core_owner();
+    let setup_core = core.clone();
     let mut builder = tauri::Builder::default();
     let tray_quit_requested = Arc::new(AtomicBool::new(false));
     let close_tray_quit_requested = Arc::clone(&tray_quit_requested);
@@ -371,7 +376,22 @@ pub fn run() {
         }));
     }
 
-    builder
+    let state = AppState {
+        paths,
+        pool,
+        config_writes: ConfigWriteRuntimeState::default(),
+        deeplink_protocols: DeepLinkProtocolRuntime::default(),
+        close_to_tray,
+        route_proxy,
+        saas: crate::saas::SaasRuntime::default(),
+        web_service: WebServiceRuntimeState::default(),
+        tailscale_funnel: Arc::new(tailscale_funnel_mod::FunnelManager::default()),
+        terminals: TerminalManager::default(),
+        terminal_hub: Arc::new(crate::web::terminal_hub::TerminalHub::default()),
+        event_broadcaster: Arc::new(WebEventBroadcaster::new()),
+    };
+    let failed_startup_state = state.clone();
+    let app_result = builder
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .args([AUTOSTART_ARG])
@@ -408,21 +428,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
-        .manage(CodexOAuthRuntime::default())
-        .manage(AppState {
-            paths,
-            pool,
-            config_writes: ConfigWriteRuntimeState::default(),
-            deeplink_protocols: DeepLinkProtocolRuntime::default(),
-            close_to_tray,
-            route_proxy,
-            saas: crate::saas::SaasRuntime::default(),
-            web_service: WebServiceRuntimeState::default(),
-            tailscale_funnel: Arc::new(tailscale_funnel_mod::FunnelManager::default()),
-            terminals: TerminalManager::default(),
-            terminal_hub: Arc::new(crate::web::terminal_hub::TerminalHub::default()),
-            event_broadcaster: Arc::new(WebEventBroadcaster::new()),
-        })
+        .manage(services::codex_oauth::shared_runtime().clone())
+        .manage(state.clone())
         .setup(move |app| {
             // Remove a funnel mapping a crashed run left behind, even when Web
             // auto-start is off or the next bind is going to fail.
@@ -475,29 +482,16 @@ pub fn run() {
             });
 
             let state = app.state::<AppState>().inner().clone();
-            state
-                .route_proxy
-                .activity()
-                .set_emitter(EventEmitter::Tauri(app.handle().clone()));
-            state
-                .route_proxy
-                .active_attempts()
-                .set_emitter(EventEmitter::Tauri(app.handle().clone()));
-            state
-                .route_proxy
-                .live_log()
-                .set_emitter(EventEmitter::Tauri(app.handle().clone()));
-            // Mirror the live log to disk so the turn that went wrong is still
-            // there after the user restarts the app to fix it. Spawned on
-            // Tauri's runtime: this hook is not inside a Tokio context, which is
-            // why the service hands the writer back instead of spawning it.
-            if let Some(writer) = state
-                .route_proxy
-                .live_log()
-                .persist_to(state.paths.logs_dir.clone())
-            {
-                tauri::async_runtime::spawn(writer.run());
-            }
+            services::core_runtime::bind_core_events(
+                &state.paths,
+                &state.route_proxy,
+                EventEmitter::Tauri(app.handle().clone()),
+                crate::core_runtime_host::event_bindings(
+                    crate::core_runtime_host::HostProfile::Desktop,
+                ),
+            );
+            crate::core_runtime_host::setup_core_runtime(&state, &setup_core)
+                .map_err(std::io::Error::other)?;
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
                 state
@@ -515,7 +509,7 @@ pub fn run() {
             }
             // One serialized startup path: legacy pool auto-start now restores
             // the same Web listener instead of racing a second proxy listener.
-            tauri::async_runtime::spawn(async move {
+            tauri::async_runtime::block_on(async {
                 if WebService::load_config(&state.paths)
                     .await
                     .is_ok_and(|config| config.route_access_enabled)
@@ -525,37 +519,6 @@ pub fn run() {
                     }
                 }
             });
-
-            // Auto-recovery scheduler: periodically re-enable accounts per their
-            // configured recovery rule (scheduled times / health-check probe).
-            let recovery_state = app.state::<AppState>().inner().clone();
-            tauri::async_runtime::spawn(async move {
-                RouteRecoveryService::run_loop(
-                    recovery_state.pool.clone(),
-                    recovery_state.route_proxy.activity(),
-                )
-                .await;
-            });
-
-            // Video generation poller (G-P3): video upstreams are async task
-            // based, so the gateway advances its own video tasks. Idles with no
-            // upstream traffic while nothing is in flight.
-            let video_state = app.state::<AppState>().inner().clone();
-            tauri::async_runtime::spawn(async move {
-                crate::videogen::VideoGenerationService::run_loop(video_state).await;
-            });
-
-            // Lift the upstream response id out of legacy rows' stored previews
-            // and into its own column, so the cache-cleanup feature can later
-            // delete those previews without losing the join to CLI transcripts.
-            // Spawned on Tauri's runtime for the same reason as the live log:
-            // this hook is not inside a Tokio context.
-            let backfill_pool = app.state::<AppState>().inner().pool.clone();
-            tauri::async_runtime::spawn(
-                services::usage_response_id_backfill_service::backfill_upstream_response_ids_after_startup(
-                    backfill_pool,
-                ),
-            );
 
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
@@ -661,6 +624,7 @@ pub fn run() {
             get_route_proxy_pool_member_ids,
             get_route_proxy_active_attempts,
             list_route_proxy_account_summaries,
+            list_route_proxy_models,
             get_claude_slot_plan,
             write_route_proxy_configs,
             get_client_direct_modes,
@@ -686,6 +650,7 @@ pub fn run() {
             get_privacy_mask_insights,
             get_traffic_replay_events,
             detect_subscription_login,
+            prepare_subscription_login,
             import_subscription_login,
             restore_native_config,
             get_pii_model_status,
@@ -753,34 +718,34 @@ pub fn run() {
             skills_uninstall_package,
             test_notification
         ])
-        .build(tauri::generate_context!())
-        .expect("failed to build AI Switch")
-        .run(|app_handle, event| {
-            // The tray-quit path calls `app.exit(0)`, which terminates without
-            // dropping Tauri-managed state — so neither `kill_on_drop` nor any
-            // `Drop` impl runs and child processes are left behind. This is the
-            // only hook where we still get to end them.
-            //
-            // Note this is a backstop, not the whole fix: the updater's
-            // `relaunch()` goes through `AppHandle::restart`, which documents
-            // that it may skip these events entirely. The sidecar's stdin
-            // watchdog is what covers that path.
-            if let RunEvent::Exit = event {
-                tauri::async_runtime::block_on(app_handle.state::<CodexOAuthRuntime>().shutdown());
-                let state = app_handle.state::<AppState>();
-                tauri::async_runtime::block_on(async {
-                    if state.saas.logs.shutdown().await.is_err() {
-                        eprintln!("SaaS log queue could not drain before exit");
-                    }
-                });
-                // The updater's relaunch() may skip this event entirely; the
-                // launch-time funnel reconcile then removes whatever mapping a
-                // hard-killed run left behind.
-                tauri::async_runtime::block_on(tailscale_funnel_mod::shutdown(&state));
-
-                state.terminals.kill_all();
-            }
-        });
+        .build(tauri::generate_context!());
+    let app = match app_result {
+        Ok(app) => app,
+        Err(error) => {
+            tauri::async_runtime::block_on(crate::core_runtime_host::shutdown_runtime(
+                &failed_startup_state,
+                &core,
+            ));
+            panic!("failed to build AI Switch: {error}");
+        }
+    };
+    app.run(move |app_handle, event| {
+        // The tray-quit path calls `app.exit(0)`, which terminates without
+        // dropping Tauri-managed state — so neither `kill_on_drop` nor any
+        // `Drop` impl runs and child processes are left behind. This is the
+        // only hook where we still get to end them.
+        //
+        // Note this is a backstop, not the whole fix: the updater's
+        // `relaunch()` goes through `AppHandle::restart`, which documents
+        // that it may skip these events entirely. The sidecar's stdin
+        // watchdog is what covers that path.
+        if let RunEvent::Exit = event {
+            let state = app_handle.state::<AppState>();
+            tauri::async_runtime::block_on(crate::core_runtime_host::shutdown_runtime(
+                &state, &core,
+            ));
+        }
+    });
 }
 
 #[cfg(test)]

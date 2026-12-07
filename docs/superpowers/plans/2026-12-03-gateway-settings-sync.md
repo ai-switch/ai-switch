@@ -38,9 +38,9 @@
 
 **接口：** `GatewayScreen` 直接消费目标版 route-proxy API；保持平台默认 `codex`，所有命令经 `lib/api/client.ts`，不在组件中直接调用 Tauri transport。
 
-- [ ] 从 OT `GatewayScreen.test.tsx` 梳理测试行为并迁移可用 fixture；先加目标页测试：状态、start/stop、API key copy、模型 test、live log/detail、加载和错误，确认 RED。
-- [ ] 移植 OT GatewayScreen 页面结构/交互，与现有 target DTO 对齐；为空的 optional field 显示 `—`，不构造假值。
-- [ ] 运行 `pnpm exec vitest run tests/GatewayScreen.test.tsx` 并确认 GREEN。
+- [x] 从 OT `GatewayScreen.test.tsx` 梳理测试行为并迁移可用 fixture；先加目标页测试：状态、start/stop、API key copy、模型 test、live log/detail、加载和错误，确认 RED。
+- [x] 移植 OT GatewayScreen 页面结构/交互，与现有 target DTO 对齐；为空的 optional field 显示 `—`，不构造假值。
+- [x] 运行 `pnpm exec vitest run tests/GatewayScreen.test.tsx` 并确认 GREEN。
 
 ### Task 2:把 Gateway 注册到独立版路由和导航
 
@@ -51,10 +51,10 @@
 - Create: `tests/AppLayout.test.tsx`（如 SaaS 子计划已创建则扩展该文件）
 - Test: `tests/GatewayScreen.test.tsx`
 
-- [ ] 写导航/路由测试：点击 Gateway 项呈现 GatewayScreen、active 状态正确、Traffic 的返回路径不变；确认 RED。
-- [ ] 将 `Gateway` 加入 `implementedScreens`、render branch 和导航入口；保留目标版所有既有导航及 feature visibility。
-- [ ] 补齐中英文 `nav.gateway` 文案，验证 narrow/collapsed layout 下入口名称和 aria label。
-- [ ] 运行 App/Layout/Gateway tests 与 `pnpm typecheck`。
+- [x] 写导航/路由测试：点击 Gateway 项呈现 GatewayScreen、active 状态正确、Traffic 的返回路径不变；确认 RED。
+- [x] 将 `Gateway` 加入 `implementedScreens`、render branch 和导航入口；保留目标版所有既有导航及 feature visibility。
+- [x] 补齐中英文 `nav.gateway` 文案，验证 narrow/collapsed layout 下入口名称和 aria label。
+- [x] 运行 App/Layout/Gateway tests 与 `pnpm typecheck`。
 
 ### Task 3:Settings 以 OT tabs/fields 为基线对齐
 
@@ -67,10 +67,10 @@
 
 **接口：** Settings 页面仍通过 `getSettings/saveSettings` 与现有 `AppSettingsView` 通信。对每个 OT 字段：若目标版 `AppSettingsView` 已有对应字段则映射其现有字段；否则先确认 target Rust settings struct/command 支持后再扩展，禁止只加 UI 假开关。
 
-- [ ] 从 OT `SettingsScreen.tsx` 与 target `SettingsScreen.tsx` 生成逐 tab/字段清单，在测试中先覆盖缺失的用户可见行为；确认新增测试 RED。
-- [ ] 按 `general/agents/privacy/network/notifications/proxy/data/logs/plugins` 等 OT sections 对齐 tabs、字段、默认值、保存/重置/错误状态。
-- [ ] 每个新增 native setting 先增加 Rust serde/default/persistence 测试，再接前端 UI；没有独立版对应后端能力时不得展示失效开关。
-- [ ] 运行 SettingsScreen 和相关组件测试、`pnpm typecheck`。
+- [x] 从 OT `SettingsScreen.tsx` 与 target `SettingsScreen.tsx` 生成逐 tab/字段清单，在测试中先覆盖缺失的用户可见行为；确认新增测试 RED。
+- [x] 按 `general/agents/privacy/network/notifications/proxy/data/logs/plugins` 等 OT sections 对齐 tabs、字段、默认值、保存/重置/错误状态。
+- [x] 每个新增 native setting 先增加 Rust serde/default/persistence 测试，再接前端 UI；没有独立版对应后端能力时不得展示失效开关。
+- [x] 运行 SettingsScreen 和相关组件测试、`pnpm typecheck`。
 
 ### Task 4:重新挂回独立版与 SaaS settings extensions
 
@@ -81,17 +81,37 @@
 - Modify: `src/App.tsx`
 - Modify: `tests/SettingsScreen.test.tsx`
 
-- [ ] 建立清单并为每项加存在性测试：SaaS settings extension、图片生成开关、MCP/Skills 管理、Vibe/terminal 配置、隐私遮罩/审计、route-proxy HTTPS、tailscale/web-service/notifications 等现有独立版设置。
-- [ ] 将 OT Settings shell 与现有独立组件组合，确保独立 feature 内容保留但不混入 OT 核心设置组件；SaaS 按 SaaS 子计划组件插槽挂接。
-- [ ] 增加回归断言：OT 设置 tab 可访问且独立版扩展入口仍可打开；SaaS 查询错误不阻塞通用设置。
-- [ ] 运行完整设置测试集与 `pnpm typecheck`。
+- [x] 建立清单并为每项加存在性测试：SaaS settings extension、图片生成开关、MCP/Skills 管理、Vibe/terminal 配置、隐私遮罩/审计、route-proxy HTTPS、tailscale/web-service/notifications 等现有独立版设置。
+- [x] 将 OT Settings shell 与现有独立组件组合，确保独立 feature 内容保留但不混入 OT 核心设置组件；SaaS 按 SaaS 子计划组件插槽挂接。
+- [x] 增加回归断言：OT 设置 tab 可访问且独立版扩展入口仍可打开；SaaS 查询错误不阻塞通用设置。
+- [x] 运行完整设置测试集与 `pnpm typecheck`。
 
 ### Task 5:Gateway/Settings 视觉和全量验证
 
 **Files:**
 - Modify: Gateway/Settings tests as needed
 
-- [ ] 用组件测试覆盖 narrow viewport、collapsed sidebar、loading/error/empty state 与 dialogs 的关闭/键盘行为。
-- [ ] 运行 `pnpm exec vitest run tests/GatewayScreen.test.tsx tests/SettingsScreen.test.tsx tests/PluginsSettings.test.tsx tests/AppLayout.test.tsx`。
-- [ ] 运行 `pnpm typecheck`、`pnpm build`、`git diff --check`；SaaS 相关测试一并运行，确认导航/扩展无回退。
+- [x] 用组件测试覆盖 narrow viewport、collapsed sidebar、loading/error/empty state 与 dialogs 的关闭/键盘行为。
+- [x] 运行 `pnpm exec vitest run tests/GatewayScreen.test.tsx tests/SettingsScreen.test.tsx tests/PluginsSettings.test.tsx tests/AppLayout.test.tsx`。
+- [x] 运行 `pnpm typecheck`、`pnpm build`、`git diff --check`；SaaS 相关测试一并运行，确认导航/扩展无回退。
 
+
+## 续接实施记录（2026-12-04）
+
+Gateway与单viewer生命周期、OT九tabs、独立/SaaS扩展及默认模型write/stale已实施。Tasks 1–4 已按现有 RED/GREEN 证据核对，不重做已完成操作；Task 5 的最终跨模块验证已全部通过，详细结果见最终验收表。
+
+本批完整字段/功能保留清单、作者复核、裁定与人工验收边界见 `docs/validation/2026-12-04-remaining-otools-sync.md`。未提交/推送/升版本；保留 `.superpowers/sdd/` 证据与原有 `.zcode/`。
+
+### 最终验收（2026-12-04）
+
+本计划 Tasks 1–5 完成：Gateway、单viewer订阅生命周期、OT九tabs、独立/SaaS扩展、全局JSON规则/长会话、真实模型枚举与默认模型write/stale均接通。作者复核修复详情焦点/键盘和multipart音频被全局规则误挡两项。PII保留真实模型管理，但未声明目标已具备原生模型推理；非JSON文件不作为文本扫描。
+
+- 前端最终：135 文件 / 1426 passed；Gateway/订阅/导航 30 passed；设置/插件/SaaS 边界 53 passed。
+- Rust 最终：2613 passed / 15 ignored / 0 failed；main/doc-tests通过。15 ignored中2项为由父测试显式运行的fixture child，其余13项是既有人工/外部资源测试。
+- 最终 typecheck/build/rust:check/server:check、发布manifest 64/64、定向rustfmt及git diff --check通过；70个产品/测试文件与最终源码快照一致。
+- 最终是作者自审，未委派独立reviewer；保留明确能力边界与未实测项，详见 `docs/validation/2026-12-04-remaining-otools-sync.md`。未提交、推送、改版本或tag。
+
+
+## PII / live 费用补齐修订（2026-12-04）
+
+本计划上文的“已完成”仅记录前序已实现范围，不意味着可把 PII 原生推理和 live charge 缺失当作永久能力边界。两项已继续实际移植，绑定 `2026-12-04-pii-live-charge-completion.md`；实现、独立只读审查和最新全量验证以 `../../validation/2026-12-04-pii-live-charge-completion.md` 为准。旧测试数及旧源码快照不再作为当前工作区全部功能完成的证据，真实账号/生产模型质量等人工验收仍明确列出。

@@ -150,6 +150,33 @@ fn parse_auth_json_inner(
     })
 }
 
+/// A CPA object for the explicit-save draft. Never persist this in UI storage/logs.
+pub(crate) fn prepared_payload(credential: &ParsedOfficialCredential) -> Result<Value, AppError> {
+    let config: Value =
+        serde_json::from_str(&credential.config_json).map_err(|_| invalid_credentials())?;
+    let secret: Value =
+        serde_json::from_str(&credential.secret_payload_json).map_err(|_| invalid_credentials())?;
+    let mut payload = config.as_object().cloned().unwrap_or_default();
+    if let Some(raw) = payload.remove("raw").and_then(|v| v.as_object().cloned()) {
+        for (key, value) in raw {
+            payload.entry(key).or_insert(value);
+        }
+    }
+    if let Some(secret) = secret.as_object() {
+        payload.extend(
+            secret
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    payload.insert("type".into(), json!(credential.platform));
+    payload.insert("name".into(), json!(credential.display_name));
+    if let Some(email) = &credential.email {
+        payload.insert("email".into(), json!(email));
+    }
+    Ok(Value::Object(payload))
+}
+
 pub(crate) async fn import_account(
     pool: &SqlitePool,
     batch_name: &str,
@@ -258,7 +285,10 @@ mod tests {
     #[test]
     fn access_only_auth_keeps_identity_without_a_refresh_token() {
         let mut auth: Value = serde_json::from_str(&auth_json()).unwrap();
-        auth["tokens"].as_object_mut().unwrap().remove("refresh_token");
+        auth["tokens"]
+            .as_object_mut()
+            .unwrap()
+            .remove("refresh_token");
         let parsed = parse_auth_json_access_only(&auth.to_string(), None)
             .expect("explicit access-only snapshot can use valid access/id tokens");
         let secret: Value = serde_json::from_str(&parsed.secret_payload_json).unwrap();
@@ -267,13 +297,19 @@ mod tests {
         assert!(secret["refresh_token"].is_null());
         let config: Value = serde_json::from_str(&parsed.config_json).unwrap();
         assert_eq!(config["client_id"], "cli-client-from-token");
-        assert_eq!(config["token_endpoint"], "https://auth.openai.com/oauth/token");
+        assert_eq!(
+            config["token_endpoint"],
+            "https://auth.openai.com/oauth/token"
+        );
     }
 
     #[test]
     fn strict_codex_auth_still_rejects_missing_refresh_token() {
         let mut auth: Value = serde_json::from_str(&auth_json()).unwrap();
-        auth["tokens"].as_object_mut().unwrap().remove("refresh_token");
+        auth["tokens"]
+            .as_object_mut()
+            .unwrap()
+            .remove("refresh_token");
         assert!(parse_auth_json(&auth.to_string(), None).is_err());
     }
 

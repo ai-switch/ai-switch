@@ -1,4 +1,4 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFileDialog as open } from "../../lib/nativeUi";
 import { FolderOpen, Plus, RefreshCw, Search } from "lucide-react";
 import { useI18n } from "../../lib/i18n";
 import type { SkillAgentInfo, SkillAgentType, SkillScope } from "../../lib/api/types";

@@ -9,7 +9,6 @@ use crate::paths::AppPaths;
 use crate::services::config_write_service::ConfigWriteRuntimeState;
 use crate::services::deeplink_protocol_service::DeepLinkProtocolRuntime;
 use crate::services::route_proxy_service::{RouteProxyRuntimeState, RouteProxyService};
-use crate::services::route_recovery_service::RouteRecoveryService;
 use crate::services::web_service::{WebService, WebServiceRuntimeState};
 use crate::terminal_manager::TerminalManager;
 use crate::web::event_bridge::{EventEmitter, WebEventBroadcaster};
@@ -297,7 +296,7 @@ mod tests {
 ///
 /// Ctrl+C alone is not enough. `systemd stop`, `docker stop` and every container
 /// orchestrator send SIGTERM, and the default disposition terminates the process
-/// outright — so [`shutdown_runtime`] never runs, the tailscale sidecar and every
+/// outright — so the host shutdown path never runs, the tailscale sidecar and every
 /// PTY child survive the "graceful" stop, and in-flight requests are cut. That is
 /// the most common way this binary is stopped in the deployment it is built for.
 async fn shutdown_signal() {
@@ -324,17 +323,6 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
-}
-
-/// Tauri reclaims these through `RunEvent::Exit`; the standalone server has no
-/// such hook, so it has to do it before returning or PTY children and the
-/// tailscale sidecar are left running.
-async fn shutdown_runtime(state: &Arc<AppState>) {
-    if state.saas.logs.shutdown().await.is_err() {
-        eprintln!("SaaS log queue could not drain before exit");
-    }
-    tailscale_funnel_mod::shutdown(state).await;
-    state.terminals.kill_all();
 }
 
 pub async fn run_from_env() -> Result<(), String> {
@@ -384,14 +372,27 @@ pub async fn run_from_env() -> Result<(), String> {
     let pool = open_migrated_pool(&paths.database_file, &paths.backups_dir)
         .await
         .map_err(|error| error.to_string())?;
-    crate::saas::config::apply_env_config(&pool)
-        .await
-        .map_err(|error| error.to_string())?;
-    let settings = crate::services::settings_service::SettingsService::load(&paths)
-        .await
-        .map_err(|error| error.to_string())?;
+    let core = crate::core_runtime_host::new_core_owner();
+    let settings = async {
+        crate::saas::config::apply_env_config(&pool).await?;
+        crate::services::settings_service::SettingsService::load(&paths).await
+    }
+    .await;
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(error) => {
+            let _ = core.lock().await.shutdown().await;
+            pool.close().await;
+            return Err(error.to_string());
+        }
+    };
     let route_proxy = RouteProxyRuntimeState::default();
-    route_proxy.set_request_body_limit_mib(settings.route_proxy_request_body_limit_mib);
+    crate::services::core_runtime::prepare_core(
+        &paths,
+        Some(&settings),
+        &route_proxy,
+        crate::core_runtime_host::prepare_ports(crate::core_runtime_host::HostProfile::Server),
+    );
     let state = Arc::new(AppState {
         paths,
         pool,
@@ -406,148 +407,109 @@ pub async fn run_from_env() -> Result<(), String> {
         terminal_hub: Arc::new(crate::web::terminal_hub::TerminalHub::default()),
         event_broadcaster: Arc::new(WebEventBroadcaster::new()),
     });
-    state
-        .route_proxy
-        .activity()
-        .set_emitter(EventEmitter::Web(Arc::clone(&state.event_broadcaster)));
-    state
-        .route_proxy
-        .live_log()
-        .set_emitter(EventEmitter::Web(Arc::clone(&state.event_broadcaster)));
-    // Same durable mirror the desktop app keeps, so a server-side incident is
-    // still on disk after a restart. Exporting it is desktop-only (it needs a
-    // save dialog), but the log itself is not.
-    if let Some(writer) = state
-        .route_proxy
-        .live_log()
-        .persist_to(state.paths.logs_dir.clone())
-    {
-        tokio::spawn(writer.run());
-    }
+    crate::services::core_runtime::bind_core_events(
+        &state.paths,
+        &state.route_proxy,
+        EventEmitter::Web(Arc::clone(&state.event_broadcaster)),
+        crate::core_runtime_host::event_bindings(crate::core_runtime_host::HostProfile::Server),
+    );
+    // All address/TLS/config/bind/serve errors converge on this host-owned
+    // cleanup, including errors occurring before the listener is ready.
+    crate::core_runtime_host::run_with_shutdown(&state, &core, async {
+        crate::core_runtime_host::start_runtime(&state, &core).await?;
 
-    // Auto-recovery scheduler for the standalone server binary.
-    {
-        let pool = state.pool.clone();
-        let activity = state.route_proxy.activity();
-        tokio::spawn(async move {
-            RouteRecoveryService::run_loop(pool, activity).await;
-        });
-    }
+        // The standalone server composes the route proxy into this listener. Do not
+        // restore the desktop service here: it would bind a second port.
 
-    // Video generation poller (G-P3). Video is an async task-based API, so the
-    // gateway has to advance tasks itself; the loop idles for free when no task
-    // is in flight.
-    {
-        let video_state = (*state).clone();
-        tokio::spawn(async move {
-            crate::videogen::VideoGenerationService::run_loop(video_state).await;
-        });
-    }
+        let shutdown_state = Arc::clone(&state);
+        let router = build_shared_server_router(Arc::clone(&state), token, static_dir);
+        let addr = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|error| format!("Invalid server address: {error}"))?
+            .next()
+            .ok_or_else(|| "Invalid server address: no addresses resolved".to_string())?;
 
-    // Lift the upstream response id out of legacy rows' stored previews into its
-    // own column, mirroring the desktop app, so the cache-cleanup feature can
-    // later delete those previews without losing the CLI-transcript join.
-    {
-        let pool = state.pool.clone();
-        tokio::spawn(
-            crate::services::usage_response_id_backfill_service::backfill_upstream_response_ids_after_startup(
-                pool,
-            ),
-        );
-    }
-
-    // The standalone server composes the route proxy into this listener. Do not
-    // restore the desktop service here: it would bind a second port.
-
-    let shutdown_state = Arc::clone(&state);
-    let router = build_shared_server_router(Arc::clone(&state), token, static_dir);
-    let addr = tokio::net::lookup_host((host.as_str(), port))
-        .await
-        .map_err(|error| format!("Invalid server address: {error}"))?
-        .next()
-        .ok_or_else(|| "Invalid server address: no addresses resolved".to_string())?;
-
-    let rustls_config = if let Some((certificate_path, private_key_path)) = tls_paths {
-        Some(
-            axum_server::tls_rustls::RustlsConfig::from_pem_file(
-                certificate_path,
-                private_key_path,
+        let rustls_config = if let Some((certificate_path, private_key_path)) = tls_paths {
+            Some(
+                axum_server::tls_rustls::RustlsConfig::from_pem_file(
+                    certificate_path,
+                    private_key_path,
+                )
+                .await
+                .map_err(|error| format!("Could not load HTTPS certificate: {error}"))?,
             )
-            .await
-            .map_err(|error| format!("Could not load HTTPS certificate: {error}"))?,
-        )
-    } else {
-        None
-    };
-    // Reconcile a funnel mapping a crashed run left behind, even if the bind
-    // below is about to fail.
-    if let Err(error) = tailscale_funnel_mod::initialize(&state).await {
-        eprintln!("funnel startup reconcile failed: {error}");
-    }
-    let listener = bind_server_listener(addr).await?;
-    let bound_address = listener
-        .local_addr()
-        .map_err(|error| format!("Could not read server address: {error}"))?;
-    let scheme = if rustls_config.is_some() {
-        "https"
-    } else {
-        "http"
-    };
-    RouteProxyService::mark_shared_listener(
-        &shutdown_state.route_proxy,
-        host.clone(),
-        bound_address.port(),
-        bound_web_base_url(scheme, bound_address),
-    )
-    .await;
-    RouteProxyService::set_route_access_enabled(&shutdown_state.route_proxy, true).await;
-    WebService::mark_standalone_listener(
-        &shutdown_state,
-        advertised_web_host(bound_address),
-        bound_address.port(),
-        bound_web_base_url(scheme, bound_address),
-    )
-    .await;
-    // Re-publish the funnel if the persisted preference still asks for it.
-    tailscale_funnel_mod::restore(Arc::clone(&shutdown_state));
-
-    if let Some(rustls_config) = rustls_config {
-        let listener = listener
-            .into_std()
-            .map_err(|error| format!("Could not prepare HTTPS listener: {error}"))?;
-        println!(
-            "AI Switch server listening on {}",
-            bound_web_base_url("https", bound_address)
-        );
-        // axum_server has no `with_graceful_shutdown`, so the signal goes
-        // through its handle instead.
-        let handle = axum_server::Handle::new();
-        {
-            let handle = handle.clone();
-            tokio::spawn(async move {
-                shutdown_signal().await;
-                handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
-            });
+        } else {
+            None
+        };
+        // Reconcile a funnel mapping a crashed run left behind, even if the bind
+        // below is about to fail.
+        if let Err(error) = tailscale_funnel_mod::initialize(&state).await {
+            eprintln!("funnel startup reconcile failed: {error}");
         }
-        let result = axum_server::from_tcp_rustls(listener, rustls_config)
-            .handle(handle)
-            .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .await
-            .map_err(|error| format!("HTTPS server error: {error}"));
-        RouteProxyService::clear_shared_listener(&shutdown_state.route_proxy).await;
-        shutdown_runtime(&shutdown_state).await;
-        result
-    } else {
-        println!(
-            "AI Switch server listening on {}",
-            bound_web_base_url("http", bound_address)
-        );
-        let result = axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown_signal())
-            .await
-            .map_err(|error| format!("Server error: {error}"));
-        RouteProxyService::clear_shared_listener(&shutdown_state.route_proxy).await;
-        shutdown_runtime(&shutdown_state).await;
-        result
-    }
+        let listener = bind_server_listener(addr).await?;
+        let bound_address = listener
+            .local_addr()
+            .map_err(|error| format!("Could not read server address: {error}"))?;
+        let scheme = if rustls_config.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        RouteProxyService::mark_shared_listener(
+            &shutdown_state.route_proxy,
+            host.clone(),
+            bound_address.port(),
+            bound_web_base_url(scheme, bound_address),
+        )
+        .await;
+        RouteProxyService::set_route_access_enabled(&shutdown_state.route_proxy, true).await;
+        WebService::mark_standalone_listener(
+            &shutdown_state,
+            advertised_web_host(bound_address),
+            bound_address.port(),
+            bound_web_base_url(scheme, bound_address),
+        )
+        .await;
+        // Re-publish the funnel if the persisted preference still asks for it.
+        tailscale_funnel_mod::restore(Arc::clone(&shutdown_state));
+
+        if let Some(rustls_config) = rustls_config {
+            let listener = listener
+                .into_std()
+                .map_err(|error| format!("Could not prepare HTTPS listener: {error}"))?;
+            println!(
+                "AI Switch server listening on {}",
+                bound_web_base_url("https", bound_address)
+            );
+            // axum_server has no `with_graceful_shutdown`, so the signal goes
+            // through its handle instead.
+            let handle = axum_server::Handle::new();
+            let signal_task = {
+                let handle = handle.clone();
+                tokio::spawn(async move {
+                    shutdown_signal().await;
+                    handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+                })
+            };
+            let result = axum_server::from_tcp_rustls(listener, rustls_config)
+                .handle(handle)
+                .serve(router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .await
+                .map_err(|error| format!("HTTPS server error: {error}"));
+            signal_task.abort();
+            let _ = signal_task.await;
+            result
+        } else {
+            println!(
+                "AI Switch server listening on {}",
+                bound_web_base_url("http", bound_address)
+            );
+            let result = axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown_signal())
+                .await
+                .map_err(|error| format!("Server error: {error}"));
+            result
+        }
+    })
+    .await
 }

@@ -1,9 +1,10 @@
+import { updateSettings } from "../lib/api/settingsUpdates";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkUpdate, getSettings, saveSettings } from "../lib/api/client";
+import { checkUpdate, getSettings } from "../lib/api/client";
 import { useI18n, type Language } from "../lib/i18n";
 import { isDesktop } from "../lib/transport";
 import { BETA_UPDATE_ENDPOINT, STABLE_UPDATE_ENDPOINT, UPDATE_CHANNEL_CHANGED_EVENT } from "../lib/updateChannel";
@@ -135,8 +136,7 @@ export function UpdatesScreen() {
 
   const channelMutation = useMutation({
     mutationFn: async (enabled: boolean) => {
-      const settings = await getSettings();
-      return saveSettings({ ...settings, beta_updates_enabled: enabled });
+      return updateSettings({ beta_updates_enabled: enabled });
     },
     onSuccess: (saved) => {
       queryClient.setQueryData(["settings"], saved);

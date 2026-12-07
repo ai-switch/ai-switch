@@ -16,8 +16,7 @@ pub async fn start_pii_model_download(
     mirror: Option<String>,
 ) -> Result<(), ApiError> {
     pii_model_runtime()
-        .downloads()
-        .start(&state.paths, mirror.as_deref())
+        .start_download(&state.paths, mirror.as_deref())
         .await
         .map_err(ApiError::from)
 }
@@ -37,9 +36,7 @@ pub async fn delete_pii_model(state: State<'_, AppState>) -> Result<(), ApiError
 }
 
 #[tauri::command]
-pub async fn warm_pii_model(
-    state: State<'_, AppState>,
-) -> Result<PiiModelStatusView, ApiError> {
+pub async fn warm_pii_model(state: State<'_, AppState>) -> Result<PiiModelStatusView, ApiError> {
     pii_model_runtime()
         .warm(&state.paths)
         .await

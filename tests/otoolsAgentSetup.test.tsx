@@ -44,7 +44,9 @@ describe("agent setup", () => {
       );
       expect(found, `${label} entry must survive`).toBe(true);
     }
-    expect(settings).toContain("plugin-management-settings");
+    expect(readFileSync("src/host/settings.tsx", "utf8")).toContain("plugin-management-settings");
+    expect(settings).toContain("renderContributions(\"plugins.cards\")");
+    expect(settings).not.toContain("plugin-management-settings");
     expect(settings).toContain("PluginsSettings");
     expect(apiTypes).toContain("DeleteClaudeBackupGroupInput");
     expect(accounts.length).toBeGreaterThan(1000);

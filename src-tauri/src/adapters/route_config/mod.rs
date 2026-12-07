@@ -4,12 +4,12 @@ mod client_home;
 mod codex;
 mod deepseek_harness;
 pub(crate) mod gemini_env;
-mod third_party_agents;
 mod hermes;
 mod json_agent;
 mod openclaw;
 mod opencode;
 mod qoder_cli;
+mod third_party_agents;
 mod workbuddy;
 mod zcode;
 
@@ -82,6 +82,7 @@ pub(super) fn route_proxy_key_matches(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteConfigInput {
+    pub codex_default_model: Option<String>,
     pub base_url: String,
     pub route_proxy_key: String,
     /// Proxy keys this platform used before rotation. A hand-made client entry
@@ -136,6 +137,7 @@ pub struct ClientTargetDescriptor {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaudeEnvPlan {
+    pub auto_compact_window: Option<u32>,
     pub subagent_model: Option<String>,
     /// Model for requests that don't land on one of the four `/model` roles.
     pub fallback_model: Option<String>,
@@ -411,15 +413,29 @@ mod tests {
     fn key_adoption_does_not_accept_a_second_client_suffix() {
         let aliases = vec!["sk-old".to_string()];
         for configured in ["sk-current", "sk-current.zcode", "sk-old", "sk-old.zcode"] {
-            assert!(route_proxy_key_matches(configured, "zcode", "sk-current.zcode", &aliases));
+            assert!(route_proxy_key_matches(
+                configured,
+                "zcode",
+                "sk-current.zcode",
+                &aliases
+            ));
         }
-        for configured in ["sk-current.zcode.zcode", "sk-current.workbuddy", "sk-old.workbuddy", ""] {
-            assert!(!route_proxy_key_matches(configured, "zcode", "sk-current.zcode", &aliases), "{configured}");
+        for configured in [
+            "sk-current.zcode.zcode",
+            "sk-current.workbuddy",
+            "sk-old.workbuddy",
+            "",
+        ] {
+            assert!(
+                !route_proxy_key_matches(configured, "zcode", "sk-current.zcode", &aliases),
+                "{configured}"
+            );
         }
     }
 
     fn input() -> RouteConfigInput {
         RouteConfigInput {
+            codex_default_model: None,
             base_url: BASE_URL.to_string(),
             route_proxy_key: ROUTE_PROXY_KEY.to_string(),
             route_proxy_key_aliases: Vec::new(),
@@ -600,6 +616,7 @@ api_key = "legacy-key"
 
         let with_alias = RouteConfigInput {
             claude_env: ClaudeEnvPlan {
+                auto_compact_window: None,
                 subagent_model: Some("claude-subagent".to_string()),
                 fallback_model: None,
                 slots: Vec::new(),
@@ -646,6 +663,7 @@ api_key = "legacy-key"
 
         let plan = |pairs: &[(&str, Value)]| RouteConfigInput {
             claude_env: ClaudeEnvPlan {
+                auto_compact_window: None,
                 client_config: (!pairs.is_empty()).then(|| {
                     pairs
                         .iter()
@@ -734,6 +752,7 @@ api_key = "legacy-key"
         let registry = TargetAdapterRegistry::new();
         let with_alias = RouteConfigInput {
             claude_env: ClaudeEnvPlan {
+                auto_compact_window: None,
                 subagent_model: Some("claude-subagent".to_string()),
                 fallback_model: None,
                 slots: Vec::new(),
@@ -914,7 +933,6 @@ api_key = "legacy-key"
         assert_eq!(claude.iter().filter(|client| client.native).count(), 1);
     }
 
-
     #[test]
     fn new_agent_clients_write_native_provider_configs_without_touching_other_settings() {
         let registry = TargetAdapterRegistry::new();
@@ -938,22 +956,40 @@ api_key = "legacy-key"
             ..input()
         };
 
-        let pi = registry.by_client_and_platform("pi", PlatformId::Codex).unwrap();
-        assert_eq!(pi.resolve_path(Path::new("/home/user")), Path::new("/home/user/.pi/agent/models.json"));
+        let pi = registry
+            .by_client_and_platform("pi", PlatformId::Codex)
+            .unwrap();
+        assert_eq!(
+            pi.resolve_path(Path::new("/home/user")),
+            Path::new("/home/user/.pi/agent/models.json")
+        );
         let pi_json: serde_json::Value = serde_json::from_slice(
             &pi.render(
                 Path::new("models.json"),
                 Some(br#"{"providers":{"other":{"api":"openai-completions"}},"keep":true}"#),
                 &with_models,
-            ).unwrap(),
-        ).unwrap();
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(pi_json["keep"], true);
         assert_eq!(pi_json["providers"]["ai-switch"]["apiKey"], ROUTE_PROXY_KEY);
-        assert_eq!(pi_json["providers"]["ai-switch"]["models"][0]["id"], "gpt-6.2-astra");
-        assert_eq!(pi_json["providers"]["ai-switch"]["models"][0]["contextWindow"], 262144);
+        assert_eq!(
+            pi_json["providers"]["ai-switch"]["models"][0]["id"],
+            "gpt-6.2-astra"
+        );
+        assert_eq!(
+            pi_json["providers"]["ai-switch"]["models"][0]["contextWindow"],
+            262144
+        );
 
-        let kimi = registry.by_client_and_platform("kimi_code", PlatformId::Codex).unwrap();
-        assert_eq!(kimi.resolve_path(Path::new("/home/user")), Path::new("/home/user/.kimi/config.toml"));
+        let kimi = registry
+            .by_client_and_platform("kimi_code", PlatformId::Codex)
+            .unwrap();
+        assert_eq!(
+            kimi.resolve_path(Path::new("/home/user")),
+            Path::new("/home/user/.kimi/config.toml")
+        );
         let kimi_text = String::from_utf8(kimi.render(
             Path::new("config.toml"),
             Some(b"# keep comment\n[services.moonshot_search]\nbase_url = \"https://search.example\"\n"),
@@ -961,17 +997,36 @@ api_key = "legacy-key"
         ).unwrap()).unwrap();
         let kimi_doc = kimi_text.parse::<toml::Value>().unwrap();
         assert!(kimi_text.contains("# keep comment"));
-        assert_eq!(kimi_doc["providers"]["ai-switch"]["type"].as_str(), Some("openai_legacy"));
-        assert_eq!(kimi_doc["providers"]["ai-switch"]["api_key"].as_str(), Some(ROUTE_PROXY_KEY));
-        assert_eq!(kimi_doc["default_model"].as_str(), Some("ai-switch-gpt-6.2-astra"));
+        assert_eq!(
+            kimi_doc["providers"]["ai-switch"]["type"].as_str(),
+            Some("openai_legacy")
+        );
+        assert_eq!(
+            kimi_doc["providers"]["ai-switch"]["api_key"].as_str(),
+            Some(ROUTE_PROXY_KEY)
+        );
+        assert_eq!(
+            kimi_doc["default_model"].as_str(),
+            Some("ai-switch-gpt-6.2-astra")
+        );
 
-        let minimax = registry.by_client_and_platform("minimax_agent", PlatformId::Codex).unwrap();
-        assert_eq!(minimax.resolve_path(Path::new("/home/user")), Path::new("/home/user/.mini-agent/config/config.yaml"));
-        let minimax_yaml: serde_yaml::Value = serde_yaml::from_slice(&minimax.render(
-            Path::new("config.yaml"),
-            Some(b"workspace_dir: ./work\nmax_steps: 5\n"),
-            &with_models,
-        ).unwrap()).unwrap();
+        let minimax = registry
+            .by_client_and_platform("minimax_agent", PlatformId::Codex)
+            .unwrap();
+        assert_eq!(
+            minimax.resolve_path(Path::new("/home/user")),
+            Path::new("/home/user/.mini-agent/config/config.yaml")
+        );
+        let minimax_yaml: serde_yaml::Value = serde_yaml::from_slice(
+            &minimax
+                .render(
+                    Path::new("config.yaml"),
+                    Some(b"workspace_dir: ./work\nmax_steps: 5\n"),
+                    &with_models,
+                )
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(minimax_yaml["workspace_dir"].as_str(), Some("./work"));
         assert_eq!(minimax_yaml["provider"].as_str(), Some("openai"));
         assert_eq!(minimax_yaml["api_key"].as_str(), Some(ROUTE_PROXY_KEY));
@@ -981,33 +1036,60 @@ api_key = "legacy-key"
     #[test]
     fn agy_writes_supported_settings_and_a_credentialed_launcher_as_companion() {
         let registry = TargetAdapterRegistry::new();
-        let agy = registry.by_client_and_platform("agy", PlatformId::Gemini).expect("AGY adapter");
+        let agy = registry
+            .by_client_and_platform("agy", PlatformId::Gemini)
+            .expect("AGY adapter");
         assert!(!agy.native());
         assert_eq!(agy.companion_target_keys(), &["agy_launcher"]);
         let mut plan = input();
         plan.client_models.push(ClientModel {
-            id: "gemini-pro".into(), context_window: 200_000, max_output_tokens: 32_000,
-            reasoning_levels: Vec::new(), supports_image_input: true,
+            id: "gemini-pro".into(),
+            context_window: 200_000,
+            max_output_tokens: 32_000,
+            reasoning_levels: Vec::new(),
+            supports_image_input: true,
         });
         let path = Path::new("settings.json");
         let bytes = agy.render(path, Some(br#"{"colorScheme":"tokyo night","customModelsConfig":{"customModels":{"personal":{"modelName":"keep"}}}}"#), &plan).unwrap();
         let root: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(root["modelProvider"], "gemini");
         assert_eq!(root["colorScheme"], "tokyo night");
-        assert_eq!(root["customModelsConfig"]["customModels"]["personal"]["modelName"], "keep");
-        assert_eq!(root["customModelsConfig"]["customModels"]["ai-switch-gemini-pro"]["modelName"], format!("gemini-api://{BASE_URL}/models/gemini-pro"));
+        assert_eq!(
+            root["customModelsConfig"]["customModels"]["personal"]["modelName"],
+            "keep"
+        );
+        assert_eq!(
+            root["customModelsConfig"]["customModels"]["ai-switch-gemini-pro"]["modelName"],
+            format!("gemini-api://{BASE_URL}/models/gemini-pro")
+        );
         assert!(!String::from_utf8(bytes).unwrap().contains(ROUTE_PROXY_KEY));
         let launcher = registry.by_target_key("agy_launcher").unwrap();
         assert!(!launcher.visible_in_setup());
-        let script = String::from_utf8(launcher.render(Path::new("ai-switch.ps1"), None, &plan).unwrap()).unwrap();
+        let script = String::from_utf8(
+            launcher
+                .render(Path::new("ai-switch.ps1"), None, &plan)
+                .unwrap(),
+        )
+        .unwrap();
         assert!(script.contains("$env:GEMINI_API_KEY ="));
         assert!(script.contains(ROUTE_PROXY_KEY));
         assert!(script.contains("$env:GOOGLE_GEMINI_BASE_URL ="));
         assert!(script.contains("& agy @args"));
-        let unix_script = String::from_utf8(launcher.render(Path::new("ai-switch.sh"), None, &plan).unwrap()).unwrap();
+        let unix_script = String::from_utf8(
+            launcher
+                .render(Path::new("ai-switch.sh"), None, &plan)
+                .unwrap(),
+        )
+        .unwrap();
         assert!(unix_script.contains("export GEMINI_API_KEY="));
         assert!(unix_script.contains("exec agy \"$@\""));
-        assert!(launcher.render(Path::new("ai-switch.sh"), Some(b"# user script\necho keep"), &plan).is_err());
+        assert!(launcher
+            .render(
+                Path::new("ai-switch.sh"),
+                Some(b"# user script\necho keep"),
+                &plan
+            )
+            .is_err());
     }
 
     #[test]

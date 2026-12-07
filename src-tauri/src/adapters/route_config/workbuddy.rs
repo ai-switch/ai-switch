@@ -3,8 +3,7 @@ use super::{
     route_proxy_key_matches, ClientModel, RouteConfigInput, TargetAdapter, TargetInspection,
 };
 use crate::{
-    error::AppError,
-    models::platform::PlatformId,
+    error::AppError, models::platform::PlatformId,
     services::route_pool_model_mode::VENDOR_MODEL_TAG,
 };
 use serde_json::{json, Map, Value};
@@ -445,6 +444,7 @@ mod tests {
 
     fn input(models: &[&str]) -> RouteConfigInput {
         RouteConfigInput {
+            codex_default_model: None,
             base_url: BASE_URL.to_string(),
             route_proxy_key: CODEX_KEY.to_string(),
             route_proxy_key_aliases: Vec::new(),
@@ -511,8 +511,12 @@ mod tests {
         let mut row = input(&["deepseek-v4-flash", "gpt-5.6-sol"]);
         // The account declared nothing, so `resolve_client_models` fills the
         // default ladder; DeepSeek‑V4 gets the extra `max` tier.
-        row.client_models[0].reasoning_levels =
-            vec!["low".to_string(), "medium".to_string(), "high".to_string(), "max".to_string()];
+        row.client_models[0].reasoning_levels = vec![
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+            "max".to_string(),
+        ];
         row.client_models[1].reasoning_levels = vec![
             "low".to_string(),
             "medium".to_string(),
@@ -740,7 +744,11 @@ mod tests {
 
         assert_eq!(
             ids(&json),
-            vec!["my-own-model", "claude-sonnet-alias", "AISwitch:gpt-5.6-sol"]
+            vec![
+                "my-own-model",
+                "claude-sonnet-alias",
+                "AISwitch:gpt-5.6-sol"
+            ]
         );
         // We never author availableModels, so a user who curated it keeps it.
         assert_eq!(json["availableModels"], json!(["my-own-model"]));
@@ -818,7 +826,11 @@ mod tests {
             with_alias.route_proxy_key = format!("{CODEX_KEY}.workbuddy");
             with_alias.route_proxy_key_aliases = vec!["sk-ai-switch-previous".to_string()];
             let bytes = codex_adapter()
-                .render(Path::new("models.json"), Some(existing.as_bytes()), &with_alias)
+                .render(
+                    Path::new("models.json"),
+                    Some(existing.as_bytes()),
+                    &with_alias,
+                )
                 .expect("render");
             let json: Value = serde_json::from_slice(&bytes).expect("valid JSON");
 

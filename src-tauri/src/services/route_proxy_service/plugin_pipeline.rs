@@ -181,6 +181,12 @@ fn restore_plugin_privacy(
     if records.is_empty() {
         return bytes.to_vec();
     }
+    // Restore JSON string VALUES, not serialized bytes: source quotes,
+    // backslashes and newlines must be escaped by the serializer.
+    if let Ok(mut value) = serde_json::from_slice::<Value>(bytes) {
+        restore_privacy_value(&mut value, records);
+        return serde_json::to_vec(&value).unwrap_or_else(|_| bytes.to_vec());
+    }
     let Ok(text) = std::str::from_utf8(bytes) else {
         return bytes.to_vec();
     };
@@ -264,27 +270,34 @@ fn apply_plugin_buffered_response(
     headers: &mut HeaderMap,
     records: &crate::services::privacy_mask_service::MaskRecords,
 ) -> Vec<u8> {
-    let Some(pipeline) = explicit_plugin_pipeline(&credential.config_json) else {
+    let pipeline = explicit_plugin_pipeline(&credential.config_json);
+    if pipeline.is_none() && records.is_empty() {
         return body.to_vec();
-    };
-    if looks_like_sse(body) {
+    }
+    let result = if looks_like_sse(body) {
         let context = plugin_context(credential, platform, path, "stream", None, headers, None);
         let mut framer = crate::services::route_proxy_stream::SseFramer::new();
         let mut blocks = framer.push_blocks(body);
         blocks.extend(framer.finish_block());
-        let result = blocks
-            .iter()
-            .map(|block| rewrite_plugin_sse_block(&pipeline, block, &context, records))
-            .collect::<String>();
-        if result.as_bytes() != body {
-            headers.remove(axum::http::header::CONTENT_LENGTH);
+        let mut restorer = PrivacySseRestorer::new(records.clone().into());
+        let mut result = String::new();
+        for block in blocks {
+            let block = pipeline.as_ref().map_or(block.clone(), |pipeline| {
+                rewrite_plugin_sse_block(pipeline, &block, &context, &Default::default())
+            });
+            result.push_str(&restorer.rewrite(&block));
         }
+        result.push_str(&restorer.finish());
         result.into_bytes()
     } else {
         let transformed =
             apply_account_plugin_stage(credential, platform, path, "response", None, body, headers);
         restore_plugin_privacy(&transformed, records)
+    };
+    if result != body {
+        headers.remove(axum::http::header::CONTENT_LENGTH);
     }
+    result
 }
 
 fn apply_plugin_stream_response(
@@ -293,49 +306,75 @@ fn apply_plugin_stream_response(
     platform: &str,
     path: &str,
     headers: &HeaderMap,
-    records: crate::services::privacy_mask_service::MaskRecords,
+    records: impl Into<PrivacyRestoreContext>,
 ) -> Body {
-    let Some(pipeline) = explicit_plugin_pipeline(&credential.config_json) else {
-        return body;
-    };
+    let pipeline = explicit_plugin_pipeline(&credential.config_json);
     let context = plugin_context(credential, platform, path, "stream", None, headers, None);
     let input = body.into_data_stream();
     let state = (
         Box::pin(input),
-        crate::services::route_proxy_stream::SseFramer::new(),
+        SseFramer::new(),
         false,
         pipeline,
         context,
-        records,
+        PrivacySseRestorer::new(records.into()),
+        None::<axum::Error>,
     );
     let output = futures_util::stream::unfold(
         state,
-        |(mut input, mut framer, mut done, pipeline, context, records)| async move {
+        |(mut input, mut framer, mut done, pipeline, context, mut restorer, mut error)| async move {
+            if let Some(error) = error.take() {
+                return Some((
+                    Err(error),
+                    (input, framer, true, pipeline, context, restorer, None),
+                ));
+            }
             if done {
                 return None;
             }
             loop {
                 let blocks = match futures_util::StreamExt::next(&mut input).await {
-                    Some(Ok(bytes)) => framer.push_blocks(&bytes),
-                    Some(Err(error)) => {
+                    // The context only grows. While it is empty and no plugin
+                    // runs, keep the pre-existing byte-for-byte/zero-holdback
+                    // path. A continuation can install records before yielding
+                    // its next event and activate framing on that boundary.
+                    Some(Ok(bytes)) if pipeline.is_none() && restorer.records.is_empty() => {
                         return Some((
-                            Err(error),
-                            (input, framer, true, pipeline, context, records),
-                        ))
+                            Ok(bytes),
+                            (input, framer, done, pipeline, context, restorer, error),
+                        ));
+                    }
+                    Some(Ok(bytes)) => framer.push_blocks(&bytes),
+                    Some(Err(err)) => {
+                        done = true;
+                        error = Some(err);
+                        framer.finish_block().into_iter().collect()
                     }
                     None => {
                         done = true;
                         framer.finish_block().into_iter().collect()
                     }
                 };
-                let text = blocks
-                    .iter()
-                    .map(|block| rewrite_plugin_sse_block(&pipeline, block, &context, &records))
-                    .collect::<String>();
+                let mut text = String::new();
+                for block in blocks {
+                    let block = pipeline.as_ref().map_or(block.clone(), |pipeline| {
+                        rewrite_plugin_sse_block(pipeline, &block, &context, &Default::default())
+                    });
+                    text.push_str(&restorer.rewrite(&block));
+                }
+                if done {
+                    text.push_str(&restorer.finish());
+                }
                 if !text.is_empty() {
                     return Some((
                         Ok(axum::body::Bytes::from(text)),
-                        (input, framer, done, pipeline, context, records),
+                        (input, framer, done, pipeline, context, restorer, error),
+                    ));
+                }
+                if let Some(error) = error.take() {
+                    return Some((
+                        Err(error),
+                        (input, framer, true, pipeline, context, restorer, None),
                     ));
                 }
                 if done {

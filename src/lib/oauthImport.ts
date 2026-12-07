@@ -61,3 +61,22 @@ export class OAuthImportOwner {
     for (const listener of this.listeners) listener();
   }
 }
+
+
+/** Vendor-bound allowlist. Never open arbitrary CLI output in the browser. */
+export function isSafeOAuthAuthorizationUrl(text: string, vendor: import("./api/types").OAuthVendor): boolean {
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443")) return false;
+    const hosts: Record<string, readonly string[]> = {
+      codex: ["auth.openai.com", "auth0.openai.com", "chatgpt.com"],
+      claude: ["claude.ai", "console.anthropic.com", "platform.claude.com"],
+      gemini: ["accounts.google.com"], grok: ["auth.x.ai"],
+    };
+    const paths: Record<string, readonly string[]> = {
+      codex: ["/oauth/authorize", "/authorize", "/codex/device", "/device"],
+      claude: ["/oauth/authorize"], gemini: ["/o/oauth2/v2/auth"], grok: ["/oauth2/authorize"],
+    };
+    return hosts[vendor].includes(url.hostname) && paths[vendor].includes(url.pathname);
+  } catch { return false; }
+}

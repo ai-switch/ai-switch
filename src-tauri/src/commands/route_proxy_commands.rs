@@ -77,6 +77,7 @@ pub async fn write_route_proxy_configs(
     base_url: Option<String>,
     platform: String,
     client_keys: Option<Vec<String>>,
+    codex_default_model: Option<String>,
 ) -> Result<Vec<ConfigWriteOutcome>, ApiError> {
     let status = RouteProxyService::status(&state.route_proxy).await;
     let resolved = base_url
@@ -98,13 +99,14 @@ pub async fn write_route_proxy_configs(
             })
         })?;
 
-    RouteConfigService::write_configs(
+    RouteConfigService::write_configs_with_codex_default_model(
         &state.paths,
         &state.pool,
         &state.config_writes,
         &resolved,
         &platform,
         client_keys.as_deref(),
+        codex_default_model.as_deref(),
     )
     .await
     .map_err(ApiError::from)
@@ -119,6 +121,7 @@ pub async fn route_config_write_is_stale(
     base_url: Option<String>,
     platform: String,
     client_keys: Option<Vec<String>>,
+    codex_default_model: Option<String>,
 ) -> Result<bool, ApiError> {
     let status = RouteProxyService::status(&state.route_proxy).await;
     let Some(resolved) = base_url
@@ -132,12 +135,13 @@ pub async fn route_config_write_is_stale(
         return Ok(false);
     };
 
-    Ok(RouteConfigService::config_write_is_stale(
+    Ok(RouteConfigService::config_write_is_stale_with_model(
         &state.paths,
         &state.pool,
         &resolved,
         &platform,
         client_keys.as_deref(),
+        codex_default_model.as_deref(),
     )
     .await)
 }
@@ -145,10 +149,18 @@ pub async fn route_config_write_is_stale(
 /// Read-only preview of what the next Claude config write would put into the
 /// `/model` slots; no file is touched.
 #[tauri::command]
-pub async fn get_claude_slot_plan(
-    state: State<'_, AppState>,
-) -> Result<ClaudeSlotPlan, ApiError> {
+pub async fn get_claude_slot_plan(state: State<'_, AppState>) -> Result<ClaudeSlotPlan, ApiError> {
     RouteConfigService::claude_slot_plan(&state.paths, &state.pool)
+        .await
+        .map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub async fn list_route_proxy_models(
+    state: State<'_, AppState>,
+    platform: String,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    RouteConfigService::list_proxy_models(&state.pool, &platform)
         .await
         .map_err(ApiError::from)
 }

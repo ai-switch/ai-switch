@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { open } from "@tauri-apps/plugin-dialog";
+import { openFileDialog as open } from "../../lib/nativeUi";
 import { FolderOpen, Package, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiClientError } from "../../lib/api/errors";

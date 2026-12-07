@@ -19,7 +19,9 @@ use tauri::State;
 
 #[tauri::command]
 pub async fn get_quota_overview(state: State<'_, AppState>) -> Result<QuotaOverview, ApiError> {
-    get_quota_overview_core(&state.pool).await.map_err(ApiError::from)
+    get_quota_overview_core(&state.pool)
+        .await
+        .map_err(ApiError::from)
 }
 
 /// Read-only detection: never opens the credentials file and never imports.
@@ -31,7 +33,7 @@ pub async fn detect_subscription_login(
 }
 
 /// Explicit import through the same official-account path as Codex OAuth.
-#[tauri::command(rename_all = "snake_case")]
+#[tauri::command]
 pub async fn import_subscription_login(
     state: State<'_, AppState>,
     vendor: SubscriptionVendor,
@@ -66,7 +68,7 @@ pub async fn get_privacy_mask_insights(
         .map_err(ApiError::from)
 }
 
-#[tauri::command(rename_all = "snake_case")]
+#[tauri::command]
 pub async fn restore_native_config(
     state: State<'_, AppState>,
     target_key: String,
@@ -79,4 +81,13 @@ pub async fn restore_native_config(
     )
     .await
     .map_err(ApiError::from)
+}
+
+#[tauri::command]
+pub async fn prepare_subscription_login(
+    vendor: SubscriptionVendor,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    crate::core::subscription_login::prepare_subscription_login_core(vendor)
+        .await
+        .map_err(ApiError::from)
 }

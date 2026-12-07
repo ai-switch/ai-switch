@@ -271,3 +271,20 @@ describe("command contract", () => {
     expect(webSource).not.toMatch(/^\s*"open_session_terminal"\s*=>/m);
   });
 });
+
+describe("native subscription and restore argument contracts", () => {
+  it.each(["import_subscription_login","restore_native_config"])("matches required arguments for %s", (command) => {
+    const source=readSource("src-tauri/src/commands/b2_commands.rs");
+    const declaration=new RegExp(`(#\\[tauri::command[^\\]]*\\])\\s*pub async fn ${command}\\(([\\s\\S]*?)\\) ->`).exec(source);
+    expect(declaration).not.toBeNull();
+    const call=invokeCalls(readSource("src/lib/api/client.ts")).find(item=>item.command===command)!;
+    const parsed=ts.createSourceFile("args.ts",`const args = {${call.body}}`,ts.ScriptTarget.Latest,true);
+    const statement=parsed.statements[0] as ts.VariableStatement;
+    const object=statement.declarationList.declarations[0].initializer as ts.ObjectLiteralExpression;
+    const keys=object.properties.map(property=>property.name?.getText(parsed));
+    for (const match of declaration![2].matchAll(/\b(\w+): String/g)) {
+      const key=declaration![1].includes('rename_all = "snake_case"')?match[1]:match[1].replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase());
+      expect(keys).toContain(key);
+    }
+  });
+});

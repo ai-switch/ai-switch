@@ -62,8 +62,8 @@ pub fn ort_asset() -> Option<Artifact> {
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some((
             "onnxruntime-osx-arm64-1.22.0.tgz",
-            15_376_233u64,
-            "c3a2f0b21cd4e6f0ad2e0b7b45e6f46b3ba4bd7d9fca9a4d0e6b2e7e4f9a2c11",
+            25_943_843u64,
+            "cab6dcbd77e7ec775390e7b73a8939d45fec3379b017c7cb74f5b204c1a1cc07",
         ))
     } else {
         None
@@ -103,17 +103,37 @@ pub fn resolve_url(artifact: &Artifact, mirror: Option<&str>) -> String {
 /// Verify exact size and SHA-256. No diagnostic includes file contents.
 pub fn verify_file(path: &std::path::Path, artifact: &Artifact) -> Result<u64, String> {
     use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path).map_err(|error| format!("read failed: {error}"))?;
-    if bytes.len() as u64 != artifact.size {
-        return Err("size mismatch".to_string());
+    use std::io::Read;
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|_| "artifact unavailable".to_string())?;
+    if !metadata.is_file() || metadata.len() != artifact.size {
+        return Err("size or file type mismatch".into());
     }
-    let digest = Sha256::digest(&bytes);
-    let actual = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let mut file = std::fs::File::open(path).map_err(|_| "artifact unavailable".to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|_| "artifact read failed".to_string())?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
     if actual != artifact.sha256 {
-        return Err("hash mismatch".to_string());
+        return Err("hash mismatch".into());
     }
-    Ok(bytes.len() as u64)
+    Ok(artifact.size)
+}
+
+pub fn ort_library_file_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "onnxruntime.dll"
+    } else if cfg!(target_os = "macos") {
+        "libonnxruntime.dylib"
+    } else {
+        "libonnxruntime.so"
+    }
 }

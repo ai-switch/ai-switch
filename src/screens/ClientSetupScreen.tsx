@@ -1,3 +1,4 @@
+import { updateSettings } from "../lib/api/settingsUpdates";
 ﻿import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, HelpCircle, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -20,7 +21,6 @@ import {
   restoreNativeConfig,
   rollbackConfigSnapshot,
   routeConfigWriteIsStale,
-  saveSettings,
   setRoutePoolModelMode,
   updateClaudeAccountSlotMappings,
   writeRouteProxyConfigs,
@@ -661,8 +661,7 @@ export function ClientSetupScreen({
       for (const mapping of payload.accountSlotMappings ?? []) {
         await updateClaudeAccountSlotMappings(mapping.accountId, mapping.mappingsJson);
       }
-      return saveSettings({
-        ...settings,
+      return updateSettings({
         claude_slot_overrides_json: payload.overridesJson,
         claude_client_config_json: payload.clientConfigJson,
       });
@@ -685,7 +684,7 @@ export function ClientSetupScreen({
     mutationFn: async (enabled: boolean) => {
       const settings = settingsQuery.data;
       if (!settings) throw new Error("设置尚未加载完成。");
-      return saveSettings({ ...settings, codex_keep_login_state: enabled });
+      return updateSettings({ codex_keep_login_state: enabled });
     },
     onSuccess: (settings) => {
       queryClient.setQueryData(["settings"], settings);
@@ -709,8 +708,7 @@ export function ClientSetupScreen({
         (settings || deepSeekHarnessConfigPath !== null)
       ) {
         if (!settings) throw new Error("设置尚未加载，无法保存 DSH 配置路径。");
-        const pathUpdated = await saveSettings({
-          ...settings,
+        const pathUpdated = await updateSettings({
           deepseek_harness_config_path: deepSeekHarnessConfigPath,
         });
         queryClient.setQueryData(["settings"], pathUpdated);
@@ -736,23 +734,15 @@ export function ClientSetupScreen({
       }
 
       if (settings) {
-        let existing: Record<string, string[]> = {};
-        try {
-          existing = settings.config_write_clients_json
-            ? (JSON.parse(settings.config_write_clients_json) as Record<string, string[]>)
-            : {};
-        } catch {
-          existing = {};
-        }
         const byPlatform = new Map(groups.map((group) => [group.platform, group.clientKeys]));
-        const updated = await saveSettings({
-          ...settings,
-          config_write_clients_json: JSON.stringify({
+        const updated = await updateSettings((latest) => {
+          let existing: Record<string, string[]> = {};
+          try { existing = latest.config_write_clients_json ? JSON.parse(latest.config_write_clients_json) : {}; }
+          catch { existing = {}; }
+          return { config_write_clients_json: JSON.stringify({
             ...existing,
-            ...Object.fromEntries(
-              clientSetupPlatforms.map((platform) => [platform, byPlatform.get(platform) ?? []]),
-            ),
-          }),
+            ...Object.fromEntries(clientSetupPlatforms.map((platform) => [platform, byPlatform.get(platform) ?? []])),
+          }) };
         });
         queryClient.setQueryData(["settings"], updated);
       }

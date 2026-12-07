@@ -136,6 +136,7 @@ mod tests {
                 home: home.clone(),
                 path_context: RouteConfigPathContext::default(),
                 input: RouteConfigInput {
+                    codex_default_model: None,
                     base_url: "http://127.0.0.1:43111".to_string(),
                     route_proxy_key: "sk-ai-switch-test".to_string(),
                     route_proxy_key_aliases: Vec::new(),

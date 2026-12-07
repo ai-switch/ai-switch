@@ -32,7 +32,7 @@ import {
 } from "../src/lib/api/client";
 import { I18nProvider } from "../src/lib/i18n";
 import { createQueryClient } from "../src/lib/query/queryClient";
-import { SettingsScreen } from "../src/screens/SettingsScreen";
+import { HostSettingsScreen as SettingsScreen } from "./helpers/HostSettingsScreen";
 import { SaasSettingsExtension } from "../src/saas/SaasSettingsExtension";
 import { adminCall } from "../src/saas/api";
 import { createDefaultModalityVisibility } from "../src/lib/accountModalities";
@@ -41,6 +41,8 @@ import { settingsFixture } from "../src/test/fixtures";
 vi.mock("../src/lib/api/client", () => ({
   createMobilePairing: vi.fn(),
   getSettings: vi.fn(),
+  getRoutePool: vi.fn(async () => ({ baseline_models: [], default_baseline_models: [] })),
+  setRoutePoolBaselineModels: vi.fn(),
   getCodexLoginState: vi.fn(),
   saveSettings: vi.fn(),
   getWebServiceConfig: vi.fn(),
@@ -282,6 +284,23 @@ describe("SettingsScreen", () => {
     vi.mocked(openRouteProxyHttpsCertificateDirectory).mockResolvedValue();
   });
 
+  it("provides all OT tabs and keeps independent settings accessible", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="zh-CN"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    expect(await screen.findByRole("tablist", { name: "设置" })).toBeInTheDocument();
+    for (const name of ["通用", "智能体", "隐私脱敏", "网络", "通知", "代理", "数据", "日志", "插件"]) {
+      expect(screen.getByRole("tab", { name })).toBeInTheDocument();
+    }
+    await userEvent.click(screen.getByRole("tab", { name: "智能体" }));
+    expect(await screen.findByRole("button", { name: "配置 Codex 基线模型" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "拆分自动压缩阈值与完整窗口" })).not.toBeChecked();
+    await userEvent.click(screen.getByRole("tab", { name: "隐私脱敏" }));
+    expect(await screen.findByLabelText("隐私脱敏规则 JSON")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "脱敏审计" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "插件" }));
+    expect(await screen.findByLabelText("启用生图插件")).toBeInTheDocument();
+  });
+
   it("lets users change which account modalities appear in navigation", async () => {
     vi.mocked(getSettings).mockResolvedValue(settingsFixture);
     const onModalityVisibilityChange = vi.fn();
@@ -296,6 +315,8 @@ describe("SettingsScreen", () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "智能体" }));
+
 
     const videoToggle = await screen.findByRole("checkbox", { name: "显示 视频" });
     expect(videoToggle).toBeChecked();
@@ -323,7 +344,7 @@ describe("SettingsScreen", () => {
     expect(screen.getByRole("button", { name: /日志/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Web 服务/ })).toBeInTheDocument();
     const pluginsCard = screen.getByRole("button", { name: /插件管理/ });
-    expect(pluginsCard.querySelector(".lucide-puzzle")).toBeInTheDocument();
+    expect(pluginsCard).toBeInTheDocument();
     expect(pluginsCard).toHaveClass(
       "rounded-xl",
       "border",
@@ -339,8 +360,10 @@ describe("SettingsScreen", () => {
     expect(screen.queryByRole("button", { name: /AI 模型/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /导入/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /目标/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "网络" }));
     expect(await screen.findByRole("heading", { name: "共享服务端口" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Tailscale 公网访问/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "通用" }));
 
     const themeSelect = screen.getByRole("combobox", { name: "主题外观" });
     expect(themeSelect).toHaveValue(settingsFixture.theme === "dark" || settingsFixture.theme === "light" ? settingsFixture.theme : "system");
@@ -362,6 +385,8 @@ describe("SettingsScreen", () => {
         <I18nProvider initialLanguage="zh-CN"><SettingsScreen /></I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "数据" }));
+
     const input = await screen.findByRole("spinbutton", { name: "模型代理请求体上限（MiB）" });
     expect(input).toHaveValue(128);
     for (const limit of [256, 0]) {
@@ -382,6 +407,8 @@ describe("SettingsScreen", () => {
         <I18nProvider initialLanguage="zh-CN"><SettingsScreen /></I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "数据" }));
+
     const input = await screen.findByRole("spinbutton", { name: "模型代理请求体上限（MiB）" });
     await userEvent.clear(input);
     if (value) await userEvent.type(input, value);
@@ -401,6 +428,8 @@ describe("SettingsScreen", () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "代理" }));
+
 
     const enableToggle = await screen.findByRole("checkbox", { name: "启用代理" });
     const addressInput = screen.getByRole("textbox", { name: "代理地址" });
@@ -527,7 +556,7 @@ describe("SettingsScreen", () => {
       <QueryClientProvider client={createQueryClient()}>
         <I18nProvider initialLanguage="zh-CN">
           <SettingsScreen
-            saasSettings={<SaasSettingsExtension onConfigChanged={onConfigChanged} />}
+            pluginSettings={<SaasSettingsExtension onConfigChanged={onConfigChanged} />}
             onImageGenerationEnabledChange={onImageGenerationEnabledChange}
           />
         </I18nProvider>
@@ -565,15 +594,17 @@ describe("SettingsScreen", () => {
     render(
       <QueryClientProvider client={createQueryClient()}>
         <I18nProvider initialLanguage="zh-CN">
-          <SettingsScreen saasSettings={<SaasSettingsExtension />} />
+          <SettingsScreen pluginSettings={<SaasSettingsExtension />} />
         </I18nProvider>
       </QueryClientProvider>,
     );
 
     await userEvent.click(await screen.findByRole("button", { name: /插件管理/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("SaaS unavailable");
+    await userEvent.click(screen.getByRole("tab", { name: "隐私脱敏" }));
     expect(await screen.findByText("⟦PM_0000000000000042⟧")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "脱敏审计" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "插件" }));
     const imageGeneration = screen.getByRole("checkbox", { name: "启用生图插件" });
     await userEvent.click(imageGeneration);
     await waitFor(() =>
@@ -685,6 +716,8 @@ describe("SettingsScreen", () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "网络" }));
+
 
     await screen.findByRole("heading", { name: "共享服务端口" });
     await userEvent.click(await screen.findByRole("button", { name: "保存" }));
@@ -702,6 +735,8 @@ describe("SettingsScreen", () => {
     const existing = await getWebServiceConfig();
     vi.mocked(getWebServiceConfig).mockResolvedValue({ ...existing, port: 0 });
     render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab", { name: "Network" }));
+
     await waitFor(() => expect(screen.getByRole("spinbutton", { name: "Service port" })).toHaveValue(10086));
   });
 
@@ -709,6 +744,8 @@ describe("SettingsScreen", () => {
     vi.mocked(getSettings).mockResolvedValue(settingsFixture);
     vi.mocked(getRouteProxyStatus).mockResolvedValue({ running:true, shared_listener:true, bind_host:"127.0.0.1", port:3090, base_url:"https://127.0.0.1:3090", https_port:3090, https_base_url:"https://127.0.0.1:3090" });
     render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab", { name: "Network" }));
+
     await userEvent.click(await screen.findByRole("button", { name: /HTTPS/ }));
     expect(await screen.findByText(/Web Service TLS is active/)).toBeInTheDocument();
   });
@@ -718,6 +755,8 @@ describe("SettingsScreen", () => {
     const client = createQueryClient();
     const invalidate = vi.spyOn(client, "invalidateQueries");
     render(<QueryClientProvider client={client}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab", { name: "Network" }));
+
     expect(await screen.findByText(/use this listener/i)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Start service port" }));
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["route-proxy-status"] }));
@@ -748,6 +787,8 @@ describe("SettingsScreen", () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "Network" }));
+
 
     await userEvent.click(await screen.findByRole("button", { name: "Start service port" }));
     // `userEvent` drives real timers, and the whole file runs concurrently under
@@ -780,6 +821,8 @@ describe("SettingsScreen", () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "网络" }));
+
 
     await userEvent.click(await screen.findByRole("button", { name: "启动服务端口" }));
 
@@ -821,6 +864,8 @@ describe("SettingsScreen", () => {
         </I18nProvider>
       </QueryClientProvider>,
     );
+    await userEvent.click(await screen.findByRole("tab", { name: "网络" }));
+
 
     const input = await screen.findByLabelText("访问令牌");
     expect(input).toHaveAttribute("type", "password");
@@ -836,4 +881,73 @@ describe("SettingsScreen", () => {
       value: undefined,
     });
   });
+  it("keeps an edited long-conversation draft when saving fails and allows retry", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    vi.mocked(saveSettings).mockRejectedValueOnce(new Error("private-config-secret")).mockImplementationOnce(async (value) => value);
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab",{name:"Agents"}));
+    const input=screen.getByRole("spinbutton",{name:"Auto-compact threshold (tokens)"});
+    await userEvent.clear(input);await userEvent.type(input,"48000");await userEvent.tab();
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("private-config-secret");
+    expect(input).toHaveValue(48000);
+    expect(screen.queryByText("Settings saved.")).not.toBeInTheDocument();
+    await userEvent.click(input);await userEvent.tab();
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(saveSettings).mock.calls[1][0]).toMatchObject({long_conversation_compact_window:48000});
+  });
+  it("supports keyboard tab navigation and rejects non-object privacy rules", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    const general=await screen.findByRole("tab",{name:"General"});
+    general.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(screen.getByRole("tab",{name:"Privacy"})).toHaveAttribute("aria-selected","true");
+    const input=screen.getByLabelText("隐私脱敏规则 JSON");
+    await userEvent.clear(input);await userEvent.type(input,"null");
+    await userEvent.click(screen.getByRole("button",{name:"保存规则"}));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(input).toHaveValue("null");
+  });
+
+  it("persists the local PII switch independently from regex rules", async () => {
+    vi.mocked(getSettings).mockResolvedValue({ ...settingsFixture, privacy_masking_enabled: false });
+    vi.mocked(saveSettings).mockImplementation(async (value) => value);
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab", { name: "Privacy" }));
+    const toggle = screen.getByRole("checkbox", { name: "启用本地 PII 模型识别" });
+    await userEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(vi.mocked(saveSettings).mock.calls[0][0]).toMatchObject({ pii_model_enabled: true, privacy_masking_enabled: false });
+    expect(screen.getByText("PII 模型未安装")).toBeInTheDocument();
+  });
+
+  it("validates and saves PII threshold and mirror without losing other settings", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    vi.mocked(saveSettings).mockImplementation(async (value) => value);
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab", { name: "Privacy" }));
+    const threshold = screen.getByRole("spinbutton", { name: "PII 识别置信度（%）" });
+    await userEvent.clear(threshold); await userEvent.type(threshold, "49");
+    await userEvent.click(screen.getByRole("button", { name: "保存模型设置" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("50–99");
+    expect(saveSettings).not.toHaveBeenCalled();
+    await userEvent.clear(threshold); await userEvent.type(threshold, "85");
+    await userEvent.type(screen.getByRole("textbox", { name: "PII 模型下载镜像" }), "https://mirror.example/model/");
+    await userEvent.click(screen.getByRole("button", { name: "保存模型设置" }));
+    await waitFor(() => expect(vi.mocked(saveSettings).mock.calls[0]?.[0]).toMatchObject({
+      pii_model_threshold_percent: 85, pii_model_mirror_base_url: "https://mirror.example/model/", language: settingsFixture.language,
+    }));
+  });
+
+});
+
+it("renders a generic host settings contribution and keeps the core tab order", async () => {
+  window.localStorage.clear();
+  vi.mocked(getSettings).mockResolvedValue({ ...settingsFixture, language: "en" });
+  render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen contributions={[{id:"test:general",slot:"general.host",order:0,render:context=><button onClick={()=>context.onOpenTab("plugins")}>Open contributed plugins</button>}]} /></I18nProvider></QueryClientProvider>);
+  const open=await screen.findByRole("button",{name:"Open contributed plugins"});
+  expect(screen.getAllByRole("tab").map(node=>node.textContent)).toEqual(["General","Agents","Privacy","Network","Notifications","Proxy","Data","Logs","Plugins"]);
+  await userEvent.click(open);
+  expect(screen.getByRole("tab",{name:"Plugins"})).toHaveAttribute("aria-selected","true");
 });

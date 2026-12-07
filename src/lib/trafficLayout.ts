@@ -21,10 +21,14 @@ export function buildTrafficViewport(
   model: TrafficModel,
   limits: { clientLimit: number; accountLimit: number },
   selection: TrafficSelection,
+  chargeAccountIds: string[] = [],
 ) {
   const clients = visibleRows(model.clients, limits.clientLimit,
     selection?.kind === "client" ? selection.key : undefined, (row) => row.client_key);
-  const accounts = visibleRows(model.all_accounts, limits.accountLimit,
+  const chargeOrder = new Map(chargeAccountIds.map((id, index) => [id, index]));
+  const accountRows = chargeOrder.size ? [...model.all_accounts].sort((a, b) =>
+    (chargeOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (chargeOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER)) : model.all_accounts;
+  const accounts = visibleRows(accountRows, limits.accountLimit,
     selection?.kind === "account" ? selection.key : undefined, (row) => row.id);
   const clientIds = new Set(clients.map((row) => row.client_key));
   const accountIds = new Set(accounts.map((row) => row.id));

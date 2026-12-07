@@ -205,6 +205,11 @@ impl TargetAdapter for JsonAgentAdapter {
         // remove what it doesn't, so a stale value never hardens into an
         // explicit setting. Claude-only — gemini/grok have no model slots.
         if self.writes_claude_model_env {
+            let compact = input
+                .claude_env
+                .auto_compact_window
+                .map(|window| window.to_string());
+            set_or_remove(env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW", compact.as_deref());
             set_or_remove(
                 env,
                 CLAUDE_SUBAGENT_MODEL_ENV_KEY,
@@ -466,6 +471,7 @@ mod tests {
     #[test]
     fn gemini_fresh_config_keeps_model_catalog_and_removes_only_empty_containers() {
         let input = RouteConfigInput {
+            codex_default_model: None,
             base_url: "http://127.0.0.1:43111".into(),
             route_proxy_key: "sk-ai-switch-test.gemini_cli".into(),
             route_proxy_key_aliases: Vec::new(),
@@ -516,6 +522,7 @@ mod tests {
             supports_image_input: false,
         };
         let input = RouteConfigInput {
+            codex_default_model: None,
             base_url: "http://127.0.0.1:43111".into(),
             route_proxy_key: "sk-ai-switch-test.gemini_cli".into(),
             route_proxy_key_aliases: Vec::new(),

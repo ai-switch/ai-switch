@@ -47,3 +47,25 @@
 - 对照 OT 基线逐项复核 OAuth（Claude/Gemini/Grok）、内置脚本执行协议、Gateway、设置、Traffic live/replay/simulation；对照独立版基线复核 SaaS 和独立功能未丢失。
 
 
+
+## 最终收口状态（2026-12-04）
+
+本总计划列出的五个子计划均已完成实施与自动化验收。此前的 SaaS 解耦、内置脚本及 v0.23.0 发布未重复实施；本次只收口后三个子计划及跨模块回归。
+
+| 子计划 | 状态与边界 |
+| --- | --- |
+| SaaS boundary decoupling | 前批已完成，保留导航/设置扩展插槽；本轮完整回归通过 |
+| builtin script protocol | 前批 Task5及独立审查修复已归档；本轮完整回归通过 |
+| OAuth real adapters | Tasks1–5完成；真账号/真实CLI联网授权仍是人工验收，不复制Terminal OAuth adapter |
+| Gateway / Settings | Tasks1–5完成；保留独立与SaaS能力，不展示目标runtime尚未实现的PII原生推理开关 |
+| Traffic / Replay / Simulation | Tasks1–5完成；基于真实usage事实，缺少live charge不造费用，回放派生排序性能仍待大库实测 |
+
+- 最终：typecheck/build通过；Vitest **135文件/1426 passed**；Rust **2613 passed/15 ignored/0 failed**，main/doc-tests通过；rust:check/server:check通过；manifest **64/64**；定向rustfmt及git diff --check通过。
+- 15 ignored包含2个由父测试显式启动的离线fixture child与13项原有外部资源/人工测试；不是把新增功能测试改为忽略。
+- 最终为作者自审，不宣称fresh-context/独立复审；全部裁定、PII/JSON/费用边界、人工未测项及验证证据见 `docs/validation/2026-12-04-remaining-otools-sync.md`。
+- 当前工作区未提交/推送，HEAD和v0.23.0仍为95e4328，版本配置不变；.zcode未触碰。不等于“OT所有版本所有功能零差距”，不自动启动发布或待发送队列中的其他任务。
+
+
+## PII / live 费用补齐修订（2026-12-04）
+
+本计划上文的“已完成”仅记录前序已实现范围，不意味着可把 PII 原生推理和 live charge 缺失当作永久能力边界。两项已继续实际移植，绑定 `2026-12-04-pii-live-charge-completion.md`；实现、独立只读审查和最新全量验证以 `../../validation/2026-12-04-pii-live-charge-completion.md` 为准。旧测试数及旧源码快照不再作为当前工作区全部功能完成的证据，真实账号/生产模型质量等人工验收仍明确列出。

@@ -16,6 +16,30 @@ pub struct RouteUsageBreakdown {
     pub price_source: Option<String>,
 }
 
+/// An explicit upstream charge, not a local token-price estimate.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RecordedCharge {
+    pub amount_micros: i64,
+    pub currency: String,
+}
+
+impl RecordedCharge {
+    pub fn from_usage(usage: &RouteUsageBreakdown) -> Option<Self> {
+        if usage.price_source.as_deref() != Some("upstream") {
+            return None;
+        }
+        let (currency, amount) = match usage.price_currency.as_deref()? {
+            "usd" => ("usd", usage.price_usd_micros?),
+            "cny" => ("cny", usage.price_cny_micros?),
+            _ => return None,
+        };
+        (amount > 0).then(|| Self {
+            amount_micros: amount,
+            currency: currency.into(),
+        })
+    }
+}
+
 impl RouteUsageBreakdown {
     /// Overlay any field `other` reports onto `self`, keeping the existing value
     /// where `other` is empty.
@@ -292,4 +316,44 @@ pub struct RoutePoolMemberAccount {
     pub status: String,
     pub route_priority: i64,
     pub max_concurrency: i64,
+}
+
+#[cfg(test)]
+mod recorded_charge_tests {
+    use super::*;
+    #[test]
+    fn recorded_charge_requires_upstream_currency_and_its_positive_amount() {
+        let mut usage = RouteUsageBreakdown {
+            price_source: Some("upstream".into()),
+            price_currency: Some("usd".into()),
+            price_usd_micros: Some(123),
+            ..Default::default()
+        };
+        assert_eq!(
+            RecordedCharge::from_usage(&usage),
+            Some(RecordedCharge {
+                amount_micros: 123,
+                currency: "usd".into()
+            })
+        );
+        for source in [None, Some("estimated"), Some("UPSTREAM")] {
+            usage.price_source = source.map(str::to_string);
+            assert!(RecordedCharge::from_usage(&usage).is_none());
+        }
+        usage.price_source = Some("upstream".into());
+        for currency in [None, Some("cny"), Some("eur"), Some("USD")] {
+            usage.price_currency = currency.map(str::to_string);
+            assert!(RecordedCharge::from_usage(&usage).is_none());
+        }
+        usage.price_currency = Some("cny".into());
+        for amount in [None, Some(0), Some(-1)] {
+            usage.price_cny_micros = amount;
+            assert!(RecordedCharge::from_usage(&usage).is_none());
+        }
+        usage.price_cny_micros = Some(456);
+        assert_eq!(
+            RecordedCharge::from_usage(&usage).unwrap().amount_micros,
+            456
+        );
+    }
 }

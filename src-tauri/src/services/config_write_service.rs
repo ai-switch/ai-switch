@@ -385,11 +385,16 @@ impl ConfigWriteCoordinator {
                     "AI Switch has never written this client's config; there is nothing to restore",
                 )
             })?;
-        if let Some(group_id) = earliest.operation_group_id.as_deref().filter(|id| !id.is_empty()) {
+        if let Some(group_id) = earliest
+            .operation_group_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+        {
             let group = ConfigSnapshotRepository::list_by_operation_group(pool, group_id).await?;
             let mut outcome = None;
             for snapshot in group {
-                outcome = Some(Self::rollback_for_home(paths, pool, runtime, home, &snapshot.id).await?);
+                outcome =
+                    Some(Self::rollback_for_home(paths, pool, runtime, home, &snapshot.id).await?);
             }
             return outcome.ok_or_else(|| {
                 rollback_unavailable(target_key, "config snapshot group has no committed writes")
@@ -1127,6 +1132,7 @@ mod tests {
                 home: self.home.clone(),
                 path_context: RouteConfigPathContext::default(),
                 input: RouteConfigInput {
+                    codex_default_model: None,
                     base_url: BASE_URL.to_string(),
                     route_proxy_key: ROUTE_PROXY_KEY.to_string(),
                     route_proxy_key_aliases: Vec::new(),
@@ -1150,6 +1156,7 @@ mod tests {
                 home: self.home.clone(),
                 path_context: RouteConfigPathContext::default(),
                 input: RouteConfigInput {
+                    codex_default_model: None,
                     base_url: BASE_URL.to_string(),
                     route_proxy_key: ROUTE_PROXY_KEY.to_string(),
                     route_proxy_key_aliases: Vec::new(),
@@ -1267,7 +1274,10 @@ mod tests {
     async fn temp_config_fixture_preserves_comments_and_never_touches_real_home() {
         let fixture = Fixture::new().await;
         let path = fixture.codex_path();
-        assert!(path.starts_with(&fixture.home), "config path must be fixture-local");
+        assert!(
+            path.starts_with(&fixture.home),
+            "config path must be fixture-local"
+        );
         tokio::fs::create_dir_all(path.parent().unwrap())
             .await
             .unwrap();
@@ -1308,8 +1318,12 @@ unknown_fixture_field = "keep-me"
     async fn restore_native_config_failure_preserves_original() {
         let fixture = Fixture::new().await;
         let path = fixture.codex_path();
-        tokio::fs::create_dir_all(path.parent().unwrap()).await.unwrap();
-        tokio::fs::write(&path, b"approval_policy = \"never\"\n").await.unwrap();
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&path, b"approval_policy = \"never\"\n")
+            .await
+            .unwrap();
 
         let outcome = ConfigWriteCoordinator::write_one(
             &fixture.paths,
@@ -1323,7 +1337,9 @@ unknown_fixture_field = "keep-me"
 
         // An external edit after the write creates a conflict; restore must
         // refuse rather than clobber the user's newer config.
-        tokio::fs::write(&path, b"model = \"changed-by-user\"\n").await.unwrap();
+        tokio::fs::write(&path, b"model = \"changed-by-user\"\n")
+            .await
+            .unwrap();
         let error = ConfigWriteCoordinator::restore_native_for_home(
             &fixture.paths,
             &fixture.pool,

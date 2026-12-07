@@ -75,6 +75,7 @@ function sourceFilesUnder(relativeDirectory: string): string[] {
 describe("feature module boundaries", () => {
   it("keeps the generic layout and settings screens independent from SaaS modules", () => {
     const genericModules = [
+      ...sourceFilesUnder("src/app"),
       "src/components/layout/AppLayout.tsx",
       "src/screens/SettingsScreen.tsx",
       "src/components/settings/plugin-management-settings.tsx",
@@ -87,7 +88,7 @@ describe("feature module boundaries", () => {
   });
 
   it("limits non-SaaS modules to the application composition roots", () => {
-    const allowedCompositionRoots = new Set(["src/App.tsx", "src/ApplicationEntry.tsx"]);
+    const allowedCompositionRoots = new Set(["src/host/HostApp.tsx", "src/ApplicationEntry.tsx"]);
     const integrations = sourceFilesUnder("src")
       .filter((modulePath) => !modulePath.startsWith("src/saas/"))
       .flatMap((modulePath) =>
@@ -98,14 +99,14 @@ describe("feature module boundaries", () => {
 
     expect(integrations.filter(({ modulePath }) => !allowedCompositionRoots.has(modulePath))).toEqual([]);
     expect(integrations.map(({ modulePath }) => modulePath)).toEqual(
-      expect.arrayContaining(["src/App.tsx", "src/ApplicationEntry.tsx"]),
+      expect.arrayContaining(["src/host/HostApp.tsx", "src/ApplicationEntry.tsx"]),
     );
   });
 
-  it("composes feature state in App and confines switch/localization imports to its extension", () => {
-    const appSaasImports = dependenciesOf("src/App.tsx").filter(({ specifier }) => isSaasDependency(specifier));
+  it("composes feature state in HostApp and confines switch/localization imports to its extension", () => {
+    const appSaasImports = dependenciesOf("src/host/HostApp.tsx").filter(({ specifier }) => isSaasDependency(specifier));
     expect(appSaasImports).toContainEqual(expect.objectContaining({
-      specifier: "./saas",
+      specifier: "../saas",
       importedNames: expect.arrayContaining(["SaasFeatureProvider", "SaasSettingsExtension"]),
     }));
 

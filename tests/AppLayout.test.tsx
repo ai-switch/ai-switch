@@ -94,26 +94,13 @@ describe("AppLayout", () => {
     }
   });
 
-  it("renders system navigation extensions with the responsive collapsed state", () => {
-    const renderLayout = (collapsed: boolean) => (
-      <I18nProvider initialLanguage="zh-CN">
-        <AppLayout
-          activeScreen="Dashboard"
-          onNavigate={vi.fn()}
-          onToggleSidebar={vi.fn()}
-          sidebarCollapsed={collapsed}
-          systemNavigation={(isCollapsed) => (
-            <button aria-label="SaaS extension" data-collapsed={String(isCollapsed)} type="button">SaaS</button>
-          )}
-        >
-          <div>content</div>
-        </AppLayout>
-      </I18nProvider>
-    );
-    const { rerender } = render(renderLayout(false));
-    expect(screen.getByRole("button", { name: "SaaS extension" })).toHaveAttribute("data-collapsed", "false");
+  it("renders descriptor extensions with the responsive collapsed state", () => {
+    const renderLayout = (collapsed: boolean) => <I18nProvider initialLanguage="zh-CN"><AppLayout activeScreen="SaaS" onNavigate={vi.fn()} onToggleSidebar={vi.fn()} sidebarCollapsed={collapsed} navigationExtensions={[{kind:"item",id:"standalone:saas",route:"SaaS",label:"SaaS",icon:"codex"}]}><div>content</div></AppLayout></I18nProvider>;
+    const {rerender}=render(renderLayout(false));
+    expect(screen.getByText("SaaS")).not.toHaveClass("sr-only");
     rerender(renderLayout(true));
-    expect(screen.getByRole("button", { name: "SaaS extension" })).toHaveAttribute("data-collapsed", "true");
+    expect(screen.getByText("SaaS")).toHaveClass("sr-only");
+    expect(screen.getByRole("button",{name:"SaaS"})).toHaveAttribute("aria-current","page");
   });
   it("shows the image generation navigation only when its plugin is enabled", async () => {
     const onNavigate = vi.fn();
@@ -425,4 +412,27 @@ describe("AppLayout", () => {
     expect(screen.getByTestId("app-shell").style.getPropertyValue("--app-sidebar-width")).toBe("56px");
     expect(screen.queryByTestId("sidebar-resize-handle")).not.toBeInTheDocument();
   });
+});
+
+it("exposes Gateway independently of SaaS and preserves its active state collapsed", async () => {
+  const navigate=vi.fn();
+  render(<I18nProvider initialLanguage="zh-CN"><AppLayout activeScreen="Gateway" onNavigate={navigate} onToggleSidebar={()=>{}} sidebarCollapsed><div>gateway content</div></AppLayout></I18nProvider>);
+  const gateway=screen.getByRole("button",{name:"网关"});
+  expect(gateway).toHaveAttribute("aria-current","page");
+  await userEvent.click(gateway);expect(navigate).toHaveBeenCalledWith("Gateway");
+});
+
+it("routes descriptor extensions through drawer close on narrow layouts", async () => {
+  Object.defineProperty(window, "innerWidth", {configurable:true,writable:true,value:500});
+  const onNavigate=vi.fn();
+  render(<I18nProvider initialLanguage="zh-CN"><AppLayout activeScreen="SaaS" sidebarCollapsed={false} onToggleSidebar={vi.fn()} onNavigate={onNavigate}
+    navigationExtensions={[{kind:"item",id:"standalone:saas",label:"SaaS",route:"SaaS",icon:"codex"}]}><div>content</div></AppLayout></I18nProvider>);
+  await userEvent.click(screen.getByRole("button",{name:"展开侧栏"}));
+  expect(screen.getByTestId("app-sidebar")).toHaveClass("app-sidebar-drawer");
+  expect(screen.getByRole("button",{name:"SaaS"})).toHaveAttribute("aria-current","page");
+  await userEvent.click(screen.getByRole("button",{name:"SaaS"}));
+  expect(onNavigate).toHaveBeenCalledWith("SaaS");
+  expect(screen.getByTestId("app-sidebar")).not.toHaveClass("app-sidebar-drawer");
+  expect(screen.queryByTestId("app-sidebar-drawer-backdrop")).not.toBeInTheDocument();
+  Object.defineProperty(window, "innerWidth", {configurable:true,writable:true,value:1024});
 });

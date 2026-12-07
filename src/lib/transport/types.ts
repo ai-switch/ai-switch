@@ -1,4 +1,4 @@
-export type Unsubscribe = () => void;
+export type Unsubscribe = () => void | Promise<void>;
 
 export interface Transport {
   call<T>(command: string, args?: Record<string, unknown>): Promise<T>;

@@ -7,8 +7,9 @@ use tauri::State;
 pub async fn start_codex_oauth(
     state: State<'_, AppState>,
     oauth: State<'_, CodexOAuthRuntime>,
-    input: StartCodexOAuthInput,
+    mut input: StartCodexOAuthInput,
 ) -> Result<CodexOAuthStatus, ApiError> {
+    input.vendor = crate::services::codex_oauth::OAuthVendor::Codex;
     oauth
         .start(state.pool.clone(), input)
         .await

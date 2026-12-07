@@ -279,6 +279,9 @@ describe("ClientSetupScreen", () => {
   });
 
   it("shows the Codex keep-login toggle off by default and persists it on the shared settings field", async () => {
+    let persisted = { ...settingsFixture };
+    vi.mocked(getSettings).mockImplementation(async () => ({ ...persisted }));
+    vi.mocked(saveSettings).mockImplementation(async (next) => (persisted = { ...next }));
     const user = userEvent.setup();
     setup();
 

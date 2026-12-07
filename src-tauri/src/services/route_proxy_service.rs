@@ -16,7 +16,7 @@ use crate::models::route_credential::{
 use crate::models::route_credential_model::{
     FailureScope, RouteCredentialModelState, MODEL_STATUS_OK,
 };
-use crate::models::route_pool::RouteUsageBreakdown;
+use crate::models::route_pool::{RecordedCharge, RouteUsageBreakdown};
 use crate::models::settings::DEFAULT_ROUTE_PROXY_REQUEST_BODY_LIMIT_MIB;
 use crate::services::account_proxy::account_proxy_url;
 use crate::services::anthropic_thinking::strip_replayed_thinking_from_bytes;
@@ -471,6 +471,7 @@ pub struct RouteProxyRuntimeState {
     active_attempts: RouteProxyActiveAttemptRegistry,
     live_log: RouteProxyLiveLog,
     request_body_limit_mib: Arc<AtomicU32>,
+    privacy_settings: Arc<std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>>,
     #[cfg(test)]
     test_listen_port: u16,
 }
@@ -482,6 +483,7 @@ impl Default for RouteProxyRuntimeState {
             activity: RouteCredentialActivityRegistry::default(),
             active_attempts: RouteProxyActiveAttemptRegistry::default(),
             live_log: RouteProxyLiveLog::default(),
+            privacy_settings: Arc::default(),
             request_body_limit_mib: Arc::new(AtomicU32::new(
                 DEFAULT_ROUTE_PROXY_REQUEST_BODY_LIMIT_MIB,
             )),
@@ -595,6 +597,7 @@ pub(crate) struct ProxyAppState {
     proxy_clients: Arc<std::sync::Mutex<HashMap<String, Client>>>,
     /// Shared with the runtime so saving settings affects existing listeners.
     request_body_limit_mib: Arc<AtomicU32>,
+    privacy_settings: Arc<std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>>,
 }
 
 #[derive(Clone)]
@@ -689,6 +692,16 @@ struct RouteProxyKeyCache {
 }
 
 impl RouteProxyRuntimeState {
+    pub fn set_privacy_settings(&self, settings: &crate::models::settings::AppSettings) {
+        let model = crate::services::pii_model::pii_model_runtime().clone();
+        model.set_enabled(settings.pii_model_enabled, settings.pii_model_threshold_percent);
+        if let Ok(mut current) = self.privacy_settings.write() {
+            current.model = settings.pii_model_enabled.then_some(model);
+            current.enabled = settings.privacy_masking_enabled;
+            current.rules = crate::services::privacy_mask_service::PrivacyRules::from_json(settings.privacy_mask_rules_json.as_deref());
+        }
+    }
+
     pub fn set_request_body_limit_mib(&self, limit_mib: u32) {
         self.request_body_limit_mib.store(limit_mib, Ordering::Relaxed);
     }
@@ -726,6 +739,8 @@ pub(crate) struct BuiltUpstreamRequest {
     pub(crate) privacy_records: crate::services::privacy_mask_service::MaskRecords,
 }
 
+include!("route_proxy_service/attempt_accounting.rs");
+include!("route_proxy_service/privacy_response.rs");
 include!("route_proxy_service/plugin_pipeline.rs");
 
 impl RouteProxyKeyCache {
@@ -769,6 +784,7 @@ pub(crate) fn build_proxy_state(
         upstream_timeouts: ProxyAppState::default_upstream_timeouts(),
         proxy_clients: Arc::new(std::sync::Mutex::new(HashMap::new())),
         request_body_limit_mib: runtime.request_body_limit_mib.clone(),
+        privacy_settings: runtime.privacy_settings.clone(),
     }
 }
 
@@ -1656,7 +1672,7 @@ async fn forward_request_in_generation(
         let upstream_body_bytes: &[u8] = proactive_image_trim
             .as_deref()
             .unwrap_or_else(|| body_bytes.as_ref());
-        let upstream_request = build_upstream_request_internal(
+        let upstream_request = match build_upstream_request_internal(
             &credential,
             &platform,
             &path,
@@ -1666,7 +1682,10 @@ async fn forward_request_in_generation(
             Some(&state.codex_history),
             TurnReminderMode::Apply,
             state.model_match_mode,
-        );
+        ) {
+            Ok(mut request) => apply_global_privacy(&mut request, &state.privacy_settings, Some((&state.pool, &platform))).await.map(|_| request),
+            Err(error) => Err(error),
+        };
         let BuiltUpstreamRequest {
             target_url,
             headers: mut request_headers,
@@ -1961,7 +1980,14 @@ async fn forward_request_in_generation(
                 RoutePoolRepository::save_cursor_index(pool, &platform, next_index as i64).await;
             let mut observer = StreamObserver::new_audio(LIVE_LOG_RAW_PREVIEW_LIMIT);
             observer.observe(&output);
+            let privacy_restore = PrivacyRestoreContext::from(privacy_records);
             let completion = StreamCompletion {
+                accounting: Some(StreamAttemptAccounting {
+                    credential: credential.clone(), attempt, target_url: target_url.clone(), status, started_at: request_start,
+                    upstream_model: upstream_model.clone(), upstream_request: upstream_request_bytes.clone(), upstream_headers: request_headers.clone(),
+                    observer: { let mut value=StreamObserver::new_audio(LIVE_LOG_RAW_PREVIEW_LIMIT); value.observe(&output); value },
+                }),
+                privacy_restore: privacy_restore.clone(),
                 state: state.clone(),
                 credential: credential.clone(),
                 platform: platform.clone(),
@@ -1971,17 +1997,13 @@ async fn forward_request_in_generation(
                 active_attempt: active_attempt.take(),
                 attempt,
                 path: path.clone(),
-                target_url: target_url.clone(),
                 status,
                 trace_id: trace_id.clone(),
                 request_start,
                 requested_model: requested_model.clone(),
-                upstream_model: upstream_model.clone(),
                 model_key: selected_model_key.clone(),
                 bridge_name: bridge_name.clone(),
                 client_request: body_bytes.clone(),
-                upstream_request: upstream_request_bytes.clone(),
-                upstream_headers: request_headers.clone(),
                 observer,
                 audio_raw_preview: Some(raw.into_iter().take(LIVE_LOG_RAW_PREVIEW_LIMIT).collect()),
                 quota_failure_recorded: false,
@@ -2006,7 +2028,7 @@ async fn forward_request_in_generation(
                 &platform,
                 &path,
                 &upstream_headers,
-                privacy_records,
+                privacy_restore,
             );
             return proxy_upstream_stream_response(status, upstream_headers, body);
         }
@@ -2364,7 +2386,14 @@ async fn forward_request_in_generation(
             // Health, usage and the request log are all settled by the
             // completion handle when the stream ends — success here only means
             // "the first chunk looked fine", not that the response is whole.
+            let privacy_restore = PrivacyRestoreContext::from(privacy_records);
             let completion = StreamCompletion {
+                accounting: Some(StreamAttemptAccounting {
+                    credential: credential.clone(), attempt, target_url: target_url.clone(), status, started_at: request_start,
+                    upstream_model: upstream_model.clone(), upstream_request: upstream_request_bytes.clone(), upstream_headers: request_headers.clone(),
+                    observer: StreamObserver::new(LIVE_LOG_RAW_PREVIEW_LIMIT, streaming_request),
+                }),
+                privacy_restore: privacy_restore.clone(),
                 state: state.clone(),
                 credential: credential.clone(),
                 platform: platform.clone(),
@@ -2374,17 +2403,13 @@ async fn forward_request_in_generation(
                 active_attempt: active_attempt.take(),
                 attempt,
                 path: path.clone(),
-                target_url: target_url.clone(),
                 status,
                 trace_id: trace_id.clone(),
                 request_start,
                 requested_model: requested_model.clone(),
-                upstream_model: upstream_model.clone(),
                 model_key: selected_model_key.clone(),
                 bridge_name: bridge_name.clone(),
                 client_request: body_bytes.clone(),
-                upstream_request: upstream_request_bytes.clone(),
-                upstream_headers: request_headers.clone(),
                 // Keeps more raw bytes than a stage preview needs: the echo of
                 // the request inside `response.created` has to be stripped
                 // before the preview is cut, and stripping it is pointless if
@@ -2413,16 +2438,16 @@ async fn forward_request_in_generation(
                 &platform,
                 &path,
                 &upstream_headers,
-                privacy_records,
+                privacy_restore,
             );
             return proxy_upstream_stream_response(status, upstream_headers, body);
         }
 
         let buffered_body = upstream.bytes().await;
-        drop(active_attempt.take());
         let mut response_bytes = match buffered_body {
             Ok(bytes) => bytes,
             Err(error) => {
+                drop(active_attempt.take());
                 let error_message = describe_upstream_transport_error(
                     &credential.display_name,
                     "could not read upstream response",
@@ -2719,7 +2744,7 @@ async fn forward_request_in_generation(
             .or_else(|| upstream_model.clone())
             .or_else(|| requested_model.clone());
         apply_estimated_price(&mut usage, priced_model.as_deref());
-        let _ = insert_route_credential_request_event(
+        let usage_recorded = insert_route_credential_request_event(
             state,
             &credential.id,
             &metadata,
@@ -2727,7 +2752,10 @@ async fn forward_request_in_generation(
             crate::services::upstream_response_id::extract_upstream_response_id(&response_bytes)
                 .as_deref(),
         )
-        .await;
+        .await.is_ok();
+        if let Some(attempt) = active_attempt.take() {
+            attempt.finish_with_charge(usage_recorded.then(|| RecordedCharge::from_usage(&usage)).flatten());
+        }
         emit_live_log(
             state,
             &platform,
@@ -4292,6 +4320,8 @@ async fn handle_stream_prime_failure(
 /// through, and settles usage, the request log and account health when the
 /// stream ends.
 struct StreamCompletion {
+    accounting: Option<StreamAttemptAccounting>,
+    privacy_restore: PrivacyRestoreContext,
     state: ProxyAppState,
     credential: SelectedCredential,
     platform: String,
@@ -4303,19 +4333,15 @@ struct StreamCompletion {
     active_attempt: Option<ActiveProxyAttemptGuard>,
     attempt: usize,
     path: String,
-    target_url: String,
     status: StatusCode,
     trace_id: Option<String>,
     request_start: Instant,
     requested_model: Option<String>,
-    upstream_model: Option<String>,
     /// Upstream model key this response is charged under, `None` when the request
     /// carried no model.
     model_key: Option<String>,
     bridge_name: Option<String>,
     client_request: axum::body::Bytes,
-    upstream_request: Vec<u8>,
-    upstream_headers: HeaderMap,
     observer: StreamObserver,
     /// 音频方言原始帧与客户端 OpenAI 事件分开保留，避免日志把转换前后混在一起。
     audio_raw_preview: Option<Vec<u8>>,
@@ -4352,7 +4378,7 @@ impl StreamCompletion {
             state.last_sequence_number + 1,
             &usage,
         );
-        self.observer.mark_completed();
+        self.mark_completed();
         self.finish().await;
         axum::body::Bytes::from(block)
     }
@@ -4361,37 +4387,14 @@ impl StreamCompletion {
     ///
     /// Runs whether the stream ended on its own or the client hung up, so a
     /// half-read response is still accounted for rather than silently dropped.
-    async fn finish(self) {
+    async fn finish(mut self) {
+        self.settle_attempt().await;
+        // Preserve original-account continuation/health semantics. Accounting
+        // and its live guard have already been consumed per actual upstream.
         let StreamCompletion {
-            state,
-            credential,
-            platform,
-            client_key,
-            activity_request_id: _,
-            activity_generation,
-            active_attempt,
-            attempt,
-            path,
-            target_url,
-            status,
-            trace_id,
-            request_start,
-            requested_model,
-            upstream_model,
-            model_key,
-            bridge_name,
-            client_request,
-            upstream_request,
-            upstream_headers,
-            observer,
-            audio_raw_preview,
-            quota_failure_recorded,
-            client_headers: _client_headers,
-            upstream_query: _upstream_query,
-            _activity_lease,
+            state, credential, platform, activity_generation, model_key,
+            observer, quota_failure_recorded, _activity_lease, ..
         } = self;
-        drop(active_attempt);
-
         let preview = observer.preview().to_vec();
         let outcome = observer.finish();
         let truncated = outcome.disconnected_before_completion;
@@ -4407,65 +4410,6 @@ impl StreamCompletion {
                 .map(|failure| failure.message.clone())
                 .unwrap_or_else(|| STREAM_DISCONNECTED_FAILURE_MESSAGE.to_string())
         });
-
-        let mut usage = outcome.usage;
-        let priced_model = outcome
-            .response_model
-            .or_else(|| upstream_model.clone())
-            .or_else(|| requested_model.clone());
-        apply_estimated_price(&mut usage, priced_model.as_deref());
-
-        let metadata = route_proxy_request_metadata(
-            attempt,
-            &platform,
-            client_key.as_deref(),
-            &credential,
-            &path,
-            Some(&target_url),
-            Some(status.as_u16()),
-            !truncated,
-            trace_id.as_deref(),
-            request_start,
-            error_message.as_deref(),
-            requested_model.as_deref(),
-            upstream_model.as_deref(),
-            Some(&preview),
-        );
-        let _ = insert_route_credential_request_event(
-            &state,
-            &credential.id,
-            &metadata,
-            &usage,
-            crate::services::upstream_response_id::extract_upstream_response_id(&preview)
-                .as_deref(),
-        )
-        .await;
-        emit_live_log(
-            &state,
-            &platform,
-            client_key.as_deref(),
-            &credential,
-            attempt,
-            &path,
-            Some(&target_url),
-            Some(&upstream_headers),
-            Some(status.as_u16()),
-            !truncated,
-            trace_id.as_deref(),
-            request_start,
-            error_message.as_deref(),
-            requested_model.as_deref(),
-            upstream_model.as_deref(),
-            bridge_name.as_deref(),
-            Some(&client_request),
-            Some(&upstream_request),
-            Some(audio_raw_preview.as_deref().unwrap_or(&preview)),
-            Some(&preview),
-            // The one stage whose reasoning count is actually known: this path
-            // watched every frame of the upstream stream, so a zero here is a
-            // statement about the upstream rather than a gap in the log.
-            Some(outcome.reasoning_deltas),
-        );
 
         if quota_failure_recorded
             || (state.access_scope.is_none() && state.active_attempts.generation() != activity_generation)
@@ -5115,6 +5059,12 @@ impl StreamPump {
             return false;
         };
 
+        // Settle the old upstream with ITS usage/account before a new guard
+        // is registered. The aggregate observer and original policy survive.
+        if let Some(completion) = self.guard.completion.as_mut() {
+            completion.settle_attempt().await;
+        }
+
         // 断流续写立刻重发是合理的；容量类救回必须按专用间隔等，否则一百轮
         // 无间隔续写只会继续打那个已经满载的上游池。
         if let Some(class) = salvage {
@@ -5122,7 +5072,7 @@ impl StreamPump {
         }
 
         let mut rejected = HashSet::new();
-        let (credential, status, stream, resume_bridge, resume_custom_tools, active_attempt) = 'candidates: loop {
+        let (credential, status, stream, resume_bridge, resume_custom_tools, active_attempt, accounting) = 'candidates: loop {
             let Some(credential) = pick_continuation_credential(
                 &state,
                 &platform,
@@ -5145,7 +5095,13 @@ impl StreamPump {
                 TurnReminderMode::Apply,
                 state.model_match_mode,
             ) {
-                Ok(built) => built,
+                Ok(mut built) => {
+                    if apply_global_privacy(&mut built, &state.privacy_settings, Some((&state.pool, &platform))).await.is_err() { return false; }
+                    if let Some(completion) = self.guard.completion.as_ref() {
+                        completion.privacy_restore.extend(std::mem::take(&mut built.privacy_records));
+                    }
+                    built
+                },
                 Err(error) => {
                     eprintln!("[route-continuation] 重建上游请求失败: {error}");
                     return false;
@@ -5188,6 +5144,8 @@ impl StreamPump {
             };
             // 与原请求同一条编码路径，别让压缩设置上的差异暴露出来。
             let mut request_headers = built.headers;
+            let upstream_request = built.body.clone();
+            let upstream_model = requested_model_from_body(&built.body);
             let outbound_body = prepare_plugin_wire(
                 &credential,
                 &platform,
@@ -5206,6 +5164,7 @@ impl StreamPump {
             {
                 return false;
             }
+            let attempt_started = Instant::now();
             let response = match client
                 .post(&built.target_url)
                 .headers(map_to_reqwest_headers(&request_headers))
@@ -5273,12 +5232,19 @@ impl StreamPump {
                 rest,
             ));
             break (
-                credential,
+                credential.clone(),
                 status,
                 stream,
                 resume_bridge,
                 resume_custom_tools,
                 active_attempt,
+                StreamAttemptAccounting {
+                    credential: credential.clone(),
+                    attempt: self.guard.completion.as_ref().map_or(1,|c|c.attempt.saturating_add(self.rounds as usize).saturating_add(1)),
+                    target_url: built.target_url, status: StatusCode::from_u16(status).unwrap_or(StatusCode::OK), started_at: attempt_started,
+                    upstream_model, upstream_request, upstream_headers: request_headers,
+                    observer: StreamObserver::new(LIVE_LOG_RAW_PREVIEW_LIMIT, true),
+                },
             );
         };
         eprintln!(
@@ -5361,6 +5327,7 @@ impl StreamPump {
         self.stream = stream;
         if let Some(completion) = self.guard.completion.as_mut() {
             completion.active_attempt = active_attempt;
+            completion.accounting = Some(accounting);
         }
         self.current_credential = credential;
         self.current_status = status;
@@ -5510,7 +5477,7 @@ fn observed_audio_stream(
             match converted {
                 Ok(output) => {
                     if let Some(completion) = pump.guard.completion.as_mut() {
-                        completion.observer.observe(&output);
+                        completion.observe_upstream(&output, false);
                     }
                     if pump.done {
                         if let Some(completion) = pump.guard.completion.take() {
@@ -5527,7 +5494,7 @@ fn observed_audio_stream(
                 Err(error) => {
                     pump.done = true;
                     if let Some(mut completion) = pump.guard.completion.take() {
-                        completion.observer.mark_stream_failed();
+                        completion.mark_stream_failed();
                         completion.finish().await;
                     }
                     return Some((Err(std::io::Error::other(error)), pump));
@@ -5602,12 +5569,7 @@ fn observed_upstream_stream(
                         StreamStage::Primary(Some(transform)) if transform.is_chat_bridge()
                     );
                     if let Some(completion) = pump.guard.completion.as_mut() {
-                        if continuing {
-                            // 续写流的帧只并用量与正文；它的 id / 序号归重写器管。
-                            completion.observer.observe_continuation(&chunk);
-                        } else {
-                            completion.observer.observe(&chunk);
-                        }
+                        completion.observe_upstream(&chunk, continuing);
                     }
                     pump.record_observed_quota_failure().await;
                     let mut failure = None;
@@ -5643,7 +5605,7 @@ fn observed_upstream_stream(
                     if let Some(error) = failure {
                         pump.done = true;
                         if let Some(mut completion) = pump.guard.completion.take() {
-                            completion.observer.mark_stream_failed();
+                            completion.mark_stream_failed();
                             completion.finish().await;
                         }
                         return Some((Err(std::io::Error::other(error)), pump));
@@ -5674,9 +5636,6 @@ fn observed_upstream_stream(
                 }
                 ended => {
                     if !pump.upstream_ended {
-                        if let Some(completion) = pump.guard.completion.as_mut() {
-                            drop(completion.active_attempt.take());
-                        }
                         pump.upstream_error = ended
                             .and_then(Result::err)
                             .map(|error| format!("upstream stream failed: {error}"));
@@ -5691,7 +5650,7 @@ fn observed_upstream_stream(
                             Err(error) => {
                                 pump.done = true;
                                 if let Some(mut completion) = pump.guard.completion.take() {
-                                    completion.observer.mark_stream_failed();
+                                    completion.mark_stream_failed();
                                     completion.finish().await;
                                 }
                                 return Some((Err(std::io::Error::other(error)), pump));
@@ -5711,7 +5670,7 @@ fn observed_upstream_stream(
                     // 这一位，结账仍会把已恢复的请求判成断流并惩罚账号。
                     if pump.salvaged && ended_cleanly {
                         if let Some(completion) = pump.guard.completion.as_mut() {
-                            completion.observer.mark_completed();
+                            completion.mark_completed();
                         }
                     }
                     // 扣住过失败帧却没能救回：不能合成一条 `response.completed`
@@ -5765,7 +5724,7 @@ fn observed_upstream_stream(
                     if let Some(error) = failure {
                         pump.done = true;
                         if let Some(mut completion) = pump.guard.completion.take() {
-                            completion.observer.mark_stream_failed();
+                            completion.mark_stream_failed();
                             completion.finish().await;
                         }
                         return Some((Err(std::io::Error::other(error)), pump));
@@ -5856,7 +5815,7 @@ impl Drop for StreamCompletionGuard {
         };
         drop(completion.active_attempt.take());
         if completion.audio_raw_preview.is_some() {
-            completion.observer.mark_stream_failed();
+            completion.mark_stream_failed();
         }
         // Only reachable when the stream never finished, i.e. the client went
         // away. Spawning needs a runtime; during shutdown there is none, and
@@ -7353,6 +7312,47 @@ pub(crate) fn build_upstream_request_with_bridge(
     )
 }
 
+async fn apply_global_privacy(
+    request: &mut BuiltUpstreamRequest,
+    settings: &std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>,
+    audit: Option<(&SqlitePool, &str)>,
+) -> Result<(), String> {
+    let settings = settings.read().map_err(|_| "Privacy settings unavailable".to_string())?.clone();
+    if (!settings.enabled && settings.model.is_none()) || request.body.is_empty() { return Ok(()); }
+    if let Some(content_type) = request.headers.get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) {
+        let mime = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        if mime != "application/json" && !mime.ends_with("+json") { return Ok(()); }
+    }
+    let input = request.body.clone();
+    let (body, records, labels) = tokio::task::spawn_blocking(move || {
+        use crate::services::privacy_mask_service::{collect_json_strings, mask_body_with_detector, PrivacyRules};
+        let rules = if settings.enabled { settings.rules } else { PrivacyRules::default() };
+        let mut spans = HashMap::new();
+        if let Some(model) = settings.model {
+            let strings = collect_json_strings(&input)?;
+            let texts: Vec<_> = strings.iter().map(|(_, text)| text.as_str()).collect();
+            // Failures degrade to existing rules, never download or leak input.
+            if let Ok(detected) = model.detect_all(&texts) {
+                spans.extend(strings.into_iter().zip(detected).map(|((path, _), spans)| (path, spans)));
+            }
+        }
+        mask_body_with_detector(&input, &rules, |path, _| spans.get(path).cloned().unwrap_or_default())
+    }).await.map_err(|_| "Privacy masking task failed".to_string())?
+        .map_err(|_| "Privacy masking failed".to_string())?;
+    if !records.is_empty() {
+        if let Some((pool, platform)) = audit {
+            for (placeholder, original) in &records {
+                let kind = labels.get(placeholder).map(|label| format!("model:{label}")).unwrap_or_else(|| "rule".into());
+                let _ = crate::services::privacy_mask_service::record_mask_audit(pool, platform, &kind, placeholder, "outbound", original).await;
+            }
+        }
+        request.body = body;
+        request.headers.remove(axum::http::header::CONTENT_LENGTH);
+        request.privacy_records.extend(records);
+    }
+    Ok(())
+}
+
 fn build_upstream_request_internal(
     credential: &SelectedCredential,
     platform: &str,
@@ -8427,6 +8427,39 @@ pub async fn maybe_refresh_official_credential(
     }
     let secret = parse_json_object(&credential.secret_payload_json, "secret")?;
     let config = parse_json_object(&credential.config_json, "config")?;
+    // The unified pool is named codex even for Google/xAI accounts. Dispatch by
+    // credential metadata, never by the pool's legacy platform identity.
+    let vendor = config.get("type").and_then(Value::as_str)
+        .and_then(crate::services::cpa_import_service::infer_vendor_platform)
+        .map(|vendor| vendor.as_str()).unwrap_or(&credential.platform);
+    if matches!(vendor, "gemini" | "grok") {
+        let client = build_outbound_http_client(Some(Duration::from_secs(20)))?;
+        let result = if vendor == "gemini" {
+            crate::services::gemini_oauth::refresh_gemini_credential(&client,&secret,&config)
+                .await.map(|update| update.map(|update| (update.secret,update.config)))
+        } else {
+            crate::services::grok_oauth::refresh_grok_credential(&client,&secret,&config)
+                .await.map(|update| update.map(|update| (update.secret,update.config)))
+        };
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                if is_permanent_oauth_refresh_failure(&error) {
+                    if let Some(activity) = activity {
+                        mark_route_credential_revoked(activity,&credential.platform,pool,&credential.id).await;
+                    } else {
+                        let _ = RouteCredentialRepository::update_status(pool,&credential.id,"revoked").await;
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let Some((secret,config)) = update else { return Ok(credential.clone()); };
+        let secret_payload_json = secret.to_string(); let config_json = config.to_string();
+        RouteCredentialRepository::update_secret_and_config(pool,&credential.id,&secret_payload_json,&config_json)
+            .await.map_err(|_| "Could not preserve refreshed OAuth credentials; please retry or reauthorize".to_string())?;
+        return Ok(SelectedCredential { secret_payload_json,config_json,..credential.clone() });
+    }
     let has_access = string_value(&secret, "access_token").is_some()
         && !access_token_is_expired_with_secret(&config, Some(&secret));
     if has_access {
@@ -10611,10 +10644,8 @@ fn extract_prices(
     let usd_micros = first_present(&[
         usage.and_then(|item| item.get("price_usd_micros")),
         usage.and_then(|item| item.get("cost_usd_micros")),
-        usage.and_then(|item| item.get("cost_micros")),
         value.get("price_usd_micros"),
         value.get("cost_usd_micros"),
-        value.get("cost_micros"),
     ])
     .and_then(|item| price_micros(item, true))
     .or_else(|| {
@@ -10668,8 +10699,12 @@ fn extract_prices(
         )
     });
 
-    let mut price_usd_micros = usd_micros;
-    let mut price_cny_micros = cny_micros;
+    let ambiguous_micros = first_present(&[usage.and_then(|item| item.get("cost_micros")), value.get("cost_micros")])
+        .and_then(|item| price_micros(item, true));
+    // Preserve the legacy numeric fact for usage consumers, but never turn an
+    // unqualified cost_micros into an explicit USD currency for live charges.
+    let mut price_usd_micros = usd_micros.or_else(|| (explicit_currency != Some("cny")).then_some(ambiguous_micros).flatten());
+    let mut price_cny_micros = cny_micros.or_else(|| (explicit_currency == Some("cny")).then_some(ambiguous_micros).flatten());
     if price_usd_micros.is_none() && generic_currency == Some("usd") {
         price_usd_micros = generic_micros;
     }
@@ -10680,7 +10715,7 @@ fn extract_prices(
     let price_currency = explicit_currency
         .or(generic_currency)
         .or_else(
-            || match (price_usd_micros.is_some(), price_cny_micros.is_some()) {
+            || match (usd_micros.is_some(), cny_micros.is_some()) {
                 (true, false) => Some("usd"),
                 (false, true) => Some("cny"),
                 _ => None,
@@ -18871,6 +18906,7 @@ data: [DONE]\n\n";
             upstream_timeouts: ProxyAppState::default_upstream_timeouts(),
             proxy_clients: Arc::new(std::sync::Mutex::new(HashMap::new())),
             request_body_limit_mib: RouteProxyRuntimeState::default().request_body_limit_mib,
+            privacy_settings: Arc::default(),
         };
 
         let mut headers = HeaderMap::new();
@@ -18965,6 +19001,7 @@ data: [DONE]\n\n";
             upstream_timeouts: ProxyAppState::default_upstream_timeouts(),
             proxy_clients: Arc::new(std::sync::Mutex::new(HashMap::new())),
             request_body_limit_mib: RouteProxyRuntimeState::default().request_body_limit_mib,
+            privacy_settings: Arc::default(),
         };
 
         let error = resolve_platform(&state, &HeaderMap::new(), None)
@@ -18997,6 +19034,7 @@ data: [DONE]\n\n";
             upstream_timeouts: ProxyAppState::default_upstream_timeouts(),
             proxy_clients: Arc::new(std::sync::Mutex::new(HashMap::new())),
             request_body_limit_mib: RouteProxyRuntimeState::default().request_body_limit_mib,
+            privacy_settings: Arc::default(),
         };
 
         let key = "sk-invalid";
@@ -19039,6 +19077,7 @@ data: [DONE]\n\n";
             upstream_timeouts: ProxyAppState::default_upstream_timeouts(),
             proxy_clients: Arc::new(std::sync::Mutex::new(HashMap::new())),
             request_body_limit_mib: RouteProxyRuntimeState::default().request_body_limit_mib,
+            privacy_settings: Arc::default(),
         };
 
         let mut headers = HeaderMap::new();
@@ -24460,3 +24499,7 @@ data: [DONE]\n\n";
         );
     }
 }
+
+#[cfg(test)]
+#[path = "route_proxy_service/oauth_provider_tests.rs"]
+mod oauth_provider_tests;

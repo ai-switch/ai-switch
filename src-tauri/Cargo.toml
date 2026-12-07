@@ -88,6 +88,11 @@ which = "7"
 rquickjs = { version = "0.14", features = ["parallel"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
+# Optional PII inference: load the user-installed runtime dynamically.
+libloading = "0.8"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
+tar = "0.4"
 portable-pty = "0.8"
 rcgen = { version = "0.13", features = ["x509-parser"] }
 sha1 = "0.10"

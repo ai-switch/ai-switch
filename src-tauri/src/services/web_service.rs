@@ -60,6 +60,9 @@ pub struct WebServerStatus {
 pub struct WebServiceRuntimeState {
     pub(crate) inner: Arc<Mutex<WebServiceRuntimeInner>>,
     pub(crate) config_reconciliation_lock: Arc<Mutex<()>>,
+    // Retain exit-time joins outside the status lock. Request finalizers may
+    // still read status, and cancelled shutdown callers must not detach tasks.
+    exit_listeners: Arc<Mutex<Vec<JoinHandle<()>>>>,
     mobile_pairing: MobilePairingStore,
 }
 
@@ -388,6 +391,35 @@ impl WebService {
         }
 
         Ok(status)
+    }
+
+    /// Host teardown, unlike the UI stop command, preserves persisted startup
+    /// preferences and always joins the owned listener even if funnel cleanup fails.
+    pub(crate) async fn shutdown_for_exit(state: &AppState) -> Result<(), AppError> {
+        let _guard = state.web_service.config_reconciliation_lock.lock().await;
+        Self::set_sensitive_command_policy(&state.web_service, false).await;
+        let funnel_result = tailscale_funnel::shutdown_locked(state).await;
+        let mut pending = state.web_service.exit_listeners.lock().await;
+        {
+            let mut inner = state.web_service.inner.lock().await;
+            if let Some(shutdown) = inner.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(handle) = inner.join_handle.take() {
+                pending.push(handle);
+            }
+            inner.sensitive_command_gate = None;
+            inner.status = None;
+        }
+        while let Some(handle) = pending.last_mut() {
+            if tokio::time::timeout(Duration::from_secs(5), &mut *handle).await.is_err() {
+                handle.abort();
+                let _ = handle.await;
+            }
+            pending.pop();
+        }
+        RouteProxyService::clear_shared_listener(&state.route_proxy).await;
+        funnel_result
     }
 
     pub async fn stop(state: &AppState) -> Result<WebServerStatus, AppError> {
@@ -845,6 +877,72 @@ mod tests {
             event_broadcaster: Arc::new(WebEventBroadcaster::default()),
         });
         (temp, state)
+    }
+
+    #[tokio::test]
+    async fn exit_shutdown_joins_listener_without_changing_startup_preferences() {
+        use crate::services::route_proxy_https_service::RouteProxyHttpsService;
+        let (_temp, state) = concurrency_test_state().await;
+        let mut config = WebService::load_config(&state.paths).await.unwrap();
+        config.route_access_enabled = true;
+        WebService::save_config(&state.paths, &config).await.unwrap();
+        let legacy = crate::models::route_proxy_https::RouteProxyHttpsConfig {
+            enabled: false, auto_start: true,
+        };
+        RouteProxyHttpsService::save_config(&state.paths, &legacy).await.unwrap();
+        let gate = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        seed_running_web_service(&state, &config, gate.clone()).await;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finish = finished.clone();
+        let listener_state = state.clone();
+        {
+            let mut inner = state.web_service.inner.lock().await;
+            inner.shutdown = Some(stop);
+            inner.join_handle = Some(tokio::spawn(async move {
+                let _ = stopped.await;
+                // A request finishing during graceful shutdown may still need
+                // the Web status lock; teardown must not hold it while joining.
+                let _status = listener_state.web_service.inner.lock().await;
+                finish.store(true, std::sync::atomic::Ordering::SeqCst);
+            }));
+        }
+        WebService::shutdown_for_exit(&state).await.unwrap();
+        WebService::shutdown_for_exit(&state).await.unwrap();
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!gate.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(WebService::load_config(&state.paths).await.unwrap(), config);
+        assert_eq!(RouteProxyHttpsService::load_config(&state.paths).await.unwrap(), legacy);
+        assert!(state.web_service.inner.lock().await.join_handle.is_none());
+        state.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn exit_shutdown_retains_pending_listener_when_the_caller_is_cancelled() {
+        let (_temp, state) = concurrency_test_state().await;
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        {
+            let mut inner = state.web_service.inner.lock().await;
+            inner.shutdown = Some(stop);
+            inner.join_handle = Some(tokio::spawn(async move {
+                let _ = stopped.await;
+                let _ = entered.send(());
+                let _ = finished.await;
+            }));
+        }
+        let mut first = Box::pin(WebService::shutdown_for_exit(&state));
+        tokio::select! {
+            result = &mut first => panic!("must wait for listener: {result:?}"),
+            _ = waiting => {},
+        }
+        drop(first);
+        assert_eq!(state.web_service.exit_listeners.lock().await.len(), 1);
+        finish.send(()).unwrap();
+        WebService::shutdown_for_exit(&state).await.unwrap();
+        assert!(state.web_service.exit_listeners.lock().await.is_empty());
+        state.pool.close().await;
     }
 
     async fn seed_running_web_service(

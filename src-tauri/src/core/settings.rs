@@ -24,6 +24,7 @@ pub async fn save_settings_core(
     // Reject "enabled but no URL" before anything persists or the environment
     // changes, so the settings file never describes a proxy that cannot work.
     proxy_service::validate(&settings)?;
+    crate::services::privacy_mask_service::validate_global_settings(&settings)?;
     let previous = SettingsService::load(paths).await?;
     let changed =
         previous.ccswitch_deeplink_compat_enabled != settings.ccswitch_deeplink_compat_enabled;
@@ -39,6 +40,8 @@ pub async fn save_settings_core(
     // Only after the file lands, so a failed write leaves the close button
     // behaving the way the persisted settings still describe.
     close_to_tray.set_enabled(settings.close_to_tray);
+    crate::services::pii_model::pii_model_runtime().configure(paths.clone());
+    route_proxy.set_privacy_settings(&settings);
     route_proxy.set_request_body_limit_mib(settings.route_proxy_request_body_limit_mib);
     // Same order rule: the env now matches what was actually persisted. An
     // explicit disable clears the vars; clients built afterwards pick it up.

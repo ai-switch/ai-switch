@@ -70,3 +70,13 @@ describe("PII model settings", () => {
     );
   });
 });
+
+it("PII card saves only its fields instead of overwriting a newer language preference", async () => {
+  invoke.mockResolvedValue({ installed:false, runtime_available:false, download:"idle", message:"未安装" });
+  const stale = {language:"zh-CN",pii_model_enabled:false} as import("../src/lib/api/types").AppSettings;
+  let persisted = {...stale, language:"en"};
+  render(<PiiModelSettings settings={stale} onSave={async patch=>{persisted={...persisted,...patch};}}/>);
+  fireEvent.click(screen.getByRole("checkbox", {name:"启用本地 PII 模型识别"}));
+  await waitFor(()=>expect(persisted.pii_model_enabled).toBe(true));
+  expect(persisted.language).toBe("en");
+});

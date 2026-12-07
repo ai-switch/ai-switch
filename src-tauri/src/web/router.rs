@@ -1711,4 +1711,28 @@ mod tests {
         assert_sensitive_cache_headers(&response);
         server.abort();
     }
+
+    #[tokio::test]
+    async fn pii_warm_requires_sensitive_transport_and_primary_management_token() {
+        let (address, server) = spawn_test_router(false).await;
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/api/warm_pii_model"))
+            .bearer_auth("secret").json(&json!({})).send().await.unwrap();
+        let insecure_status = response.status();
+        server.abort();
+
+        let gate = Arc::new(AtomicBool::new(true));
+        let (address, server, state, _temp) = spawn_test_router_with_state(gate, "primary-secret").await;
+        let store = WebService::mobile_pairing_store_for_test(&state.web_service);
+        let pairing = store.create(Some("https://public.example".into()), None,
+            SystemTime::now(), Duration::from_secs(300)).await.unwrap();
+        let mobile = store.redeem(&pairing.pairing_code, SystemTime::now()).await.unwrap();
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/api/warm_pii_model"))
+            .bearer_auth(mobile.token).json(&json!({})).send().await.unwrap();
+        let mobile_status = response.status();
+        server.abort();
+        assert_eq!(insecure_status, StatusCode::NOT_FOUND, "native warm is a gated management mutation");
+        assert_eq!(mobile_status, StatusCode::UNAUTHORIZED, "a paired phone cannot load host native models");
+    }
 }

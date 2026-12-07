@@ -214,6 +214,7 @@ mod tests {
 
     fn input(models: &[&str]) -> RouteConfigInput {
         RouteConfigInput {
+            codex_default_model: None,
             base_url: BASE_URL.to_string(),
             route_proxy_key: KEY.to_string(),
             route_proxy_key_aliases: Vec::new(),

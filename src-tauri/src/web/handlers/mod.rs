@@ -4,21 +4,21 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::app_state::AppState;
+use crate::core::quota_overview::get_quota_overview_core;
 use crate::core::sessions::{get_session_messages_core, list_sessions_core};
 use crate::core::settings::{get_settings_core, save_settings_core};
-use crate::core::terminals::{
-    create_terminal_session_core, kill_terminal_session_core, list_terminal_sessions_core,
-    resize_terminal_core, resume_session_terminal_core, write_terminal_input_core,
-};
-use crate::core::usage_history::{
-    clear_response_bodies_core, compact_usage_history_core, get_usage_history_storage_core,
-};
-use crate::core::quota_overview::get_quota_overview_core;
 use crate::core::subscription_login::{
     detect_subscription_login as detect_subscription_login_core, import_subscription_login_core,
     SubscriptionVendor,
 };
+use crate::core::terminals::{
+    create_terminal_session_core, kill_terminal_session_core, list_terminal_sessions_core,
+    resize_terminal_core, resume_session_terminal_core, write_terminal_input_core,
+};
 use crate::core::traffic_replay::{get_traffic_replay_events_core, TrafficReplayCursor};
+use crate::core::usage_history::{
+    clear_response_bodies_core, compact_usage_history_core, get_usage_history_storage_core,
+};
 use crate::core::usage_overview::{export_usage_csv_core, get_usage_overview_core};
 use crate::core::usage_stats::{
     get_model_price_configs_core, get_session_usage_stats_core, reload_model_price_overrides_core,
@@ -50,18 +50,17 @@ use crate::models::route_pool::{
 use crate::models::settings::AppSettings;
 use crate::services::agent_launch_service::AgentLaunchService;
 use crate::services::batch_service::BatchService;
-use crate::services::config_write_service::ConfigWriteCoordinator;
-use crate::services::pii_model::pii_model_runtime;
-use crate::services::privacy_mask_service::privacy_mask_insights;
-use crate::services::staged_oauth::{staged_oauth_runtime, StartStagedOAuthInput};
-use crate::services::plugin_service::PluginService;
 use crate::services::builtin_plugins;
+use crate::services::config_write_service::ConfigWriteCoordinator;
 use crate::services::disk_space_service::DiskSpaceService;
 use crate::services::external_client_import_service;
 use crate::services::import_service::{ExampleJsonImportRequest, ImportService};
 use crate::services::model_pricing::ModelPriceConfig;
 use crate::services::notification_service;
+use crate::services::pii_model::pii_model_runtime;
 use crate::services::platform_capability_service::PlatformCapabilityService;
+use crate::services::plugin_service::PluginService;
+use crate::services::privacy_mask_service::privacy_mask_insights;
 use crate::services::route_config_service::RouteConfigService;
 use crate::services::route_credential_service::RouteCredentialService;
 use crate::services::route_credential_transfer_service;
@@ -73,6 +72,7 @@ use crate::services::route_proxy_service::RouteProxyService;
 use crate::services::route_quota_service::RouteQuotaService;
 use crate::services::route_recovery_service::{RecoveryRule, RouteRecoveryService};
 use crate::services::route_relay_balance_service::RouteRelayBalanceService;
+use crate::services::staged_oauth::{staged_oauth_runtime, StartStagedOAuthInput};
 use crate::services::target_service::TargetService;
 use crate::services::web_service::{WebService, WebServiceConfig};
 use crate::terminal_manager::CreateTerminalSessionInput;
@@ -124,10 +124,12 @@ pub fn is_sensitive_command(command: &str) -> bool {
             // the entire usage/account history through a management command.
             | "export_usage_csv"
             | "import_subscription_login"
+            | "prepare_subscription_login"
             | "restore_native_config"
             | "start_pii_model_download"
             | "cancel_pii_model_download"
             | "delete_pii_model"
+            | "warm_pii_model"
             | "get_privacy_mask_insights"
             | "get_traffic_replay_events"
             | "install_plugin_pack_url"
@@ -656,21 +658,15 @@ pub async fn dispatch_command(
         }
         "start_subscription_oauth" => {
             let input = parse_arg::<StartStagedOAuthInput>(&args, "input")?;
-            to_value(staged_oauth_runtime().start(input).map_err(|message| command_error(
-                "oauth.start_failed", message,
-            ))?)
+            to_value(staged_oauth_runtime().start(state.pool.clone(), input).await.map_err(to_error)?)
         }
         "get_subscription_oauth_status" => {
             let session_id = required_string_arg(&args, "session_id")?;
-            to_value(staged_oauth_runtime().status(&session_id).map_err(|message| command_error(
-                "oauth.session_not_found", message,
-            ))?)
+            to_value(staged_oauth_runtime().status(&session_id).await.map_err(to_error)?)
         }
         "cancel_subscription_oauth" => {
             let session_id = required_string_arg(&args, "session_id")?;
-            to_value(staged_oauth_runtime().cancel(&session_id).map_err(|message| command_error(
-                "oauth.session_not_found", message,
-            ))?)
+            to_value(staged_oauth_runtime().cancel(&session_id).await.map_err(to_error)?)
         }
         "configure_gemini_client" => {
             let base_url = required_string_arg(&args, "base_url")?;
@@ -743,8 +739,7 @@ pub async fn dispatch_command(
             let mirror = optional_string_arg(&args, "mirror")?;
             to_value(
                 pii_model_runtime()
-                    .downloads()
-                    .start(&state.paths, mirror.as_deref())
+                    .start_download(&state.paths, mirror.as_deref())
                     .await
                     .map_err(to_error)?,
             )
@@ -763,6 +758,10 @@ pub async fn dispatch_command(
         "detect_subscription_login" => {
             let vendor = parse_arg::<SubscriptionVendor>(&args, "vendor")?;
             to_value(detect_subscription_login_core(vendor).map_err(to_error)?)
+        }
+        "prepare_subscription_login" => {
+            let vendor = parse_arg::<SubscriptionVendor>(&args, "vendor")?;
+            to_value(crate::core::subscription_login::prepare_subscription_login_core(vendor).await.map_err(to_error)?)
         }
         "import_subscription_login" => {
             let vendor = parse_arg::<SubscriptionVendor>(&args, "vendor")?;
@@ -1318,6 +1317,10 @@ pub async fn dispatch_command(
         "get_route_proxy_active_attempts" => {
             to_value(state.route_proxy.active_attempts().snapshot())
         }
+        "list_route_proxy_models" => {
+            let platform = optional_string_arg(&args, "platform")?.unwrap_or_else(|| "codex".into());
+            to_value(RouteConfigService::list_proxy_models(&state.pool, &platform).await.map_err(to_error)?)
+        }
         "list_route_proxy_account_summaries" => {
             let platform = required_string_arg(&args, "platform")?;
             let activity = state.route_proxy.activity();
@@ -1377,6 +1380,7 @@ pub async fn dispatch_command(
                     recoverable: true,
                 })
             })?;
+            let codex_default_model = optional_string_arg(&args, "codexDefaultModel")?;
             let client_keys = optional_string_array_arg(&args, "clientKeys")?;
             let status = RouteProxyService::status(&state.route_proxy).await;
             let resolved = base_url
@@ -1391,13 +1395,14 @@ pub async fn dispatch_command(
                     })
                 })?;
             to_value(
-                RouteConfigService::write_configs(
+                RouteConfigService::write_configs_with_codex_default_model(
                     &state.paths,
                     &state.pool,
                     &state.config_writes,
                     &resolved,
                     &platform,
                     client_keys.as_deref(),
+                    codex_default_model.as_deref(),
                 )
                 .await
                 .map_err(to_error)?,
@@ -1413,6 +1418,7 @@ pub async fn dispatch_command(
                     recoverable: true,
                 })
             })?;
+            let codex_default_model = optional_string_arg(&args, "codexDefaultModel")?;
             let client_keys = optional_string_array_arg(&args, "clientKeys")?;
             let status = RouteProxyService::status(&state.route_proxy).await;
             match base_url
@@ -1420,12 +1426,13 @@ pub async fn dispatch_command(
                 .or(status.base_url)
             {
                 Some(resolved) => to_value(
-                    RouteConfigService::config_write_is_stale(
+                    RouteConfigService::config_write_is_stale_with_model(
                         &state.paths,
                         &state.pool,
                         &resolved,
                         &platform,
                         client_keys.as_deref(),
+                    codex_default_model.as_deref(),
                     )
                     .await,
                 ),
@@ -1765,7 +1772,9 @@ mod tests {
                 route_proxy: RouteProxyRuntimeState::default(),
                 saas: crate::saas::SaasRuntime::default(),
                 web_service: WebServiceRuntimeState::default(),
-                tailscale_funnel: std::sync::Arc::new(crate::web::tailscale_funnel::FunnelManager::default()),
+                tailscale_funnel: std::sync::Arc::new(
+                    crate::web::tailscale_funnel::FunnelManager::default(),
+                ),
                 terminals: TerminalManager::default(),
                 terminal_hub: Arc::new(crate::web::terminal_hub::TerminalHub::default()),
                 event_broadcaster: Arc::new(WebEventBroadcaster::default()),
@@ -2350,9 +2359,7 @@ mod tests {
         assert_eq!(legacy_copy["platform"], "codex");
         assert_eq!(
             legacy_copy["config_json"].as_str().map(|raw| {
-                serde_json::from_str::<Value>(raw)
-                    .expect("config value")["base_url"]
-                    .clone()
+                serde_json::from_str::<Value>(raw).expect("config value")["base_url"].clone()
             }),
             Some(json!("https://api.example.com/v1"))
         );

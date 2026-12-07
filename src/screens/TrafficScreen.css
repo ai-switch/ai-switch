@@ -15,6 +15,8 @@
   overflow: hidden;
 }
 
+.traffic-screen-replay { grid-template-rows: 44px auto minmax(0, 1fr) 26px; }
+.traffic-screen-replay-selected { grid-template-rows: 44px auto auto minmax(0, 1fr) 26px; }
 .traffic-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 0 3px; }
 .traffic-heading-copy { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .traffic-heading-copy > svg { flex-shrink: 0; color: #6366f1; }
@@ -28,6 +30,13 @@
 .traffic-toolbar .traffic-error { width: 28px; padding: 0; border-color: #fecaca; color: #b91c1c; background: #fef2f2; }
 .traffic-screen button:focus-visible, .traffic-modal button:focus-visible, .traffic-modal-content:focus-visible { outline: 2px solid #818cf8; outline-offset: 2px; }
 .traffic-refreshing { animation: traffic-refresh 1s linear infinite; }
+.traffic-replay-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; padding: 6px 8px; border: 1px solid var(--traffic-border); border-radius: 9px; background: var(--traffic-surface); }
+.traffic-replay-controls label { display: flex; align-items: center; gap: 5px; color: var(--traffic-muted); font-size: 10px; white-space: nowrap; }
+.traffic-replay-controls input[type="datetime-local"], .traffic-replay-controls select { min-width: 0; height: 26px; padding: 0 5px; border: 1px solid var(--traffic-border); border-radius: 5px; background: var(--traffic-surface); color: var(--traffic-ink); font-size: 10px; }
+.traffic-replay-controls button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 26px; padding: 0 8px; border: 1px solid var(--traffic-border); border-radius: 5px; background: var(--traffic-surface); color: var(--traffic-ink); font-size: 10px; font-weight: 600; cursor: pointer; }
+.traffic-replay-controls button:disabled { opacity: .48; cursor: not-allowed; }
+.traffic-replay-seek { flex: 1 1 90px; min-width: 70px; accent-color: #6366f1; }
+.traffic-replay-status { flex: 1 1 145px; min-width: 100px; overflow: hidden; color: var(--traffic-muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 
 .traffic-network { position: relative; isolation: isolate; display: grid; grid-template-columns: minmax(0, 1fr) minmax(128px, .95fr) minmax(0, 1.14fr); min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--traffic-border); border-radius: 14px; background: var(--traffic-surface); padding: 8px 9px 9px; }
 .traffic-network::before { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; background-image: radial-gradient(circle, #cbd5e13b .7px, transparent .7px), radial-gradient(ellipse at center, #eef2ff73, transparent 65%); background-size: 16px 16px, 100% 100%; }
@@ -59,12 +68,19 @@
 .traffic-port { position: absolute; right: -3px; width: 5px; height: 5px; border: 1px solid var(--traffic-surface); border-radius: 50%; background: var(--traffic-line); }
 .traffic-node-active .traffic-port { background: var(--client-color); }
 .traffic-account > .traffic-port { left: -3px; right: auto; }
+.traffic-account-balance { display: block; flex-shrink: 0; max-width: 82px; overflow: hidden; padding: 2px 5px; border: 1px solid #cdeee5; border-radius: 999px; background: #effaf6; color: #14795f; font-size: 9px; font-weight: 650; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .traffic-account-icon { flex-shrink: 0; color: #9ca9ba; }
 .traffic-node-active .traffic-account-icon { color: var(--client-color); }
 .traffic-account-count { display: inline-flex; align-items: baseline; gap: 1px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .traffic-account-count strong { font-size: 12px; font-weight: 700; color: #98a4b5; }
 .traffic-account-count small { font-size: 9px; color: var(--traffic-muted); white-space: nowrap; }
 .traffic-node-active .traffic-account-count strong { color: var(--client-color); }
+.traffic-account { max-height: 42px; }
+.traffic-account-details { display: flex; flex: 1; flex-direction: column; justify-content: center; min-width: 0; overflow: hidden; }
+.traffic-account-details .traffic-node-name { flex: none; width: 100%; }
+.traffic-account-models { display: flex; gap: 5px; max-width: 100%; overflow: hidden; line-height: 1.1; }
+.traffic-account-models small { display: block; max-width: 100%; overflow: hidden; color: #6263a8; font-size: 8px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-charge-animation { position: absolute; z-index: 5; top: -9px; right: 24px; padding: 1px 4px; border-radius: 5px; background: #fff1f2; color: #dc2626; font-size: 11px; font-weight: 800; line-height: 1.2; pointer-events: none; white-space: nowrap; animation: traffic-charge-pop 1.55s ease-out both; }
 .traffic-account-clients { position: absolute; display: flex; gap: 2px; right: 7px; bottom: -2px; }
 .traffic-account-clients i { width: 4px; height: 4px; border: 1px solid var(--traffic-surface); border-radius: 50%; }
 .traffic-hidden-busy { justify-self: end; max-width: 100%; margin-top: 4px; padding: 1px 4px; border: 0; border-radius: 4px; background: #f2efff; color: #6d62b9; font-size: 9px; cursor: pointer; white-space: nowrap; }
@@ -108,10 +124,12 @@
 .traffic-overflow-list button:hover { border-color: #a5b4fc; background: #f8faff; }
 .traffic-overflow-list strong { flex: 1; min-width: 0; font-size: 11px; font-weight: 600; overflow-wrap: anywhere; }
 .traffic-overflow-list small { color: #8793a5; font-size: 9px; }
+.traffic-overflow-list .traffic-account-balance { max-width: 96px; margin-left: auto; }
 .traffic-overflow-list > button > span { color: #6677a0; font-variant-numeric: tabular-nums; font-size: 11px; white-space: nowrap; }
 
 @keyframes traffic-flow { from { offset-distance: 0%; } to { offset-distance: 100%; } }
 @keyframes traffic-refresh { to { transform: rotate(360deg); } }
+@keyframes traffic-charge-pop { 0% { opacity: 0; transform: translateY(7px) scale(.65); } 20% { opacity: 1; transform: translateY(-5px) scale(1.18); } 68% { opacity: 1; transform: translateY(-9px) scale(1); } 100% { opacity: 0; transform: translateY(-14px) scale(.92); } }
 
 html.dark .traffic-screen { --traffic-surface: #1b2636; --traffic-ink: #dbe3f0; --traffic-muted: #8d9bb1; --traffic-border: #354254; --traffic-line: #475972; }
 html.dark .traffic-network::before { background-image: radial-gradient(circle, #8a9fbd24 .7px, transparent .7px), radial-gradient(ellipse at center, #6054b918, transparent 65%); }
@@ -126,6 +144,9 @@ html.dark .traffic-hidden-busy { background: #322e49; color: #c1b6f5; }
 html.dark .traffic-toolbar .traffic-error { background: #3e2027; border-color: #7f1d1d; color: #fca5a5; }
 html.dark .traffic-modal { background: #1b2636; border-color: #354254; color: #dbe3f0; }
 html.dark .traffic-overflow-list button { background: #1b2636; border-color: #354254; color: #dbe3f0; }
+html.dark .traffic-account-balance { border-color: #245c50; background: #193b34; color: #9bd7c2; }
+html.dark .traffic-account-models small { color: #b8b2ff; }
+html.dark .traffic-charge-animation { background: #4a1f2a; color: #fca5a5; }
 html.dark .traffic-overflow-list button:hover { background: #27364b; border-color: #526682; }
 html.dark .traffic-error-details { color: #fca5a5; }
 
@@ -153,7 +174,10 @@ html.dark .traffic-error-details { color: #fca5a5; }
   .traffic-dot { animation: none; display: none; }
   .traffic-refreshing { animation: none; }
   .traffic-active-path, .traffic-node { transition: none; }
+  .traffic-charge-animation { animation: none; opacity: 1; transform: none; }
 }
+
+
 /* Local-only simulation: reuse the existing compact topology and dialog. */
 .traffic-screen-simulation { grid-template-rows: 44px auto minmax(0, 1fr) 26px; }
 .traffic-simulation-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; padding: 5px 8px; border: 1px solid var(--traffic-border); border-radius: 8px; background: var(--traffic-surface); color: var(--traffic-muted); font-size: 10px; }
@@ -209,7 +233,9 @@ html.dark .traffic-balance-depleted { border-color: #9f4656; background: #4a1f2a
   .traffic-simulation-request-amount { display: none; }
   .traffic-simulation-dot { transition: none; }
 }
+
 .traffic-simulation-charge { right: calc(100% + 8px); }
+
 /* Amount-driven audio controls share the settings dialog and compact run bar. */
 .traffic-simulation-sound { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; font-size: 11px; }
 .traffic-simulation-sound label { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
@@ -227,3 +253,7 @@ html.dark .traffic-balance-depleted { border-color: #9f4656; background: #4a1f2a
 .traffic-simulation-controls .traffic-simulation-sound-style > span, .traffic-simulation-controls .traffic-simulation-sound-volume > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .traffic-simulation-controls .traffic-simulation-sound button:disabled { opacity: .5; cursor: not-allowed; }
 html.dark .traffic-simulation-sound-error { color: #fca5a5; }
+
+.traffic-replay-metadata { display:flex; flex-wrap:wrap; gap:6px 20px; padding:8px 12px; font-size:11px; }
+.traffic-replay-metadata dt { color:#78716c; }
+.traffic-replay-metadata dd { margin:0; max-width:240px; overflow-wrap:anywhere; }

@@ -1,0 +1,35 @@
+import {act,renderHook} from "@testing-library/react";
+import {afterEach,beforeEach,expect,it,vi} from "vitest";
+import {useTrafficSimulation} from "../src/lib/useTrafficSimulation";
+const sound=vi.hoisted(() => ({prepare:vi.fn(),stop:vi.fn()}));
+vi.mock("../src/lib/useTrafficSimulationAudio",() => ({useTrafficSimulationAudio:() => sound}));
+const name=(n:number) => `Demo ${n}`;
+beforeEach(() => {vi.useFakeTimers();vi.clearAllMocks();Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});});
+afterEach(() => {vi.useRealTimers();vi.restoreAllMocks();});
+it("removes the simulation timer while hidden and resumes without charging elapsed hidden time",() => {
+ const {result,unmount}=renderHook(() => useTrafficSimulation(undefined,name));
+ act(() => result.current.start());
+ expect(vi.getTimerCount()).toBe(1);
+ act(() => vi.advanceTimersByTime(100));
+ const elapsed=result.current.session!.elapsedMs;
+ act(() => {Object.defineProperty(document,"visibilityState",{configurable:true,value:"hidden"});document.dispatchEvent(new Event("visibilitychange"));});
+ expect(vi.getTimerCount()).toBe(0);
+ act(() => vi.advanceTimersByTime(10000));
+ expect(result.current.session!.elapsedMs).toBe(elapsed);
+ act(() => {Object.defineProperty(document,"visibilityState",{configurable:true,value:"visible"});document.dispatchEvent(new Event("visibilitychange"));});
+ expect(vi.getTimerCount()).toBe(1);
+ act(() => result.current.stop());
+ expect(vi.getTimerCount()).toBe(0);
+ expect(result.current.session).toBeNull();
+ unmount();expect(vi.getTimerCount()).toBe(0);
+});
+it("resets virtual balances and clears timers on unmount without persisting state",() => {
+ const {result,unmount}=renderHook(() => useTrafficSimulation(undefined,name));
+ act(() => result.current.start());
+ const initial={...result.current.session!.balances};
+ act(() => vi.advanceTimersByTime(2000));
+ expect(result.current.session!.balances).not.toEqual(initial);
+ act(() => result.current.reset());
+ expect(result.current.session!.balances).toEqual(initial);
+ unmount();expect(vi.getTimerCount()).toBe(0);
+});

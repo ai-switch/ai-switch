@@ -8,3 +8,5 @@ export type * from "./types";
 export { SaasFeatureProvider, useSaasFeature } from "./integration";
 export { SaasNavigationItem } from "./NavigationItem";
 export { SaasSettingsExtension } from "./SaasSettingsExtension";
+
+export { useSaasNavigationContribution } from "./contributions";

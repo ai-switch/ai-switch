@@ -1,6 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_ROUTE_PROXY_REQUEST_BODY_LIMIT_MIB: u32 = 128;
+fn default_pii_model_threshold_percent() -> u32 {
+    80
+}
+
+fn default_compact_window() -> u32 {
+    272_000
+}
 
 fn default_route_proxy_request_body_limit_mib() -> u32 {
     DEFAULT_ROUTE_PROXY_REQUEST_BODY_LIMIT_MIB
@@ -78,6 +85,20 @@ pub struct AppSettings {
     /// it removes `experimental_bearer_token` from the provider table.
     #[serde(default)]
     pub codex_keep_login_state: bool,
+    #[serde(default)]
+    pub privacy_masking_enabled: bool,
+    #[serde(default)]
+    pub privacy_mask_rules_json: Option<String>,
+    #[serde(default)]
+    pub pii_model_enabled: bool,
+    #[serde(default)]
+    pub pii_model_mirror_base_url: Option<String>,
+    #[serde(default = "default_pii_model_threshold_percent")]
+    pub pii_model_threshold_percent: u32,
+    #[serde(default)]
+    pub long_conversation_enabled: bool,
+    #[serde(default = "default_compact_window")]
+    pub long_conversation_compact_window: u32,
     /// Opt into the beta update channel: checks a manifest that also carries
     /// release candidates instead of the stable-only `/releases/latest`.
     /// Off by default, so ordinary users only ever see stable releases.
@@ -106,6 +127,21 @@ pub struct AppSettingsView {
     pub proxy_url: Option<String>,
     pub route_proxy_request_body_limit_mib: u32,
     pub codex_keep_login_state: bool,
+    #[serde(default)]
+    pub privacy_masking_enabled: bool,
+    #[serde(default)]
+    pub privacy_mask_rules_json: Option<String>,
+    #[serde(default)]
+    pub pii_model_enabled: bool,
+    #[serde(default)]
+    pub pii_model_mirror_base_url: Option<String>,
+    #[serde(default = "default_pii_model_threshold_percent")]
+    pub pii_model_threshold_percent: u32,
+    #[serde(default)]
+    pub long_conversation_enabled: bool,
+    #[serde(default = "default_compact_window")]
+    pub long_conversation_compact_window: u32,
+    #[serde(default)]
     pub beta_updates_enabled: bool,
 }
 
@@ -131,6 +167,13 @@ impl AppSettingsView {
             proxy_url: settings.proxy_url,
             route_proxy_request_body_limit_mib: settings.route_proxy_request_body_limit_mib,
             codex_keep_login_state: settings.codex_keep_login_state,
+            privacy_masking_enabled: settings.privacy_masking_enabled,
+            privacy_mask_rules_json: settings.privacy_mask_rules_json,
+            pii_model_enabled: settings.pii_model_enabled,
+            pii_model_mirror_base_url: settings.pii_model_mirror_base_url,
+            pii_model_threshold_percent: settings.pii_model_threshold_percent,
+            long_conversation_enabled: settings.long_conversation_enabled,
+            long_conversation_compact_window: settings.long_conversation_compact_window,
             beta_updates_enabled: settings.beta_updates_enabled,
         }
     }
@@ -158,6 +201,13 @@ impl AppSettings {
             proxy_url: None,
             route_proxy_request_body_limit_mib: DEFAULT_ROUTE_PROXY_REQUEST_BODY_LIMIT_MIB,
             codex_keep_login_state: false,
+            privacy_masking_enabled: false,
+            privacy_mask_rules_json: None,
+            pii_model_enabled: false,
+            pii_model_mirror_base_url: None,
+            pii_model_threshold_percent: 80,
+            long_conversation_enabled: false,
+            long_conversation_compact_window: 272_000,
             beta_updates_enabled: false,
         }
     }
@@ -206,5 +256,88 @@ mod tests {
             serde_json::to_value(&view).unwrap()["codex_keep_login_state"],
             false,
         );
+    }
+}
+
+#[cfg(test)]
+mod ot_settings_tests {
+    use super::*;
+    #[test]
+    fn settings_missing_optional_values_use_defaults() {
+        let mut old =
+            serde_json::to_value(AppSettings::defaults_for_data_dir("test".into())).unwrap();
+        for name in [
+            "privacy_masking_enabled",
+            "privacy_mask_rules_json",
+            "long_conversation_enabled",
+            "long_conversation_compact_window",
+        ] {
+            old.as_object_mut().unwrap().remove(name);
+        }
+        let settings: AppSettings = serde_json::from_value(old).unwrap();
+        let view = serde_json::to_value(AppSettingsView::from_settings(settings, false)).unwrap();
+        assert_eq!(view["privacy_masking_enabled"], false);
+        assert_eq!(view["long_conversation_enabled"], false);
+        assert_eq!(view["long_conversation_compact_window"], 272_000);
+    }
+    #[test]
+    fn settings_new_fields_survive_save_and_view() {
+        let mut value =
+            serde_json::to_value(AppSettings::defaults_for_data_dir("test".into())).unwrap();
+        value["privacy_masking_enabled"] = true.into();
+        value["privacy_mask_rules_json"] = r#"{"custom_words":["internal"]}"#.into();
+        value["long_conversation_enabled"] = true.into();
+        value["long_conversation_compact_window"] = 123_000.into();
+        let settings: AppSettings = serde_json::from_value(value.clone()).unwrap();
+        let roundtrip = serde_json::to_value(&settings).unwrap();
+        let view = serde_json::to_value(AppSettingsView::from_settings(settings, false)).unwrap();
+        for key in [
+            "privacy_masking_enabled",
+            "privacy_mask_rules_json",
+            "long_conversation_enabled",
+            "long_conversation_compact_window",
+        ] {
+            assert_eq!(roundtrip[key], value[key]);
+            assert_eq!(view[key], value[key]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pii_settings_regressions {
+    use super::*;
+    #[test]
+    fn pii_controls_survive_settings_view_roundtrip_and_reject_invalid_thresholds() {
+        let mut value =
+            serde_json::to_value(AppSettings::defaults_for_data_dir("test".into())).unwrap();
+        value["pii_model_enabled"] = true.into();
+        value["pii_model_threshold_percent"] = 85.into();
+        value["pii_model_mirror_base_url"] = "https://mirror.example/model".into();
+        let settings: AppSettings = serde_json::from_value(value.clone()).unwrap();
+        let view = serde_json::to_value(AppSettingsView::from_settings(settings, false)).unwrap();
+        assert_eq!(view["pii_model_enabled"], true);
+        assert_eq!(view["pii_model_threshold_percent"], 85);
+        assert_eq!(
+            view["pii_model_mirror_base_url"],
+            "https://mirror.example/model"
+        );
+        for threshold in [0, 49, 100] {
+            value["pii_model_threshold_percent"] = threshold.into();
+            let settings = serde_json::from_value(value.clone()).unwrap();
+            assert!(
+                crate::services::privacy_mask_service::validate_global_settings(&settings).is_err()
+            );
+        }
+        for field in [
+            "pii_model_enabled",
+            "pii_model_threshold_percent",
+            "pii_model_mirror_base_url",
+        ] {
+            value.as_object_mut().unwrap().remove(field);
+        }
+        let legacy: AppSettings = serde_json::from_value(value).unwrap();
+        let view = serde_json::to_value(AppSettingsView::from_settings(legacy, false)).unwrap();
+        assert_eq!(view["pii_model_enabled"], false);
+        assert_eq!(view["pii_model_threshold_percent"], 80);
     }
 }

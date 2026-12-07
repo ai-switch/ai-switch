@@ -28,7 +28,9 @@ describe("standalone integration", () => {
     ]) {
       expect(combined.includes(entry), `${entry} must remain reachable`).toBe(true);
     }
-    expect(settings).toContain("plugin-management-settings");
+    expect(read("src/host/settings.tsx")).toContain("plugin-management-settings");
+    expect(settings).toContain("renderContributions(\"plugins.cards\")");
+    expect(settings).not.toContain("plugin-management-settings");
     expect(settings).toContain("PluginsSettings");
     expect(read("src-tauri/src/desktop.rs")).toContain("get_client_direct_targets");
   });

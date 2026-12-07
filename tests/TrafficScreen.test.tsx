@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../src/lib/i18n";
 import { TrafficScreen } from "../src/screens/TrafficScreen";
 import type { ActiveProxyAttempt, ActiveProxyAttemptEvent, ActiveProxyAttemptSnapshot, ConfigWriteClientStatus, PlatformCapability, RoutePoolState } from "../src/lib/api/types";
-import { getRouteProxyActiveAttempts, getRouteProxyPoolMemberIds, getRouteProxyStatus, listConfigWriteClients, listPlatformCapabilities, listRouteProxyAccountSummaries } from "../src/lib/api/client";
+import { getTrafficReplayEvents, getRouteProxyActiveAttempts, getRouteProxyPoolMemberIds, getRouteProxyStatus, listConfigWriteClients, listPlatformCapabilities, listRouteProxyAccountSummaries } from "../src/lib/api/client";
 
 vi.mock("../src/lib/api/client", () => ({
-  getRouteProxyActiveAttempts: vi.fn(), getRouteProxyPoolMemberIds: vi.fn(), getRouteProxyStatus: vi.fn(),
+  getTrafficReplayEvents: vi.fn(), getRouteProxyActiveAttempts: vi.fn(), getRouteProxyPoolMemberIds: vi.fn(), getRouteProxyStatus: vi.fn(),
   listConfigWriteClients: vi.fn(), listPlatformCapabilities: vi.fn(), listRouteProxyAccountSummaries: vi.fn(),
 }));
 const { subscribe, unsubscribe } = vi.hoisted(() => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }));
@@ -56,6 +56,7 @@ beforeEach(() => {
   vi.mocked(getRouteProxyPoolMemberIds).mockResolvedValue(Array.from({ length: 8 }, (_, i) => `account-${i}`));
   vi.mocked(getRouteProxyStatus).mockResolvedValue({ running: true, route_access_enabled: true, bind_host: "127.0.0.1", port: 29527, base_url: "http://127.0.0.1:29527" });
   vi.mocked(getRouteProxyActiveAttempts).mockResolvedValue(snap(0));
+  vi.mocked(getTrafficReplayEvents).mockResolvedValue({ events: [], next_cursor: null, has_more: false });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -393,4 +394,180 @@ describe("TrafficScreen", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Native host unavailable");
     expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
   });
+});
+
+describe("OT replay modes on usage history", () => {
+  const recorded = {id:"usage-a",occurred_at:"2026-12-01T00:00:00Z",credential_id:"historical-account",model:"historical-model",amount_micros:1200,currency:"usd",price_source:"upstream"};
+  it("loads UTC usage history and plays without showing today's balances as history", async () => {
+    vi.mocked(getTrafficReplayEvents).mockResolvedValue({events:[recorded],next_cursor:null,has_more:false});
+    mount();
+    fireEvent.click(await screen.findByRole("button",{name:"Replay"}));
+    fireEvent.click(screen.getByRole("button",{name:"Load history"}));
+    await waitFor(() => expect(screen.getByRole("button",{name:"Play"})).toBeEnabled());
+    expect(getTrafficReplayEvents).toHaveBeenCalledWith(expect.stringMatching(/Z$/),expect.stringMatching(/Z$/),null,100);
+    fireEvent.click(screen.getByRole("button",{name:"Play"}));
+    expect(await screen.findByTestId("traffic-charge-animation")).toHaveTextContent("0.0012");
+    expect(screen.queryByTestId("traffic-account-balance")).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"historical-account"})).toBeInTheDocument();
+    expect(screen.getByText("historical-model")).toBeInTheDocument();
+    expect(screen.getByTestId("traffic-replay-metadata")).toHaveTextContent("Not recorded");
+  });
+  it("discards a late cancelled response and never imports or writes usage", async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof getTrafficReplayEvents>>) => void;
+    vi.mocked(getTrafficReplayEvents).mockImplementation(() => new Promise((done) => {resolve=done;}));
+    mount();
+    fireEvent.click(await screen.findByRole("button",{name:"Replay"}));
+    fireEvent.click(screen.getByRole("button",{name:"Load history"}));
+    await waitFor(() => expect(getTrafficReplayEvents).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button",{name:"Cancel load"}));
+    await act(async () => resolve({events:[recorded],next_cursor:null,has_more:false}));
+    expect(screen.getByRole("button",{name:"Play"})).toBeDisabled();
+    expect(screen.queryByRole("button",{name:"historical-account"})).not.toBeInTheDocument();
+  });
+  it("switches simulation off before entering replay and keeps history errors retryable", async () => {
+    vi.mocked(getTrafficReplayEvents).mockRejectedValueOnce(new Error("private-provider-secret"));
+    const {container} = mount();
+    fireEvent.click(await screen.findByRole("button",{name:"Simulate traffic"}));
+    expect(container.querySelector("[data-traffic-mode=simulation]")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Replay"}));
+    expect(container.querySelector("[data-traffic-mode=replay]")).toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"Stop simulation"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Load history"}));
+    expect((await screen.findAllByText("Could not load replay history.")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("private-provider-secret")).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Load history"})).toBeEnabled();
+  });
+  it("validates the window and supports seek, speed, pause and stop", async () => {
+    vi.mocked(getTrafficReplayEvents).mockResolvedValue({events:[recorded,{...recorded,id:"usage-b",occurred_at:"2026-12-01T00:00:02Z"}],next_cursor:null,has_more:false});
+    mount();fireEvent.click(await screen.findByRole("button",{name:"Replay"}));
+    const start=screen.getByLabelText("Start"),end=screen.getByLabelText("End");
+    fireEvent.change(start,{target:{value:"2026-12-02T00:00"}});fireEvent.change(end,{target:{value:"2026-12-01T00:00"}});
+    expect(screen.getByRole("button",{name:"Load history"})).toBeDisabled();expect(getTrafficReplayEvents).not.toHaveBeenCalled();
+    fireEvent.change(start,{target:{value:"2026-11-30T00:00"}});fireEvent.change(end,{target:{value:"2026-12-03T00:00"}});
+    fireEvent.click(screen.getByRole("button",{name:"Load history"}));
+    await waitFor(() => expect(screen.getByRole("button",{name:"Play"})).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Playback speed"),{target:{value:"4"}});
+    expect(screen.getByLabelText("Playback speed")).toHaveValue("4");
+    fireEvent.click(screen.getByRole("button",{name:"Play"}));
+    expect(await screen.findByRole("button",{name:"Pause"})).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Pause"}));
+    fireEvent.change(screen.getByLabelText("Replay position"),{target:{value:"1"}});
+    expect(screen.getByLabelText("Replay position")).toHaveValue("1");
+    fireEvent.click(screen.getByRole("button",{name:"Stop replay"}));
+    expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+    fireEvent.change(start,{target:{value:"2026-11-29T00:00"}});
+    expect(screen.getByRole("button",{name:"Play"})).toBeDisabled();
+  });
+
+});
+
+it("animates a real live charge once and expires it instead of replaying duplicates", async () => {
+  mount();
+  await screen.findByText("WorkBuddy");
+  await waitFor(() => expect(getRouteProxyActiveAttempts).toHaveBeenCalled());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const event = { epoch: "test-runtime", sequence: 1, action: "finished" as const, attempt,
+    charge: { amount_micros: 125_000, currency: "usd" as const } };
+  act(() => onEvent?.(event));
+  expect(screen.getByTestId("traffic-charge-animation")).toHaveTextContent("$0.125");
+  act(() => onEvent?.(event));
+  expect(screen.getAllByTestId("traffic-charge-animation")).toHaveLength(1);
+  act(() => vi.advanceTimersByTime(1800));
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+  act(() => onEvent?.(event));
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+});
+
+it("temporarily retains a finished non-pool account for its live charge", async () => {
+  mount(); await screen.findByText("WorkBuddy");
+  await waitFor(() => expect(getRouteProxyActiveAttempts).toHaveBeenCalled());
+  act(() => onEvent?.({ epoch: "test-runtime", sequence: 1, action: "started",
+    attempt: { ...attempt, credential_id: "outside", credential_name: "Outside pool" } }));
+  const event = { epoch: "test-runtime", sequence: 2, action: "finished" as const,
+    attempt: { ...attempt, credential_id: "outside", credential_name: "Outside pool" },
+    charge: { amount_micros: 750_000, currency: "cny" as const } };
+  act(() => onEvent?.(event));
+  expect(within(screen.getByRole("button", { name: "Outside pool" })).getByTestId("traffic-charge-animation")).toHaveTextContent("¥0.75");
+});
+
+it("discards live charge animations while hidden or simulating and on entering replay", async () => {
+  mount(); await screen.findByText("WorkBuddy");
+  await waitFor(() => expect(getRouteProxyActiveAttempts).toHaveBeenCalled());
+  let sequence = 0;
+  const finish = () => {
+    const event = { epoch: "test-runtime", sequence: ++sequence, action: "finished" as const, attempt,
+      charge: { amount_micros: 1000, currency: "usd" as const } };
+    act(() => onEvent?.(event));
+  };
+  finish(); expect(screen.getByTestId("traffic-charge-animation")).toBeInTheDocument();
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  try {
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+    finish();
+    expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+  } finally {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    fireEvent(document, new Event("visibilitychange"));
+  }
+  await act(async () => {});
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+  // Re-sync to the events sent in the hidden interval, then test a new finish.
+  vi.mocked(getRouteProxyActiveAttempts).mockResolvedValue(snap(sequence));
+  await act(async () => {});
+  finish();
+  fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+});
+
+it.each([
+  { amount_micros: 0, currency: "usd" }, { amount_micros: -1, currency: "cny" },
+  { amount_micros: 1.5, currency: "usd" }, { amount_micros: Number.MAX_SAFE_INTEGER + 1, currency: "usd" },
+  { amount_micros: 100, currency: "eur" },
+])("does not animate an invalid live amount %j", async (charge) => {
+  mount(); await screen.findByText("WorkBuddy");
+  await waitFor(() => expect(getRouteProxyActiveAttempts).toHaveBeenCalled());
+  const event = { epoch: "test-runtime", sequence: 1, action: "finished" as const, attempt, charge };
+  act(() => onEvent?.(event as ActiveProxyAttemptEvent));
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+});
+
+
+it("clears real charge timers on simulation and unmount without replaying simulation-time finishes", async () => {
+  const view = mount();
+  await screen.findByText("WorkBuddy");
+  await waitFor(() => expect(getRouteProxyActiveAttempts).toHaveBeenCalled());
+  const finish = (sequence: number) => act(() => onEvent?.({
+    epoch: "test-runtime", sequence, action: "finished", attempt,
+    charge: { amount_micros: 1000, currency: "usd" },
+  }));
+  finish(1);
+  expect(screen.getByTestId("traffic-charge-animation")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Simulate traffic" }));
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+  finish(2);
+  fireEvent.click(screen.getByRole("button", { name: "Stop simulation" }));
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+  finish(3);
+  expect(screen.getByTestId("traffic-charge-animation")).toBeInTheDocument();
+  const clear = vi.spyOn(window, "clearTimeout");
+  view.unmount();
+  expect(clear).toHaveBeenCalled();
+  expect(unsubscribe).toHaveBeenCalled();
+  finish(4);
+  expect(screen.queryByTestId("traffic-charge-animation")).not.toBeInTheDocument();
+  clear.mockRestore();
+});
+
+
+it("keeps a finished non-pool charge visible beyond the twelve-row viewport", async () => {
+  vi.mocked(listRouteProxyAccountSummaries).mockResolvedValue(Array.from({length:12},(_,i)=>({
+    id:`account-${i}`,platform:"codex",display_name:`Account ${i}`,kind:"api",status:"ok",route_priority:0,max_concurrency:1,active_request_count:0,
+  })));
+  vi.mocked(getRouteProxyPoolMemberIds).mockResolvedValue(Array.from({length:12},(_,i)=>`account-${i}`));
+  mount(); await screen.findByText("WorkBuddy");
+  await waitFor(()=>expect(getRouteProxyActiveAttempts).toHaveBeenCalled());
+  act(()=>onEvent?.({epoch:"test-runtime",sequence:1,action:"finished",attempt:{...attempt,credential_id:"outside",credential_name:"Outside pool"},charge:{amount_micros:125000,currency:"usd"}}));
+  expect(screen.getByRole("button",{name:"Outside pool"})).toHaveTextContent("$0.125");
+  expect(screen.getAllByTestId("traffic-account")).toHaveLength(12);
 });

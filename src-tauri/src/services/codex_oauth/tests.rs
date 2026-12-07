@@ -72,6 +72,8 @@ fn input(name: &str) -> StartCodexOAuthInput {
     StartCodexOAuthInput {
         method: CodexOAuthMethod::Browser,
         batch_name: name.to_string(),
+        vendor: OAuthVendor::Codex,
+        prepare_only: false,
     }
 }
 async fn pool() -> sqlx::SqlitePool {
@@ -279,4 +281,131 @@ async fn cancellation_during_cleanup_prevents_the_not_yet_started_transaction() 
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn prepared_oauth_returns_credentials_without_saving_even_without_batch_name() {
+    let runtime = CodexOAuthRuntime::default();
+    let pool = pool().await;
+    let controls = Arc::new(Controls::default());
+    let staged = serde_json::from_value(json!({
+        "method":"browser", "batch_name":"", "prepare_only":true, "vendor":"codex"
+    }))
+    .unwrap();
+    let status = runtime
+        .start_with_factory(
+            pool.clone(),
+            staged,
+            || Ok(Box::new(FakeProcess(controls.clone()))),
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("prepare does not need a batch name");
+    controls.complete.notify_one();
+    let done = terminal(&runtime, &status.session_id).await;
+    assert_eq!(done.status, CodexOAuthPhase::Succeeded);
+    assert!(done.account.is_none());
+    let value = serde_json::to_value(done).unwrap();
+    assert_eq!(value["credential"]["type"], "codex");
+    assert_eq!(value["credential"]["access_token"], "fixture-access-secret");
+    for table in ["route_credentials", "batches"] {
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "preparation must not persist {table}");
+    }
+    assert!(controls.cleaned.load(Ordering::SeqCst));
+}
+
+struct PreparedProviderProcess {
+    provider: &'static str,
+    cleaned: Arc<AtomicBool>,
+}
+#[async_trait::async_trait]
+impl LoginProcess for PreparedProviderProcess {
+    async fn start_login(&mut self, _method: CodexOAuthMethod) -> Result<LoginInfo, AppError> {
+        Ok(LoginInfo {
+            login_id: "prepared-fixture".into(),
+            authorization_url: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            user_code: None,
+            client_id: None,
+        })
+    }
+    async fn wait_for_login(&mut self) -> Result<(), AppError> {
+        Ok(())
+    }
+    async fn read_auth_json(&self) -> Result<String, AppError> {
+        Ok(json!({"type":self.provider,"access_token":"fixture-access","refresh_token":"fixture-refresh","email":"fixture@example.test"}).to_string())
+    }
+    async fn cleanup(self: Box<Self>, _cancel: bool) -> Result<(), AppError> {
+        self.cleaned.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+#[tokio::test]
+async fn prepares_all_vendor_credentials_once_without_creating_any_batch_or_account() {
+    let pool = pool().await;
+    for (vendor, provider) in [
+        (OAuthVendor::Claude, "claude"),
+        (OAuthVendor::Gemini, "gemini"),
+        (OAuthVendor::Grok, "grok"),
+    ] {
+        let runtime = CodexOAuthRuntime::default();
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let started = runtime
+            .start_with_factory(
+                pool.clone(),
+                StartCodexOAuthInput {
+                    vendor,
+                    method: CodexOAuthMethod::Browser,
+                    batch_name: String::new(),
+                    prepare_only: true,
+                },
+                || {
+                    Ok(Box::new(PreparedProviderProcess {
+                        provider,
+                        cleaned: cleaned.clone(),
+                    }))
+                },
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        let done = terminal(&runtime, &started.session_id).await;
+        assert_eq!(done.status, CodexOAuthPhase::Succeeded);
+        assert_eq!(done.credential.as_ref().unwrap()["type"], provider);
+        assert!(done.account.is_none());
+        assert!(cleaned.load(Ordering::SeqCst));
+        let polled = runtime.status(&started.session_id).await.unwrap();
+        assert_eq!(polled.credential, done.credential);
+        let cancelled = runtime.cancel(&started.session_id).await.unwrap();
+        assert_eq!(cancelled.credential, done.credential);
+    }
+    for table in ["route_credentials", "batches"] {
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn credential_draft_is_redacted_from_debug_diagnostics() {
+    let status = CodexOAuthStatus {
+        session_id: "fixture".into(),
+        vendor: OAuthVendor::Gemini,
+        method: CodexOAuthMethod::Browser,
+        status: CodexOAuthPhase::Succeeded,
+        authorization_url: None,
+        user_code: None,
+        expires_at: String::new(),
+        account: None,
+        credential: Some(json!({"access_token":"private-secret-fixture"})),
+        error: None,
+    };
+    assert!(!format!("{status:?}").contains("private-secret-fixture"));
 }

@@ -1,26 +1,26 @@
+import { updateSettings } from "../../lib/api/settingsUpdates";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Images } from "lucide-react";
-import { saveSettings } from "../../lib/api/client";
 import type { AppSettingsView } from "../../lib/api/types";
 import { useI18n } from "../../lib/i18n";
 
 type PluginManagementSettingsProps = {
   settings: AppSettingsView;
   onImageGenerationEnabledChange?: (enabled: boolean) => void;
-  saasSettings?: ReactNode;
+  extensionContent?: ReactNode;
 };
 
 export function PluginManagementSettings({
   settings,
   onImageGenerationEnabledChange,
-  saasSettings,
+  extensionContent,
 }: PluginManagementSettingsProps) {
   const queryClient = useQueryClient();
   const { t } = useI18n();
   const imageGenerationMutation = useMutation({
     mutationFn: (enabled: boolean) =>
-      saveSettings({ ...settings, image_generation_enabled: enabled }),
+      updateSettings({ image_generation_enabled: enabled }),
     onSuccess: (saved) => {
       queryClient.setQueryData(["settings"], saved);
       onImageGenerationEnabledChange?.(saved.image_generation_enabled);
@@ -43,10 +43,10 @@ export function PluginManagementSettings({
         </div>
       </div>
 
-      <div className={`grid gap-3 ${saasSettings ? "lg:grid-cols-2" : ""}`}>
-        {saasSettings ? (
+      <div className={`grid gap-3 ${extensionContent ? "lg:grid-cols-2" : ""}`}>
+        {extensionContent ? (
           <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3">
-            {saasSettings}
+            {extensionContent}
           </div>
         ) : null}
         <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-white p-3 text-[12px] font-semibold text-stone-700">

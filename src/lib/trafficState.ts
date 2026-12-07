@@ -30,14 +30,15 @@ export function applyTrafficSnapshot(
 export function applyTrafficEvent(
   current: ActiveProxyAttemptSnapshot | null,
   event: ActiveProxyAttemptEvent,
-): { state: ActiveProxyAttemptSnapshot | null; needsSnapshot: boolean } {
-  if (!current || current.epoch !== event.epoch) return { state: current, needsSnapshot: true };
-  if (event.sequence <= current.sequence) return { state: current, needsSnapshot: false };
+): { state: ActiveProxyAttemptSnapshot | null; needsSnapshot: boolean; accepted: boolean } {
+  if (!current || current.epoch !== event.epoch) return { state: current, needsSnapshot: true, accepted: false };
+  if (event.sequence <= current.sequence) return { state: current, needsSnapshot: false, accepted: false };
   const active = current.active.filter((row) => row.attempt_id !== event.attempt.attempt_id);
   if (event.action === "started") active.push(event.attempt);
   return {
     state: { ...current, sequence: event.sequence, active },
     needsSnapshot: event.sequence !== current.sequence + 1,
+    accepted: event.sequence === current.sequence + 1,
   };
 }
 

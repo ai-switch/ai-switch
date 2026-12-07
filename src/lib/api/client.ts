@@ -336,11 +336,9 @@ export function setPluginPackEnabled(id: string, enabled: boolean): Promise<void
   return invoke("set_plugin_pack_enabled", { id, enabled });
 }
 
-// The upstream plugin lists proxy models via a dedicated host command that this
-// standalone build does not expose; an empty list keeps the ported UI functional
-// (the model picker simply has no extra candidates).
-export function listRouteProxyModels(_platform: string): Promise<Array<{ id: string }>> {
-  return Promise.resolve([]);
+/** Read-only enumeration of the actual pool catalog, independent of listener state. */
+export function listRouteProxyModels(platform: string): Promise<Array<{ id: string }>> {
+  return invoke("list_route_proxy_models", { platform });
 }
 
 // Aliases matching the upstream plugin's naming, used by the ported PluginsSettings UI.
@@ -502,6 +500,39 @@ export function unsubscribeRouteProxyLiveLog(): Promise<void> {
   return invoke("unsubscribe_route_proxy_live_log");
 }
 
+/** One host viewer per mount. Listen before loading the snapshot so no events are lost. */
+export async function watchRouteProxyLiveLog(
+  platform: string,
+  update: (entries: RouteProxyLiveLogEntry[]) => void,
+): Promise<() => Promise<void>> {
+  let active = true;
+  let entries: RouteProxyLiveLogEntry[] = [];
+  const merge = (incoming: RouteProxyLiveLogEntry[]) => {
+    entries = [...new Map(incoming.map((entry) => [entry.id, entry])).values()].slice(-1000);
+    if (active) update(entries);
+  };
+  const unlisten = await getTransport().subscribe<RouteProxyLiveLogEntry>(
+    "route-proxy-live-log",
+    (entry) => {
+      if (active && entry.platform === platform) merge([...entries, entry]);
+    },
+  );
+  try {
+    const snapshot = await subscribeRouteProxyLiveLog(platform);
+    merge([...snapshot, ...entries]);
+  } catch (error) {
+    active = false;
+    unlisten();
+    throw error;
+  }
+  return async () => {
+    if (!active) return;
+    active = false;
+    unlisten();
+    await unsubscribeRouteProxyLiveLog();
+  };
+}
+
 /**
  * 把实时日志连同环境、设置摘要和账号概况导出成一个文件，交给用户反馈。
  *
@@ -604,13 +635,11 @@ export function writeRouteProxyConfigs(
   clientKeys?: string[] | null,
   codexDefaultModel?: string | null,
 ): Promise<ConfigWriteOutcome[]> {
-  // The standalone backend does not consume the upstream plugin's optional
-  // codexDefaultModel argument; it is accepted for UI source compatibility only.
-  void codexDefaultModel;
   return invoke("write_route_proxy_configs", {
     baseUrl: baseUrl ?? null,
     platform,
     clientKeys: clientKeys ?? null,
+    codexDefaultModel: codexDefaultModel ?? null,
   });
 }
 
@@ -621,12 +650,13 @@ export function routeConfigWriteIsStale(
   baseUrl: string | null | undefined,
   platform: string,
   clientKeys?: string[] | null,
-  _codexDefaultModel?: string | null,
+  codexDefaultModel?: string | null,
 ): Promise<boolean> {
   return invoke("route_config_write_is_stale", {
     baseUrl: baseUrl ?? null,
     platform,
     clientKeys: clientKeys ?? null,
+    codexDefaultModel: codexDefaultModel ?? null,
   });
 }
 
@@ -1115,4 +1145,9 @@ export function enableClientDirectMode(
   platform?: string | null,
 ): Promise<DirectModeStatus> {
   return invoke("enable_client_direct_mode", { credentialId, clientKey, platform });
+}
+
+/** Read local credentials into an in-memory review draft, without importing. */
+export function prepareSubscriptionLogin(vendor: SubscriptionVendor): Promise<Record<string,unknown>[]> {
+    return invoke("prepare_subscription_login", { vendor });
 }

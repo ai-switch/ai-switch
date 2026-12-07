@@ -69,3 +69,10 @@ describe("traffic viewport", () => {
     expect(trafficRowLimit(40, 12)).toBe(1);
   });
 });
+
+it("pins the newest charged account even when a short viewport has only one row", () => {
+  const model = buildTrafficModel(catalog, []);
+  const view = buildTrafficViewport(model, { clientLimit: 1, accountLimit: 1 }, null, ["account-13"]);
+  expect(view.accounts.map(row => row.id)).toEqual(["account-13"]);
+  expect(view.hidden_accounts).toBe(13);
+});

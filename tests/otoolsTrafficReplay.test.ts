@@ -13,6 +13,7 @@ const event = (id: string, occurredAt: string, priceSource = "upstream"): Traffi
   credential_id: "cred-1",
   model: "m",
   amount_micros: 1000,
+  currency: "usd",
   price_source: priceSource,
 });
 
@@ -55,9 +56,21 @@ describe("traffic replay helpers", () => {
 
   it("keeps unknown charges unknown and builds attempt metadata", () => {
     expect(getRecordedCharge(event("a", "t", "estimated"))).toBeNull();
-    expect(getRecordedCharge(event("a", "t"))).toBe(1000);
+    expect(getRecordedCharge(event("a", "t"))).toEqual({ amount_micros: 1000, currency: "usd" });
     const attempt = toReplayAttempt(event("a", "t"));
     expect(attempt.attempt_id).toBe("replay:a");
-    expect(attempt.requested_model).toBe("m");
+    expect(attempt.requested_model).toBeNull();
+    expect(attempt.upstream_model).toBe("m");
   });
+  it("discards even a final page that arrives after cancellation", async () => {
+    let cancelled = false;
+    const loader = vi.fn(async () => { cancelled = true; return { events: [event("a", "2026-01-01T00:00:00Z")],next_cursor:null,has_more:false }; });
+    expect(await loadTrafficReplayEvents(loader,"s","u",undefined,() => cancelled)).toEqual({status:"cancelled",events:[]});
+  });
+  it.each([0.5,1,2,4] as const)("scales gaps at %s speed without exceeding the maximum", (speed) => {
+    const schedule = buildTrafficReplaySchedule([event("b","2026-01-01T00:00:01Z"),event("a","2026-01-01T00:00:00Z"),event("c","2026-01-01T01:00:00Z")],speed);
+    expect(schedule.map(item => item.event.id)).toEqual(["a","b","c"]);
+    expect(schedule.map(item => item.delay_ms)).toEqual([0,1000/speed,3000]);
+  });
+
 });

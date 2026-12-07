@@ -35,7 +35,7 @@ export function SubscriptionLoginDialog({ open, onClose, onImported }: Props) {
         if (active) setDetected(path);
       })
       .catch((error: unknown) => {
-        if (active) setNotice(error instanceof Error ? error.message : String(error));
+        if (active) setNotice("无法读取或导入本机凭据，请检查登录状态和文件后重试。");
       });
     return () => {
       active = false;
@@ -52,7 +52,7 @@ export function SubscriptionLoginDialog({ open, onClose, onImported }: Props) {
       setNotice(`已导入 ${imported.length} 个订阅账号。`);
       onImported();
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : String(error));
+      setNotice("无法读取或导入本机凭据，请检查登录状态和文件后重试。");
     } finally {
       setBusy(false);
     }

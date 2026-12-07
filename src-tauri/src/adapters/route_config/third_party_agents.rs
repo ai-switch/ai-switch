@@ -536,6 +536,7 @@ mod tests {
 
     fn input() -> RouteConfigInput {
         RouteConfigInput {
+            codex_default_model: None,
             base_url: "http://127.0.0.1:29527/".into(),
             route_proxy_key: "sk-fixture.minimax_agent".into(),
             route_proxy_key_aliases: Vec::new(),

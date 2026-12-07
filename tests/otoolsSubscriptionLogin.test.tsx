@@ -61,3 +61,10 @@ describe("subscription login", () => {
     });
   });
 });
+
+it("redacts unexpected local-login detection errors", async () => {
+  invoke.mockRejectedValue(new Error("private-credential-fixture"));
+  render(<SubscriptionLoginDialog open onClose={()=>{}} onImported={()=>{}} />);
+  await waitFor(()=>expect(document.body.textContent).not.toContain("private-credential-fixture"));
+  expect(await screen.findByText(/读取.*失败|无法.*凭据/)).toBeInTheDocument();
+});

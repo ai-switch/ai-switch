@@ -451,6 +451,7 @@ mod tests {
 
     fn input(models: &[&str]) -> RouteConfigInput {
         RouteConfigInput {
+            codex_default_model: None,
             base_url: BASE_URL.to_string(),
             route_proxy_key: CODEX_KEY.to_string(),
             route_proxy_key_aliases: Vec::new(),
@@ -962,7 +963,10 @@ mod tests {
 
             assert_eq!(rules.len(), 1, "no duplicate for {configured}: {json}");
             assert_eq!(rules[0]["providerId"], "hand-made");
-            assert_eq!(rules[0]["config"]["access"]["apiKey"], format!("{CODEX_KEY}.zcode"));
+            assert_eq!(
+                rules[0]["config"]["access"]["apiKey"],
+                format!("{CODEX_KEY}.zcode")
+            );
         }
     }
 

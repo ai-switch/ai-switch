@@ -943,6 +943,9 @@ export type StagedOAuthStatus = {
   vendor: StagedOAuthVendor;
   method: string;
   phase: "starting" | "waiting" | "succeeded" | "cancelled" | "expired" | "failed";
+  authorization_url?: string | null;
+  user_code?: string | null;
+  expires_at?: string;
   credential_json?: OAuthCredentialDraft | null;
   error?: string | null;
 };
@@ -953,6 +956,7 @@ export type TrafficReplayCursor = {
 };
 
 export type TrafficReplayEvent = {
+  currency?: string | null;
   id: string;
   occurred_at: string;
   credential_id?: string | null;
@@ -1089,6 +1093,8 @@ export type PiiDownloadState =
 export type PiiModelStatusView = {
   installed: boolean;
   runtime_available: boolean;
+  runtime_state?: "stopped" | "loading" | "ready" | "degraded";
+  load_ms?: number;
   download: PiiDownloadState;
   message: string;
 };
@@ -1216,6 +1222,8 @@ export type RouteProxyLiveLogEntry = {
 };
 
 export type ActiveProxyAttempt = {
+  requested_model?: string | null;
+  upstream_model?: string | null;
   request_id: string;
   attempt_id: string;
   platform: string;
@@ -1236,6 +1244,7 @@ export type ActiveProxyAttemptEvent = {
   sequence: number;
   action: "started" | "finished";
   attempt: ActiveProxyAttempt;
+  charge?: RecordedCharge | null;
 };
 
 export type RouteProxyAccountBalance = {
@@ -1553,10 +1562,15 @@ export type ClaudeSlotPlan = {
 };
 
 export type AppSettings = {
+  privacy_masking_enabled?: boolean;
+  privacy_mask_rules_json?: string | null;
+  long_conversation_enabled?: boolean;
+  long_conversation_compact_window?: number;
   /** Route pipeline config; absent on older settings files. */
   pipeline?: PipelineConfig | null;
   /** PII masking switches used by the upstream plugin's PII settings panel. */
   pii_model_enabled?: boolean;
+  pii_model_threshold_percent?: number;
   pii_model_mirror_base_url?: string | null;
   language: string;
   theme: string;

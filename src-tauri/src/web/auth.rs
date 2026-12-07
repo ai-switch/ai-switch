@@ -243,6 +243,7 @@ mod tests {
             "start_pii_model_download",
             "cancel_pii_model_download",
             "delete_pii_model",
+            "warm_pii_model",
         ] {
             assert!(
                 is_sensitive_command(command),

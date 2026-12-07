@@ -180,6 +180,18 @@ fn override_model(value: &str, supports_1m: bool) -> Option<String> {
 pub struct RouteConfigService;
 
 impl RouteConfigService {
+    pub async fn list_proxy_models(
+        pool: &SqlitePool,
+        platform: &str,
+    ) -> Result<Vec<serde_json::Value>, AppError> {
+        let platform = PlatformId::parse(platform)?;
+        let models = Self::resolve_models_for_config_input(pool, platform, true).await?;
+        Ok(models
+            .into_iter()
+            .map(|model| serde_json::json!({"id": model.id}))
+            .collect())
+    }
+
     pub async fn write_configs(
         paths: &AppPaths,
         pool: &SqlitePool,
@@ -201,6 +213,52 @@ impl RouteConfigService {
         platform: &str,
         home: &Path,
         client_keys: Option<&[String]>,
+    ) -> Result<Vec<ConfigWriteOutcome>, AppError> {
+        Self::write_configs_for_home_with_model(
+            paths,
+            pool,
+            runtime,
+            base_url,
+            platform,
+            home,
+            client_keys,
+            None,
+        )
+        .await
+    }
+
+    pub async fn write_configs_with_codex_default_model(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        base_url: &str,
+        platform: &str,
+        client_keys: Option<&[String]>,
+        codex_default_model: Option<&str>,
+    ) -> Result<Vec<ConfigWriteOutcome>, AppError> {
+        let home = resolve_home_dir()?;
+        Self::write_configs_for_home_with_model(
+            paths,
+            pool,
+            runtime,
+            base_url,
+            platform,
+            &home,
+            client_keys,
+            codex_default_model,
+        )
+        .await
+    }
+
+    pub(crate) async fn write_configs_for_home_with_model(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        base_url: &str,
+        platform: &str,
+        home: &Path,
+        client_keys: Option<&[String]>,
+        codex_default_model: Option<&str>,
     ) -> Result<Vec<ConfigWriteOutcome>, AppError> {
         let base_url = normalize_base_url(base_url)?;
         let platform = PlatformId::parse(platform)?;
@@ -249,7 +307,7 @@ impl RouteConfigService {
             .iter()
             .any(|adapter| adapter.client_key() == "codex")
         {
-            Self::write_codex_model_catalog(pool, home).await?;
+            Self::write_codex_model_catalog(paths, pool, home).await?;
         }
 
         let aliases =
@@ -270,6 +328,14 @@ impl RouteConfigService {
                 home: home.to_path_buf(),
                 path_context: path_context.clone(),
                 input: RouteConfigInput {
+                    codex_default_model: if platform == PlatformId::Codex {
+                        codex_default_model
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    },
                     base_url: base_url.to_string(),
                     route_proxy_key: route_proxy_key_for_client(&route_proxy_key, client_key),
                     route_proxy_key_aliases: aliases.clone(),
@@ -390,7 +456,7 @@ impl RouteConfigService {
                 continue;
             }
             if parsed == PlatformId::Codex {
-                Self::write_codex_model_catalog(pool, home).await?;
+                Self::write_codex_model_catalog(paths, pool, home).await?;
             }
             // Per-iteration: a claude request must not inherit another
             // platform's pool state.
@@ -403,13 +469,16 @@ impl RouteConfigService {
                 adapter.requires_client_models(),
             )
             .await?;
-            let route_proxy_key = route_proxy_key_for_client(&route_proxy_key, adapter.client_key());
-            let aliases = RouteProxyKeyRepository::list_aliases_for_platform(pool, &platform).await?;
+            let route_proxy_key =
+                route_proxy_key_for_client(&route_proxy_key, adapter.client_key());
+            let aliases =
+                RouteProxyKeyRepository::list_aliases_for_platform(pool, &platform).await?;
             requests.push(ConfigWriteRequest {
                 adapter,
                 home: home.to_path_buf(),
                 path_context: path_context.clone(),
                 input: RouteConfigInput {
+                    codex_default_model: None,
                     base_url: base_url.to_string(),
                     route_proxy_key,
                     route_proxy_key_aliases: aliases,
@@ -466,9 +535,33 @@ impl RouteConfigService {
         home: &Path,
         client_keys: Option<&[String]>,
     ) -> bool {
-        Self::rendered_config_differs(paths, pool, base_url, platform, home, client_keys)
+        Self::rendered_config_differs(paths, pool, base_url, platform, home, client_keys, None)
             .await
             .unwrap_or(false)
+    }
+
+    pub async fn config_write_is_stale_with_model(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        base_url: &str,
+        platform: &str,
+        client_keys: Option<&[String]>,
+        codex_default_model: Option<&str>,
+    ) -> bool {
+        let Ok(home) = resolve_home_dir() else {
+            return false;
+        };
+        Self::rendered_config_differs(
+            paths,
+            pool,
+            base_url,
+            platform,
+            &home,
+            client_keys,
+            codex_default_model,
+        )
+        .await
+        .unwrap_or(false)
     }
 
     async fn rendered_config_differs(
@@ -478,6 +571,7 @@ impl RouteConfigService {
         platform: &str,
         home: &Path,
         client_keys: Option<&[String]>,
+        codex_default_model: Option<&str>,
     ) -> Result<bool, AppError> {
         let base_url = normalize_base_url(base_url)?;
         let platform = PlatformId::parse(platform)?;
@@ -507,6 +601,19 @@ impl RouteConfigService {
         // an unrelated pool change.
         let codex_keep_login_state = Self::resolve_codex_keep_login_state(paths, platform).await;
 
+        if adapters
+            .iter()
+            .any(|adapter| adapter.client_key() == "codex")
+        {
+            let expected = Self::codex_catalog_payload(paths, pool).await?;
+            let current = tokio::fs::read(codex_model_catalog_path(home))
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if current.as_ref() != Some(&expected) {
+                return Ok(true);
+            }
+        }
         for adapter in adapters {
             if DirectModeService::has_direct(pool, adapter.client_key()).await? {
                 continue;
@@ -517,6 +624,14 @@ impl RouteConfigService {
                 return Ok(true);
             };
             let input = RouteConfigInput {
+                codex_default_model: if platform == PlatformId::Codex {
+                    codex_default_model
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(str::to_string)
+                } else {
+                    None
+                },
                 base_url: base_url.to_string(),
                 route_proxy_key: route_proxy_key_for_client(&route_proxy_key, adapter.client_key()),
                 route_proxy_key_aliases: aliases.clone(),
@@ -564,6 +679,7 @@ impl RouteConfigService {
             home: home.to_path_buf(),
             path_context,
             input: RouteConfigInput {
+                codex_default_model: None,
                 base_url: base_url.to_string(),
                 route_proxy_key,
                 route_proxy_key_aliases: Vec::new(),
@@ -580,7 +696,7 @@ impl RouteConfigService {
             ));
         }
         if platform == PlatformId::Codex {
-            Self::write_codex_model_catalog(pool, home).await?;
+            Self::write_codex_model_catalog(paths, pool, home).await?;
         }
         ConfigWriteCoordinator::write_group(paths, pool, runtime, vec![request])
             .await?
@@ -849,6 +965,9 @@ impl RouteConfigService {
         let account_mappings = Self::claude_pool_mappings(pool).await?;
         let settings = SettingsService::load(paths).await?;
         let automatic = ClaudeEnvPlan {
+            auto_compact_window: settings
+                .long_conversation_enabled
+                .then_some(settings.long_conversation_compact_window),
             subagent_model: Self::resolve_alias_write(
                 &account_mappings,
                 CLAUDE_SUBAGENT_MODEL_ALIAS,
@@ -865,9 +984,7 @@ impl RouteConfigService {
             ),
         };
         let mode = RoutePoolRepository::model_mode(pool, PlatformId::Claude.as_str()).await?;
-        let overrides = parse_claude_slot_overrides(
-            settings.claude_slot_overrides_json.as_deref(),
-        );
+        let overrides = parse_claude_slot_overrides(settings.claude_slot_overrides_json.as_deref());
         Ok(Self::apply_claude_slot_overrides(
             automatic,
             overrides.for_mode(mode),
@@ -950,10 +1067,7 @@ impl RouteConfigService {
                 ClaudeSlotAccount {
                     id: credential.id.clone(),
                     display_name: credential.display_name.clone(),
-                    model_prefixes: accepted_prefixes(
-                        &credential.display_name,
-                        &credential.id,
-                    ),
+                    model_prefixes: accepted_prefixes(&credential.display_name, &credential.id),
                     mappings,
                 }
             })
@@ -1057,14 +1171,35 @@ impl RouteConfigService {
             .unwrap_or(false)
     }
 
-    async fn write_codex_model_catalog(pool: &SqlitePool, home: &Path) -> Result<(), AppError> {
+    async fn codex_catalog_payload(paths: &AppPaths, pool: &SqlitePool) -> Result<Value, AppError> {
         let credentials = Self::pool_member_credentials(pool, PlatformId::Codex).await?;
         let members = catalog_members(&catalog_member_inputs(&credentials));
         let mode = RoutePoolRepository::model_mode(pool, PlatformId::Codex.as_str()).await?;
         let baseline_models =
             RoutePoolRepository::baseline_models(pool, PlatformId::Codex.as_str()).await?;
-        let payload =
+        let mut payload =
             codex_model_catalog_payload_with_baseline(&members, mode, Some(&baseline_models));
+        let settings = SettingsService::load(paths).await?;
+        if settings.long_conversation_enabled {
+            if let Some(models) = payload.get_mut("models").and_then(Value::as_array_mut) {
+                for model in models {
+                    if let Some(window) = model.get("context_window").and_then(Value::as_u64) {
+                        model["context_window"] = Value::from(
+                            window.min(settings.long_conversation_compact_window as u64),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(payload)
+    }
+
+    async fn write_codex_model_catalog(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        home: &Path,
+    ) -> Result<(), AppError> {
+        let payload = Self::codex_catalog_payload(paths, pool).await?;
         // The desktop build filters every model's ladder through a global
         // enabled-efforts set that defaults to low/medium/high/xhigh/ultra/
         // persistent and therefore has no `max`. A model that declares `max`
@@ -1278,12 +1413,14 @@ fn adapters_for_write(
     let registry = TargetAdapterRegistry::new();
     let mut adapters = vec![primary.clone()];
     for key in primary.companion_target_keys() {
-        let companion = registry.by_target_key(key).ok_or_else(|| AppError::Validation {
-            code: "config.client_unavailable",
-            message: "A required companion config adapter is unavailable".to_string(),
-            details: Some(key.to_string()),
-            recoverable: false,
-        })?;
+        let companion = registry
+            .by_target_key(key)
+            .ok_or_else(|| AppError::Validation {
+                code: "config.client_unavailable",
+                message: "A required companion config adapter is unavailable".to_string(),
+                details: Some(key.to_string()),
+                recoverable: false,
+            })?;
         if companion.client_key() != primary.client_key()
             || companion.platform() != primary.platform()
         {
@@ -1728,9 +1865,17 @@ mod tests {
         .await
         .expect("first write");
 
-        let written_key = tokio::fs::read_to_string(fixture.home.join(".hermes/config.yaml")).await.unwrap();
-        let base_key = RouteProxyKeyRepository::get_existing_platform_key(&fixture.pool, "hermes").await.unwrap().unwrap();
-        assert!(written_key.contains(&format!("{base_key}.hermes")), "{written_key}");
+        let written_key = tokio::fs::read_to_string(fixture.home.join(".hermes/config.yaml"))
+            .await
+            .unwrap();
+        let base_key = RouteProxyKeyRepository::get_existing_platform_key(&fixture.pool, "hermes")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            written_key.contains(&format!("{base_key}.hermes")),
+            "{written_key}"
+        );
         let outcomes = RouteConfigService::write_existing_configs_for_home(
             &fixture.paths,
             &fixture.pool,
@@ -1749,7 +1894,10 @@ mod tests {
             .expect("hermes config");
         assert!(written.contains("https://127.0.0.1:19528/v1"), "{written}");
         assert!(written.contains("glm-5.3"), "{written}");
-        assert!(written.contains(&format!("{base_key}.hermes")), "rewrite lost client suffix: {written}");
+        assert!(
+            written.contains(&format!("{base_key}.hermes")),
+            "rewrite lost client suffix: {written}"
+        );
     }
 
     #[tokio::test]
@@ -2221,7 +2369,10 @@ command = "npx"
         assert_eq!(json["env"]["EXISTING_FLAG"], "1");
         assert_eq!(json["env"]["ANTHROPIC_BASE_URL"], "https://127.0.0.1:43111");
         // The key Claude Code actually authenticates with.
-        assert_eq!(json["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-ai-switch-test.claude_code");
+        assert_eq!(
+            json["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "sk-ai-switch-test.claude_code"
+        );
         assert!(json["env"].get("AI_SWITCH_ROUTE_PROXY_API_KEY").is_none());
         assert_eq!(
             json["aiSwitch"]["routeProxy"]["baseUrl"],
@@ -2460,7 +2611,10 @@ command = "npx"
             .expect("sonnet aggregate row");
         assert_eq!(sonnet_row.accounts.len(), 1);
         assert_eq!(sonnet_row.accounts[0].mappings[0].model, "provider-sonnet");
-        assert_eq!(sonnet_row.consensus_model.as_deref(), Some("claude-sonnet-alias[1M]"));
+        assert_eq!(
+            sonnet_row.consensus_model.as_deref(),
+            Some("claude-sonnet-alias[1M]")
+        );
     }
 
     #[tokio::test]
@@ -3321,37 +3475,76 @@ command = "npx"
         let fixture = ServiceFixture::new().await;
         seed_codex_pool_member(&fixture.pool, "gemini-pro").await;
         let registry = TargetAdapterRegistry::new();
-        let settings_path = registry.by_target_key("agy").unwrap().resolve_path(&fixture.home);
-        let launcher_path = registry.by_target_key("agy_launcher").unwrap().resolve_path(&fixture.home);
-        tokio::fs::create_dir_all(settings_path.parent().unwrap()).await.unwrap();
+        let settings_path = registry
+            .by_target_key("agy")
+            .unwrap()
+            .resolve_path(&fixture.home);
+        let launcher_path = registry
+            .by_target_key("agy_launcher")
+            .unwrap()
+            .resolve_path(&fixture.home);
+        tokio::fs::create_dir_all(settings_path.parent().unwrap())
+            .await
+            .unwrap();
         let original = br#"{"colorScheme":"tokyo night"}"#;
         tokio::fs::write(&settings_path, original).await.unwrap();
         let clients = ["agy".to_owned()];
         let outcomes = RouteConfigService::write_configs_for_home(
-            &fixture.paths, &fixture.pool, &fixture.runtime, BASE_URL,
-            "gemini", &fixture.home, Some(&clients),
-        ).await.expect("write AGY group");
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "gemini",
+            &fixture.home,
+            Some(&clients),
+        )
+        .await
+        .expect("write AGY group");
         assert_eq!(outcomes.len(), 2);
-        assert!(outcomes.iter().all(|outcome| outcome.status == "succeeded"), "{outcomes:?}");
+        assert!(
+            outcomes.iter().all(|outcome| outcome.status == "succeeded"),
+            "{outcomes:?}"
+        );
         let launcher = tokio::fs::read_to_string(&launcher_path).await.unwrap();
         assert!(launcher.contains(".agy"));
         assert!(launcher.contains("GEMINI_API_KEY"));
         ConfigWriteCoordinator::restore_native_for_home(
-            &fixture.paths, &fixture.pool, &fixture.runtime, &fixture.home, "agy",
-        ).await.expect("restore AGY group");
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            &fixture.home,
+            "agy",
+        )
+        .await
+        .expect("restore AGY group");
         assert_eq!(tokio::fs::read(&settings_path).await.unwrap(), original);
         assert!(!launcher_path.exists());
 
-        tokio::fs::write(&launcher_path, b"# existing user script\necho untouched").await.unwrap();
+        tokio::fs::write(&launcher_path, b"# existing user script\necho untouched")
+            .await
+            .unwrap();
         let second = RouteConfigService::write_configs_for_home(
-            &fixture.paths, &fixture.pool, &fixture.runtime, BASE_URL,
-            "gemini", &fixture.home, Some(&clients),
-        ).await.expect("second write returns outcomes");
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "gemini",
+            &fixture.home,
+            Some(&clients),
+        )
+        .await
+        .expect("second write returns outcomes");
         assert_eq!(second.len(), 2, "second write outcomes: {second:?}");
-        assert!(second.iter().any(|outcome| outcome.status == "failed"), "{second:?}");
+        assert!(
+            second.iter().any(|outcome| outcome.status == "failed"),
+            "{second:?}"
+        );
         // A user-owned launcher is never overwritten, even when the group
         // reports a failed outcome for it.
-        assert_eq!(tokio::fs::read(&launcher_path).await.unwrap(), b"# existing user script\necho untouched");
+        assert_eq!(
+            tokio::fs::read(&launcher_path).await.unwrap(),
+            b"# existing user script\necho untouched"
+        );
     }
 
     #[tokio::test]
@@ -3905,7 +4098,8 @@ model_provider = "ai-switch"
             serde_yaml::from_slice(&tokio::fs::read(&legacy).await.expect("legacy file"))
                 .expect("legacy yaml");
         let acp_yaml: serde_yaml::Value =
-            serde_yaml::from_slice(&tokio::fs::read(&acp).await.expect("ACP file")).expect("ACP yaml");
+            serde_yaml::from_slice(&tokio::fs::read(&acp).await.expect("ACP file"))
+                .expect("ACP yaml");
         let web_yaml: serde_yaml::Value =
             serde_yaml::from_slice(&tokio::fs::read(&web).await.expect("web profile file"))
                 .expect("web yaml");
@@ -4370,6 +4564,7 @@ model_provider = "ai-switch"
 
     fn automatic_slot_plan() -> ClaudeEnvPlan {
         ClaudeEnvPlan {
+            auto_compact_window: None,
             subagent_model: Some(CLAUDE_SUBAGENT_MODEL_ALIAS.to_string()),
             fallback_model: None,
             slots: CLAUDE_MODEL_SLOTS
@@ -4428,8 +4623,7 @@ model_provider = "ai-switch"
         let already_suffixed = r#"{"precise":{"slots":{"claude-sonnet-alias":{"model":"AcctA/sonnet[1M]","supports_1m":true}}}}"#;
         let plan = RouteConfigService::apply_claude_slot_overrides(
             automatic_slot_plan(),
-            parse_claude_slot_overrides(Some(already_suffixed))
-                .for_mode(PoolModelMode::Precise),
+            parse_claude_slot_overrides(Some(already_suffixed)).for_mode(PoolModelMode::Precise),
         );
         assert_eq!(plan.slots[0].model.as_deref(), Some("AcctA/sonnet[1M]"));
 
@@ -4449,5 +4643,126 @@ model_provider = "ai-switch"
             parse_claude_slot_overrides(Some("{not json")).for_mode(PoolModelMode::Precise),
         );
         assert_eq!(result, plan);
+    }
+    #[tokio::test]
+    async fn explicit_codex_default_model_matches_write_and_stale_preview() {
+        let fixture = ServiceFixture::new().await;
+        seed_codex_pool_member(&fixture.pool, "model-a").await;
+        seed_codex_pool_member(&fixture.pool, "model-b").await;
+        let clients = vec!["codex".into()];
+        RouteConfigService::write_configs_for_home_with_model(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+            Some(" model-b "),
+        )
+        .await
+        .unwrap();
+        let source = tokio::fs::read_to_string(fixture.home.join(".codex/config.toml"))
+            .await
+            .unwrap();
+        let config = source.parse::<toml_edit::Document>().unwrap();
+        assert_eq!(config["model"].as_str(), Some("model-b"));
+        assert!(!RouteConfigService::rendered_config_differs(
+            &fixture.paths,
+            &fixture.pool,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+            Some("model-b")
+        )
+        .await
+        .unwrap());
+        assert!(RouteConfigService::rendered_config_differs(
+            &fixture.paths,
+            &fixture.pool,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+            Some("model-a")
+        )
+        .await
+        .unwrap());
+        let ids = RouteConfigService::list_proxy_models(&fixture.pool, "codex")
+            .await
+            .unwrap();
+        assert!(ids.iter().any(|m| m["id"] == "model-b"));
+    }
+
+    #[tokio::test]
+    async fn long_conversation_catalog_changes_are_stale_and_preserve_full_window() {
+        let fixture = ServiceFixture::new().await;
+        seed_codex_pool_member(&fixture.pool, "gpt-5.6-sol").await;
+        let clients = vec!["codex".into()];
+        RouteConfigService::write_configs_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+        )
+        .await
+        .unwrap();
+        let mut settings = SettingsService::load(&fixture.paths).await.unwrap();
+        settings.long_conversation_enabled = true;
+        settings.long_conversation_compact_window = 32_000;
+        SettingsService::save(&fixture.paths, &settings)
+            .await
+            .unwrap();
+        assert!(RouteConfigService::rendered_config_differs(
+            &fixture.paths,
+            &fixture.pool,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+            None
+        )
+        .await
+        .unwrap());
+        RouteConfigService::write_configs_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+        )
+        .await
+        .unwrap();
+        let catalog: Value = serde_json::from_slice(
+            &tokio::fs::read(fixture.home.join(".codex/ai-switch-model-catalog.json"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let model = catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["slug"] == "gpt-5.6-sol")
+            .unwrap();
+        assert_eq!(model["context_window"], 32_000);
+        assert!(model["max_context_window"].as_u64().unwrap() > 32_000);
+        assert!(!RouteConfigService::rendered_config_differs(
+            &fixture.paths,
+            &fixture.pool,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+            None
+        )
+        .await
+        .unwrap());
     }
 }

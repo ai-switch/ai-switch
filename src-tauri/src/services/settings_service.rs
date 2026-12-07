@@ -79,6 +79,13 @@ mod tests {
             proxy_enabled: true,
             proxy_url: Some("http://127.0.0.1:7890".to_string()),
             codex_keep_login_state: true,
+            privacy_masking_enabled: false,
+            privacy_mask_rules_json: None,
+            pii_model_enabled: false,
+            pii_model_mirror_base_url: None,
+            pii_model_threshold_percent: 80,
+            long_conversation_enabled: false,
+            long_conversation_compact_window: 272_000,
             beta_updates_enabled: true,
         };
 
@@ -109,9 +116,6 @@ mod tests {
         // default and quietly rewrite Codex with a bearer token again.
         assert!(loaded.codex_keep_login_state);
         assert!(loaded.beta_updates_enabled);
-        assert_eq!(
-            loaded.proxy_url.as_deref(),
-            Some("http://127.0.0.1:7890")
-        );
+        assert_eq!(loaded.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
     }
 }

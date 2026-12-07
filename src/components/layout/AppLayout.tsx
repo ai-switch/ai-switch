@@ -1,41 +1,19 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { motion } from "motion/react";
-import {
-  BarChart3,
-  ChevronDown,
-  Eye,
-  Info,
-  Images,
-  Menu,
-  Network,
-  PlugZap,
-  ScrollText,
-  Settings2,
-  Sparkles,
-  TerminalSquare,
-  type LucideIcon,
-} from "lucide-react";
+import { NavigationTree } from "../../app/navigation/NavigationTree";
+import type { NavigationNode } from "../../app/contributions";
+import { useHostNavigation } from "../../host/navigation";
+import { Menu, TerminalSquare } from "lucide-react";
 import { AiSwitchLogo } from "../brand/AiSwitchLogo";
-import { AgentIcon, type AgentIconPlatform } from "../brand/AgentIcon";
 import {
-  accountModalities,
-  createDefaultModalityVisibility,
   modalityForScreen,
-  modalityLabelKeys,
-  modalityScreenById,
   readModalityVisibility,
   writeModalityVisibility,
-  type AccountModality,
   type ModalityVisibility,
 } from "../../lib/accountModalities";
 import { supportedLanguages, useI18n, type Language } from "../../lib/i18n";
 import { useDragResize } from "../../lib/useDragResize";
 
-export const settingsFeatureScreens = [
-  "Sessions",
-  "Updates",
-  "Log",
-] as const;
+export { settingsFeatureScreens } from "../../host/navigation";
 
 const SIDEBAR_DEFAULT_WIDTH = 216;
 const SIDEBAR_MIN_WIDTH = 180;
@@ -75,94 +53,9 @@ type AppLayoutProps = {
   sidebarCollapsed: boolean;
   modalityVisibility?: ModalityVisibility;
   onModalityVisibilityChange?: (visibility: ModalityVisibility) => void;
-  systemNavigation?: (collapsed: boolean) => ReactNode;
+  navigationExtensions?: readonly NavigationNode[];
   imageGenerationEnabled?: boolean;
 };
-
-const modalityIcons: Record<AccountModality, AgentIconPlatform> = {
-  general: "codex",
-  image: "image",
-  video: "video",
-  audio: "audio",
-  vector: "vector",
-};
-
-function isSettingsArea(screen: string) {
-  return screen === "Settings" || (settingsFeatureScreens as readonly string[]).includes(screen);
-}
-
-function NavButton({
-  collapsed,
-  icon,
-  label,
-  active,
-  onClick,
-  variant = "standard",
-}: {
-  collapsed: boolean;
-  icon: LucideIcon | AgentIconPlatform;
-  label: string;
-  active: boolean;
-  onClick: () => void;
-  variant?: "primary" | "standard";
-}) {
-  const baseClasses = `group flex w-full items-center rounded-xl border py-2 text-left text-[13px] motion-control duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-    collapsed ? "justify-center px-0" : "justify-between px-3"
-  }`;
-  const activeClasses =
-    variant === "primary"
-      ? "border-stone-300 bg-white text-stone-950 shadow-sm"
-      : "border-stone-300 bg-stone-100 text-stone-950 shadow-sm";
-  const idleClasses =
-    variant === "primary"
-      ? "border-transparent bg-transparent text-stone-600 hover:bg-white/60 hover:text-stone-950"
-      : "border-transparent bg-transparent text-stone-600 hover:bg-stone-100 hover:text-stone-950";
-  const LucideIconComponent = typeof icon === "string" ? null : icon;
-
-  return (
-    <button
-      aria-current={active ? "page" : undefined}
-      className={`relative ${baseClasses} ${active ? activeClasses : idleClasses}`}
-      onClick={onClick}
-      title={label}
-      type="button"
-    >
-      {active ? (
-        <motion.span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-1 left-0.5 w-0.5 rounded-full bg-amber-500"
-          layoutId="app-sidebar-active-indicator"
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-        />
-      ) : null}
-      <span
-        className={`relative z-10 flex min-w-0 items-center ${collapsed ? "justify-center gap-0" : "gap-2"}`}
-      >
-        <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${collapsed ? "hidden" : ""} ${
-            active ? "bg-amber-500" : "bg-stone-300 group-hover:bg-stone-400"
-          }`}
-        />
-        {typeof icon === "string" ? (
-          <AgentIcon className="h-4 w-4" platform={icon} />
-        ) : (
-          LucideIconComponent ? (
-            <LucideIconComponent aria-hidden="true" className={`h-4 w-4 shrink-0 ${active ? "text-amber-600" : "text-stone-500"}`} />
-          ) : null
-        )}
-        <span className={`truncate font-medium ${collapsed ? "sr-only" : ""}`}>{label}</span>
-      </span>
-      <span
-        aria-hidden="true"
-        className={`${collapsed ? "hidden" : ""} ${
-          active ? "text-stone-400" : "text-transparent"
-        }`}
-      >
-        /
-      </span>
-    </button>
-  );
-}
 
 export function AppLayout({
   children,
@@ -175,7 +68,7 @@ export function AppLayout({
   sidebarCollapsed,
   modalityVisibility,
   onModalityVisibilityChange,
-  systemNavigation,
+  navigationExtensions = [],
   imageGenerationEnabled = false,
 }: AppLayoutProps) {
   const { language, setLanguage, t } = useI18n();
@@ -186,11 +79,8 @@ export function AppLayout({
   );
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
   const [localModalityVisibility, setLocalModalityVisibility] = useState(readModalityVisibility);
-  const [modalityVisibilityOpen, setModalityVisibilityOpen] = useState(false);
-  const settingsActive = isSettingsArea(activeScreen);
   const accountWorkspaceActive = modalityForScreen(activeScreen) !== undefined;
   const effectiveModalityVisibility = modalityVisibility ?? localModalityVisibility;
-  const visibleModalities = accountModalities.filter((modality) => effectiveModalityVisibility[modality]);
   const sidebarDrawerVisible = narrowLayout && sidebarDrawerOpen;
   const sidebarContentCollapsed = narrowLayout ? !sidebarDrawerOpen : sidebarCollapsed;
   const desktopGridClass = sidebarCollapsed
@@ -264,23 +154,10 @@ export function AppLayout({
     onNavigate(nextScreen);
   };
 
-  const handleModalityVisibilityChange = (modality: AccountModality, visible: boolean) => {
-    const nextVisibility = { ...effectiveModalityVisibility, [modality]: visible };
-    if (onModalityVisibilityChange) {
-      onModalityVisibilityChange(nextVisibility);
-    } else {
-      setLocalModalityVisibility(nextVisibility);
-    }
-  };
-
-  const restoreModalityVisibility = () => {
-    const nextVisibility = createDefaultModalityVisibility();
-    if (onModalityVisibilityChange) {
-      onModalityVisibilityChange(nextVisibility);
-    } else {
-      setLocalModalityVisibility(nextVisibility);
-    }
-  };
+  const navigation = useHostNavigation({ activeScreen, modalityVisibility: effectiveModalityVisibility, imageGenerationEnabled, onModalityVisibilityChange: (visibility) => {
+    if (onModalityVisibilityChange) onModalityVisibilityChange(visibility);
+    else setLocalModalityVisibility(visibility);
+  } });
 
   useEffect(() => {
     writeModalityVisibility(effectiveModalityVisibility);
@@ -396,138 +273,8 @@ export function AppLayout({
             </label>
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
-              <section>
-                <div className={`flex items-center justify-between px-2 pb-1 ${sidebarContentCollapsed ? "hidden" : ""}`}>
-                  <p className={`text-[11px] font-semibold uppercase tracking-wide text-stone-400 ${sidebarContentCollapsed ? "hidden" : ""}`}>
-                    {t("layout.modalities")}
-                  </p>
-                  <div className="relative">
-                    <button
-                      aria-expanded={modalityVisibilityOpen}
-                      aria-label={t("layout.modalityVisibility")}
-                      className="inline-flex items-center gap-0.5 rounded p-0.5 text-stone-400 hover:bg-white/70 hover:text-stone-700"
-                      onClick={() => setModalityVisibilityOpen((current) => !current)}
-                      title={t("layout.modalityVisibility")}
-                      type="button"
-                    >
-                      <Settings2 aria-hidden="true" className="h-3.5 w-3.5" />
-                      <ChevronDown aria-hidden="true" className={`h-3 w-3 motion-control ${modalityVisibilityOpen ? "rotate-180" : ""}`} />
-                    </button>
-                    {modalityVisibilityOpen ? (
-                      <div className="absolute right-0 top-full z-50 mt-1 w-48 rounded-lg border border-stone-200 bg-white p-2 shadow-lg">
-                        {accountModalities.map((modality) => (
-                          <label className="flex items-center gap-2 px-2 py-1.5 text-[12px] text-stone-700" key={modality}>
-                            <input
-                              aria-label={t("settings.modalityVisibility.show", { modality: t(modalityLabelKeys[modality]) })}
-                              checked={effectiveModalityVisibility[modality]}
-                              className="accent-blue-600"
-                              onChange={(event) => handleModalityVisibilityChange(modality, event.target.checked)}
-                              type="checkbox"
-                            />
-                            {t(modalityLabelKeys[modality])}
-                          </label>
-                        ))}
-                        <button
-                          className="mt-1 w-full border-t border-stone-100 px-2 pt-2 text-left text-[11px] font-semibold text-blue-700 hover:text-blue-900"
-                          onClick={restoreModalityVisibility}
-                          type="button"
-                        >
-                          {t("layout.restoreModalityVisibility")}
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="space-y-1">
-                  {visibleModalities.map((modality) => (
-                    <NavButton
-                      active={activeScreen === modalityScreenById[modality]}
-                      collapsed={sidebarContentCollapsed}
-                      icon={modalityIcons[modality]}
-                      key={modality}
-                      label={t(modalityLabelKeys[modality])}
-                      onClick={() => handleNavigate(modalityScreenById[modality])}
-                      variant="primary"
-                    />
-                  ))}
-                </div>
-              </section>
-
-              <section>
-                <p
-                  className={`px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide text-stone-400 ${
-                    sidebarContentCollapsed ? "hidden" : ""
-                  }`}
-                >
-                  {t("layout.system")}
-                </p>
-                <NavButton
-                  active={activeScreen === "Stats"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={BarChart3}
-                  label={t("nav.stats")}
-                  onClick={() => handleNavigate("Stats")}
-                />
-                <NavButton
-                  active={activeScreen === "RequestLog"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={ScrollText}
-                  label={t("nav.requestLog")}
-                  onClick={() => handleNavigate("RequestLog")}
-                />
-                <NavButton
-                  active={activeScreen === "Insights"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={Eye}
-                  label={t("nav.insights")}
-                  onClick={() => handleNavigate("Insights")}
-                />
-                {imageGenerationEnabled && (
-                  <NavButton
-                    active={activeScreen === "ImageGen"}
-                    collapsed={sidebarContentCollapsed}
-                    icon={Images}
-                    label={t("nav.imagegen")}
-                    onClick={() => handleNavigate("ImageGen")}
-                  />
-                )}
-                <NavButton
-                  active={activeScreen === "Traffic"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={Network}
-                  label={t("nav.traffic")}
-                  onClick={() => handleNavigate("Traffic")}
-                />
-                <NavButton
-                  active={activeScreen === "MCP"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={PlugZap}
-                  label={t("nav.mcp")}
-                  onClick={() => handleNavigate("MCP")}
-                />
-                <NavButton
-                  active={activeScreen === "Skills"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={Sparkles}
-                  label={t("nav.skills")}
-                  onClick={() => handleNavigate("Skills")}
-                />
-                <NavButton
-                  active={settingsActive}
-                  collapsed={sidebarContentCollapsed}
-                  icon={Settings2}
-                  label={t("nav.settings")}
-                  onClick={() => handleNavigate("Settings")}
-                />
-                <NavButton
-                  active={activeScreen === "About"}
-                  collapsed={sidebarContentCollapsed}
-                  icon={Info}
-                  label={t("nav.about")}
-                  onClick={() => handleNavigate("About")}
-                />
-                {systemNavigation?.(sidebarContentCollapsed)}
-              </section>
+              <NavigationTree nodes={navigation} activeScreen={activeScreen} collapsed={sidebarContentCollapsed} onNavigate={handleNavigate} />
+              <NavigationTree nodes={navigationExtensions} activeScreen={activeScreen} collapsed={sidebarContentCollapsed} onNavigate={handleNavigate} />
             </div>
           </div>
           {!narrowLayout && !sidebarCollapsed && (

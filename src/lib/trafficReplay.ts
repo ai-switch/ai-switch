@@ -1,6 +1,10 @@
 //! Helpers for bounded, read-only traffic replay. Replaying never sends an
 //! upstream request and never mutates account balances.
 
+import { toOtReplayEvent } from "./trafficReplayAdapter";
+import type { TrafficCatalog } from "./trafficState";
+import type { ActiveProxyAttempt, RecordedCharge } from "./api/types";
+
 import type {
   TrafficReplayCursor,
   TrafficReplayEvent,
@@ -29,6 +33,7 @@ export async function loadTrafficReplayEvents(
   do {
     if (isCancelled()) return { status: "cancelled", events: [] };
     const page = await fetchPage({ since, until, cursor, limit: 100 });
+    if (isCancelled()) return { status: "cancelled", events: [] };
     events.push(...page.events);
     onProgress?.(events.length);
     cursor = page.next_cursor;
@@ -58,20 +63,32 @@ export function buildTrafficReplaySchedule(
   });
 }
 
-export function getRecordedCharge(event: TrafficReplayEvent): number | null {
-  if (event.price_source !== "upstream") return null;
-  if (!Number.isSafeInteger(event.amount_micros) || event.amount_micros <= 0) return null;
-  return event.amount_micros;
+export function getRecordedCharge(event: TrafficReplayEvent): RecordedCharge | null {
+  return toOtReplayEvent(event).charge;
 }
 
-export function toReplayAttempt(event: TrafficReplayEvent) {
+export function buildTrafficReplayCatalog(events: TrafficReplayEvent[]): TrafficCatalog {
+  const accounts = new Map<string, TrafficCatalog["accounts"][number]>();
+  for (const event of events) {
+    const row = toOtReplayEvent(event);
+    if (!accounts.has(row.account_id)) accounts.set(row.account_id, {
+      id: row.account_id, platform: "unknown", display_name: row.account_name,
+      route_priority: 0, kind: "historical", status: "history", max_concurrency: 0, active_request_count: 0,
+    });
+  }
   return {
-    request_id: event.id,
-    attempt_id: `replay:${event.id}`,
-    credential_id: event.credential_id || `history:${event.id}`,
-    credential_name: event.credential_id || "Unknown account",
-    requested_model: event.model,
-    upstream_model: event.model,
-    started_at: event.occurred_at,
+    clients: events.length ? [{client_key:"unknown",display_name:"Unknown client",platforms:[],file_status:"history"}] : [],
+    accounts: [...accounts.values()],
+  };
+}
+
+export function toReplayAttempt(event: TrafficReplayEvent): ActiveProxyAttempt {
+  const row = toOtReplayEvent(event);
+  return {
+    request_id: row.id, attempt_id: `replay:${row.id}`,
+    platform: row.platform ?? "unknown", client_key: row.client_key ?? "unknown",
+    credential_id: row.account_id, credential_name: row.account_name,
+    requested_model: row.requested_model, upstream_model: row.upstream_model,
+    started_at: row.created_at,
   };
 }

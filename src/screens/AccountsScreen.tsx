@@ -1,3 +1,5 @@
+import { releaseSubscription } from "../lib/transport/releaseSubscription";
+import type { Unsubscribe } from "../lib/transport/types";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { AccountSourceFilterBar } from "../components/accounts/AccountSourceFilterBar";
@@ -7,8 +9,8 @@ import { NativeErrorNotice, formatApiError } from "../components/accounts/Native
 import { PlatformSupportBadge } from "../components/platform/PlatformSupportBadge";
 import type { AccountModality } from "../lib/accountModalities";
 import { MotionMenu } from "../components/motion/MotionPrimitives";
-import { open } from "@tauri-apps/plugin-dialog";
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { openFileDialog as open } from "../lib/nativeUi";
+import { getWindowTopBounds } from "../lib/nativeUi";
 import {
   ArrowRight,
   Bot,
@@ -151,7 +153,6 @@ import {
   refreshRouteCredentialsRelayBalance,
   getSettings,
   routePoolTestModel,
-  saveSettings,
   setRouteCredentialStatuses,
   moveRoutePoolGroupMembers,
   setRoutePoolBaselineModels,
@@ -3712,7 +3713,6 @@ export function AccountsScreen({
   // Base URL, mappings and the rest in place for the next round.
   const [resetFormAfterCreate, setResetFormAfterCreate] = useState(true);
   const [officialText, setOfficialText] = useState("");
-  const [oauthDraft, setOauthDraft] = useState("");
   const oauthOwner = useMemo(() => new OAuthImportOwner(), []);
   const [apiProvider, setApiProvider] = useState<ApiAccountProvider | null>(null);
   const [editApiProvider, setEditApiProvider] = useState("custom");
@@ -3971,22 +3971,11 @@ export function AccountsScreen({
     let disposed = false;
     const updateEligibility = async () => {
       try {
-        const tauriInternals = (window as typeof window & {
-          __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } };
-        }).__TAURI_INTERNALS__;
-        const label = tauriInternals?.metadata?.currentWindow?.label ?? "main";
-        const [position, monitor] = await Promise.all([
-          tauriInvoke<{ y: number }>("plugin:window|outer_position", { label }),
-          tauriInvoke<{
-            position?: { y?: number };
-            workArea?: { position?: { y?: number } };
-          } | null>("plugin:window|current_monitor"),
-        ]);
+        const bounds = await getWindowTopBounds();
         if (disposed) {
           return;
         }
-        const monitorTop = monitor?.workArea?.position?.y ?? monitor?.position?.y ?? 0;
-        const eligible = position.y <= monitorTop + 12;
+        const eligible = bounds !== null && bounds.y <= bounds.monitorTop + 12;
         toolbarAutoHideEligibleRef.current = eligible;
         if (!eligible) {
           clearToolbarHideTimer();
@@ -4299,8 +4288,8 @@ export function AccountsScreen({
 
   useEffect(() => {
     let disposed = false;
-    let activityUnsubscribe: (() => void) | undefined;
-    let statusUnsubscribe: (() => void) | undefined;
+    let activityUnsubscribe: Unsubscribe | undefined;
+    let statusUnsubscribe: Unsubscribe | undefined;
     const transport = getTransport();
 
     void Promise.all([
@@ -4367,8 +4356,8 @@ export function AccountsScreen({
     ])
       .then(([nextActivityUnsubscribe, nextStatusUnsubscribe]) => {
         if (disposed) {
-          nextActivityUnsubscribe();
-          nextStatusUnsubscribe();
+          releaseSubscription(nextActivityUnsubscribe);
+          releaseSubscription(nextStatusUnsubscribe);
         } else {
           activityUnsubscribe = nextActivityUnsubscribe;
           statusUnsubscribe = nextStatusUnsubscribe;
@@ -4378,8 +4367,8 @@ export function AccountsScreen({
 
     return () => {
       disposed = true;
-      activityUnsubscribe?.();
-      statusUnsubscribe?.();
+      if (activityUnsubscribe) releaseSubscription(activityUnsubscribe);
+      if (statusUnsubscribe) releaseSubscription(statusUnsubscribe);
     };
   }, [activePlatform, queryClient]);
 
@@ -4391,7 +4380,7 @@ export function AccountsScreen({
       return;
     }
     let disposed = false;
-    let liveUnsubscribe: (() => void) | undefined;
+    let liveUnsubscribe: Unsubscribe | undefined;
     setLiveLogEntries([]);
     setExpandedLiveLogId(null);
     const transport = getTransport();
@@ -4421,7 +4410,7 @@ export function AccountsScreen({
       })
       .then((unsubscribe) => {
         if (disposed) {
-          unsubscribe();
+          releaseSubscription(unsubscribe);
         } else {
           liveUnsubscribe = unsubscribe;
         }
@@ -4430,7 +4419,7 @@ export function AccountsScreen({
 
     return () => {
       disposed = true;
-      liveUnsubscribe?.();
+      if (liveUnsubscribe) releaseSubscription(liveUnsubscribe);
       void unsubscribeRouteProxyLiveLog().catch(() => undefined);
     };
   }, [liveLogOpen, activePlatform]);
@@ -9996,9 +9985,9 @@ export function AccountsScreen({
                 </p>
                 <OAuthImportPanel
                   disabled={!officialImportEnabled}
-                  onChange={setOauthDraft}
+                  onChange={setOfficialText}
                   owner={oauthOwner}
-                  text={oauthDraft}
+                  text={officialText}
                 />
                 <details className="overflow-hidden rounded-xl border border-stone-200 bg-white">
                   <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-stone-100 px-3 py-2 text-[12px] font-semibold text-stone-700">
