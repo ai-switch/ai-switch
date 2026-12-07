@@ -119,9 +119,10 @@ test("the docker publication cannot fail the release", async () => {
 test("standalone server fails fast when release environment configuration is invalid", async () => {
   const server = await read("src-tauri/src/server.rs");
 
+  assert.match(server, /apply_env_config\(&pool\)\s*\.await\?/);
   assert.match(
     server,
-    /apply_env_config\(&pool\)\s*\.await\s*\.map_err\(\|error\| error\.to_string\(\)\)\?/,
+    /Err\(error\)\s*=>\s*\{[\s\S]*?pool\.close\(\)\.await;[\s\S]*?return Err\(error\.to_string\(\)\);/,
   );
   assert.equal(/SaaS environment configuration failed/.test(server), false);
 });
