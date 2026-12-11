@@ -332,7 +332,7 @@ mod platform_stub {
     }
 }
 #[cfg(not(windows))]
-pub(crate) use platform_stub::{attach, detach, browser_process_observation};
+pub(crate) use platform_stub::{attach, detach, verify, browser_process_observation};
 
 #[cfg(all(test, windows))]
 #[path = "windows_tests.rs"]

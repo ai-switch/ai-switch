@@ -444,12 +444,11 @@ describe("SettingsScreen", () => {
     await userEvent.click(enableToggle);
     await userEvent.tab();
 
-    await waitFor(() => expect(saveSettings).toHaveBeenCalled());
-    expect(vi.mocked(saveSettings).mock.calls.at(-1)![0]).toEqual({
+    await waitFor(() => expect(vi.mocked(saveSettings).mock.calls.at(-1)![0]).toEqual({
       ...settingsFixture,
       proxy_enabled: true,
       proxy_url: "http://127.0.0.1:7890",
-    });
+    }));
     expect(await screen.findByText("设置已保存。")).toBeInTheDocument();
   });
 
