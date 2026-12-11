@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "ai-switch"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "argon2",
  "assert_fs",
@@ -85,7 +85,9 @@ dependencies = [
  "tower-http",
  "url",
  "uuid",
+ "webview2-com",
  "which",
+ "windows",
  "windows-sys 0.61.2",
  "winreg 0.52.0",
  "x509-parser",

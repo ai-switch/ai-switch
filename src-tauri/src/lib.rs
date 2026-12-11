@@ -1,4 +1,6 @@
 mod core_runtime_host;
+#[cfg(feature = "desktop")]
+mod desktop_ui;
 mod adapters;
 mod app_state;
 mod audiogen;

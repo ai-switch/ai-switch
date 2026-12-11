@@ -16,7 +16,7 @@ import { CodexChannelsScreen } from "../screens/CodexChannelsScreen";
 import { useHostSettingsContributions } from "./settings";
 import { motion } from "motion/react";
 import type { ScreenContribution } from "../app/contributions";
-import { ErrorBoundary } from "../components/ui/ErrorBoundary";
+import { reportFrontendDiagnostic } from "./desktopUi";
 import { WebAuthGate } from "../components/auth/WebAuthGate";
 import { AutoUpdatePrompt } from "../components/updates/AutoUpdatePrompt";
 import { getSettings } from "../lib/api/client";
@@ -47,7 +47,7 @@ function HostContent(){
   const extensions:ScreenContribution[]=[
     {id:"standalone:saas",route:"SaaS",access:{allowed:true},mount:"while-active",render:()=> <SaasAdmin onConfigChanged={()=>void refreshSaas()}/>},
     {id:"standalone:updates",route:"Updates",access:{allowed:true},mount:"while-active",render:()=> <UpdatesScreen/>},
-    {id:"standalone:vibe",route:"Vibe",access:{allowed:true},mount:"after-first-visit",render:()=> <ErrorBoundary label="Vibe"><VibeScreen onExitVibe={()=>nav.navigate(modalityScreenById.general)}/></ErrorBoundary>},
+    {id:"standalone:vibe",route:"Vibe",access:{allowed:true},mount:"after-first-visit",render:()=> <VibeScreen onExitVibe={()=>nav.navigate(modalityScreenById.general)}/>},
   ];
   const assembled=assembleScreenContributions(core,extensions);
   return <QueryClientProvider client={queryClient}><I18nProvider>{webReady && <ThemeSync/>}<MotionProvider>
@@ -56,6 +56,7 @@ function HostContent(){
     {!webReady ? <WebAuthGate onAuthenticated={()=>{queryClient.clear();setWebReady(true);}}/> : <>
       {assembled.issues.length>0 && <p role="alert">Invalid application extensions</p>}
       <AppShell activeScreen={nav.screen} screens={assembled.screens} navigationDirection={nav.navigationDirection} onFallback={nav.replaceScreen}
+        onScreenError={()=>reportFrontendDiagnostic("screen-render")}
         renderUnknown={route=><div className="rounded-2xl border border-stone-200 bg-white/80 p-5 text-sm text-stone-500 shadow-sm">{route}</div>}
         renderPersistent={(_entry,active,content)=><motion.div aria-hidden={!active} className={active?"vibe-host":"vibe-host vibe-host--inactive"} animate={active?{opacity:1,scale:1}:{opacity:0,scale:0.985}} initial={{opacity:0,scale:0.985}} transition={{duration:0.3,ease:[0.22,1,0.36,1]}}>{content}</motion.div>}
         renderFrame={content=><AppLayout activeScreen={nav.screen} onNavigate={nav.navigate} onOpenVibe={()=>nav.navigate("Vibe")} onToggleSidebar={nav.toggleSidebar} sidebarCollapsed={nav.sidebarCollapsed} modalityVisibility={modalityVisibility} onModalityVisibilityChange={setModalityVisibility} imageGenerationEnabled={imageGenerationEnabled} navigationExtensions={saasNavigation?[saasNavigation]:[]}>{content}</AppLayout>}/>

@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { ApplicationEntry } from "./ApplicationEntry";
+import { ApplicationRoot } from "./host/ApplicationRoot";
 import { applyThemePreference, readStoredThemePreference } from "./lib/theme";
 import "virtual:uno.css";
 import "./styles.css";
@@ -11,6 +12,8 @@ applyThemePreference(readStoredThemePreference() ?? "system");
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <ApplicationEntry />
+    <ApplicationRoot>
+      <ApplicationEntry />
+    </ApplicationRoot>
   </React.StrictMode>,
 );

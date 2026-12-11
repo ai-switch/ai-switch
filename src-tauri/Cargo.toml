@@ -1,6 +1,6 @@
 [package]
 name = "ai-switch"
-version = "0.23.0"
+version = "0.24.0"
 description = "AI provider and official account switcher"
 authors = ["xyito"]
 edition = "2021"
@@ -40,6 +40,8 @@ desktop = [
   "dep:tauri-plugin-single-instance",
   "dep:tauri-plugin-updater",
   "dep:semver",
+  "dep:webview2-com",
+  "dep:windows",
 ]
 standalone-server = []
 
@@ -103,6 +105,8 @@ tauri-plugin-deep-link = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = { version = "=0.38.2", optional = true }
+windows = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }
 winreg = "0.52"
 

@@ -121,6 +121,11 @@ use std::sync::Arc;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+
+fn ui_coordinator(app: &tauri::AppHandle) -> Option<std::sync::Arc<crate::desktop_ui::host::UiCoordinator>> {
+    app.try_state::<std::sync::Arc<crate::desktop_ui::host::UiCoordinator>>()
+        .map(|state| state.inner().clone())
+}
 use tauri_plugin_deep_link::DeepLinkExt;
 use terminal_manager::TerminalManager;
 use web::event_bridge::{EventEmitter, WebEventBroadcaster};
@@ -176,8 +181,16 @@ fn restore_dock_icon(app: &tauri::AppHandle) {
 }
 
 fn focus_main_window(app: &tauri::AppHandle) {
+    restore_dock_icon(app);
+    if let Some(ui) = ui_coordinator(app) {
+        if ui.is_installed() {
+            let effects = ui.request_show();
+            ui.apply(effects);
+            return;
+        }
+    }
+    // Coordinator not installed yet (pre-setup): fall back to a direct show.
     if let Some(window) = app.get_webview_window("main") {
-        restore_dock_icon(app);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -418,6 +431,9 @@ pub fn run() {
                     // route proxy and terminal children get torn down instead of
                     // being orphaned by a bare window close. The flag also keeps
                     // this branch from re-entering on the way out.
+                    if let Some(ui) = ui_coordinator(app) {
+                        ui.begin_shutdown();
+                    }
                     close_tray_quit_requested.store(true, Ordering::SeqCst);
                     app.exit(0);
                 }
@@ -430,7 +446,13 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(services::codex_oauth::shared_runtime().clone())
         .manage(state.clone())
+        .manage(std::sync::Arc::new(crate::desktop_ui::host::UiCoordinator::new(0)))
         .setup(move |app| {
+            // Install desktop UI recovery before any window can send ready.
+            // Failure is non-fatal: the app keeps running without auto-recovery.
+            if let Err(stage) = crate::desktop_ui::host::UiCoordinator::install(app.handle()) {
+                eprintln!("desktop UI recovery monitor not installed: {stage:?}");
+            }
             // Remove a funnel mapping a crashed run left behind, even when Web
             // auto-start is off or the next bind is going to fail.
             tauri::async_runtime::block_on(tailscale_funnel_mod::initialize(
@@ -450,9 +472,14 @@ pub fn run() {
             }
 
             let show_item = MenuItemBuilder::with_id("tray-show", "显示主窗口").build(app)?;
+            let recover_item = MenuItemBuilder::with_id(
+                "tray-recover",
+                "恢复界面 / Recover interface",
+            )
+            .build(app)?;
             let quit_item = MenuItemBuilder::with_id("tray-quit", "退出 AI Switch").build(app)?;
             let tray_menu = MenuBuilder::new(app)
-                .items(&[&show_item, &quit_item])
+                .items(&[&show_item, &recover_item, &quit_item])
                 .build()?;
             let tray = app.tray_by_id("main").ok_or_else(|| {
                 std::io::Error::new(
@@ -474,7 +501,16 @@ pub fn run() {
             let tray_quit_requested = Arc::clone(&tray_quit_requested);
             app.on_menu_event(move |app, event| match event.id().as_ref() {
                 "tray-show" => focus_main_window(app),
+                "tray-recover" => {
+                    if let Some(ui) = ui_coordinator(app) {
+                        let effects = ui.request_manual_recovery();
+                        ui.apply(effects);
+                    }
+                }
                 "tray-quit" => {
+                    if let Some(ui) = ui_coordinator(app) {
+                        ui.begin_shutdown();
+                    }
                     tray_quit_requested.store(true, Ordering::SeqCst);
                     app.exit(0);
                 }
@@ -547,6 +583,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            crate::desktop_ui::commands::desktop_frontend_ready,
+            crate::desktop_ui::commands::desktop_ui_diagnostic,
             start_codex_oauth,
             get_codex_oauth_status,
             cancel_codex_oauth,
@@ -730,6 +768,16 @@ pub fn run() {
         }
     };
     app.run(move |app_handle, event| {
+        // Only suppress an implicit exit (no explicit code) while a recovery is
+        // intentionally keeping the main window absent. Explicit exit codes,
+        // tray quit and update restarts always proceed.
+        if let RunEvent::ExitRequested { code, api, .. } = &event {
+            if let Some(ui) = ui_coordinator(app_handle) {
+                if ui.should_prevent_implicit_exit(*code) {
+                    api.prevent_exit();
+                }
+            }
+        }
         // The tray-quit path calls `app.exit(0)`, which terminates without
         // dropping Tauri-managed state — so neither `kill_on_drop` nor any
         // `Drop` impl runs and child processes are left behind. This is the
