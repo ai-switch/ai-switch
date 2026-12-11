@@ -2,16 +2,13 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { NavigationTree } from "../../app/navigation/NavigationTree";
 import type { NavigationNode } from "../../app/contributions";
 import { useHostNavigation } from "../../host/navigation";
-import { Menu, TerminalSquare } from "lucide-react";
+import { Menu } from "lucide-react";
 import { AiSwitchLogo } from "../brand/AiSwitchLogo";
-import {
-  modalityForScreen,
-  readModalityVisibility,
-  writeModalityVisibility,
-  type ModalityVisibility,
-} from "../../lib/accountModalities";
-import { supportedLanguages, useI18n, type Language } from "../../lib/i18n";
+import { modalityForScreen } from "../../lib/accountModalities";
+import { useI18n } from "../../lib/i18n";
 import { useDragResize } from "../../lib/useDragResize";
+import type { ModalityVisibility } from "../../lib/accountModalities";
+import type { Language } from "../../lib/i18n";
 
 export { settingsFeatureScreens } from "../../host/navigation";
 
@@ -29,12 +26,9 @@ function readSidebarWidth() {
   if (typeof window === "undefined") {
     return SIDEBAR_DEFAULT_WIDTH;
   }
-
   try {
     const rawValue = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
-    if (!rawValue) {
-      return SIDEBAR_DEFAULT_WIDTH;
-    }
+    if (!rawValue) return SIDEBAR_DEFAULT_WIDTH;
     const storedValue = Number(rawValue);
     return Number.isFinite(storedValue) ? clampSidebarWidth(storedValue) : SIDEBAR_DEFAULT_WIDTH;
   } catch {
@@ -42,18 +36,21 @@ function readSidebarWidth() {
   }
 }
 
-type AppLayoutProps = {
+// 与 OT 插件一致的侧栏外壳。独立版专属能力（语言切换、模态可见性、Vibe、SaaS）
+// 由 host 通过 navigationExtensions 与设置页提供；这里不再在头部渲染专属按钮。
+export type AppLayoutProps = {
   children: ReactNode;
   activeScreen: string;
   onNavigate: (screen: string) => void;
-  onOpenVibe?: () => void;
   onToggleSidebar: () => void;
+  sidebarCollapsed: boolean;
+  navigationExtensions?: readonly NavigationNode[];
+  // 兼容既有调用方；当前布局不直接使用，相关能力保留在设置页/扩展导航。
+  onOpenVibe?: () => void;
   onLanguageChange?: (language: Language) => void;
   languageSaving?: boolean;
-  sidebarCollapsed: boolean;
   modalityVisibility?: ModalityVisibility;
   onModalityVisibilityChange?: (visibility: ModalityVisibility) => void;
-  navigationExtensions?: readonly NavigationNode[];
   imageGenerationEnabled?: boolean;
 };
 
@@ -61,26 +58,19 @@ export function AppLayout({
   children,
   activeScreen,
   onNavigate,
-  onOpenVibe,
   onToggleSidebar,
-  onLanguageChange,
-  languageSaving = false,
   sidebarCollapsed,
-  modalityVisibility,
-  onModalityVisibilityChange,
   navigationExtensions = [],
-  imageGenerationEnabled = false,
 }: AppLayoutProps) {
-  const { language, setLanguage, t } = useI18n();
+  const { t } = useI18n();
   const appShellRef = useRef<HTMLDivElement | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [narrowLayout, setNarrowLayout] = useState(
     () => typeof window !== "undefined" && window.innerWidth < SIDEBAR_DRAWER_BREAKPOINT,
   );
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
-  const [localModalityVisibility, setLocalModalityVisibility] = useState(readModalityVisibility);
-  const accountWorkspaceActive = modalityForScreen(activeScreen) !== undefined;
-  const effectiveModalityVisibility = modalityVisibility ?? localModalityVisibility;
+  const navigation = useHostNavigation({ activeScreen });
+  const accountWorkspaceActive = activeScreen === "Suppliers" || modalityForScreen(activeScreen) !== undefined;
   const sidebarDrawerVisible = narrowLayout && sidebarDrawerOpen;
   const sidebarContentCollapsed = narrowLayout ? !sidebarDrawerOpen : sidebarCollapsed;
   const desktopGridClass = sidebarCollapsed
@@ -110,9 +100,7 @@ export function AppLayout({
     const syncNarrowLayout = () => {
       const nextNarrowLayout = window.innerWidth < SIDEBAR_DRAWER_BREAKPOINT;
       setNarrowLayout(nextNarrowLayout);
-      if (!nextNarrowLayout) {
-        setSidebarDrawerOpen(false);
-      }
+      if (!nextNarrowLayout) setSidebarDrawerOpen(false);
     };
     syncNarrowLayout();
     window.addEventListener("resize", syncNarrowLayout);
@@ -120,26 +108,13 @@ export function AppLayout({
   }, []);
 
   useEffect(() => {
-    if (!sidebarDrawerVisible) {
-      return;
-    }
+    if (!sidebarDrawerVisible) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSidebarDrawerOpen(false);
-      }
+      if (event.key === "Escape") setSidebarDrawerOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [sidebarDrawerVisible]);
-
-  const handleLanguageChange = (nextLanguage: Language) => {
-    if (onLanguageChange) {
-      onLanguageChange(nextLanguage);
-      return;
-    }
-
-    setLanguage(nextLanguage);
-  };
 
   const handleToggleSidebar = () => {
     if (narrowLayout) {
@@ -154,31 +129,13 @@ export function AppLayout({
     onNavigate(nextScreen);
   };
 
-  const navigation = useHostNavigation({ activeScreen, modalityVisibility: effectiveModalityVisibility, imageGenerationEnabled, onModalityVisibilityChange: (visibility) => {
-    if (onModalityVisibilityChange) onModalityVisibilityChange(visibility);
-    else setLocalModalityVisibility(visibility);
-  } });
-
-  useEffect(() => {
-    writeModalityVisibility(effectiveModalityVisibility);
-  }, [effectiveModalityVisibility]);
-
-  const handleOpenVibe = () => {
-    setSidebarDrawerOpen(false);
-    onOpenVibe?.();
-  };
-
   return (
     <main className="box-border h-screen max-h-[100dvh] overflow-hidden text-stone-950">
       <div
         className={`app-shell box-border grid h-full min-h-0 grid-cols-[56px_minmax(0,1fr)] ${desktopGridClass}`}
         data-testid="app-shell"
         ref={appShellRef}
-        style={
-          {
-            "--app-sidebar-width": `${sidebarContentCollapsed ? 56 : sidebarWidth}px`,
-          } as CSSProperties
-        }
+        style={{ "--app-sidebar-width": `${sidebarContentCollapsed ? 56 : sidebarWidth}px` } as CSSProperties}
       >
         {sidebarDrawerVisible && (
           <div
@@ -216,63 +173,23 @@ export function AppLayout({
                   <p className="truncate text-[11px] text-stone-500">{t("layout.brandBadge")}</p>
                 </div>
               </div>
-              <div
-                className={`flex items-center gap-2 ${
-                  sidebarContentCollapsed ? "flex-col" : ""
-                }`}
-              >
+              <div className={`flex items-center gap-2 ${sidebarContentCollapsed ? "flex-col" : ""}`}>
                 <button
                   aria-expanded={!sidebarContentCollapsed}
                   aria-label={
-                    sidebarContentCollapsed
-                      ? t("layout.expandSidebar")
-                      : t("layout.collapseSidebar")
+                    sidebarContentCollapsed ? t("layout.expandSidebar") : t("layout.collapseSidebar")
                   }
                   className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-stone-200 bg-white/70 text-stone-600 shadow-sm motion-control hover:border-stone-300 hover:bg-white hover:text-stone-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
                   onClick={handleToggleSidebar}
-                  title={
-                    sidebarContentCollapsed
-                      ? t("layout.expandSidebar")
-                      : t("layout.collapseSidebar")
-                  }
+                  title={sidebarContentCollapsed ? t("layout.expandSidebar") : t("layout.collapseSidebar")}
                   type="button"
                 >
                   <Menu aria-hidden="true" className="h-4 w-4" />
                 </button>
-                <button
-                  aria-label={t("layout.switchToVibe")}
-                  className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-stone-200 bg-white/70 text-stone-600 shadow-sm motion-control hover:border-stone-300 hover:bg-white hover:text-stone-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-                  onClick={handleOpenVibe}
-                  title={t("layout.switchToVibe")}
-                  type="button"
-                >
-                  <TerminalSquare aria-hidden="true" className="h-4 w-4" />
-                </button>
               </div>
             </div>
 
-            <label
-              className={`mb-5 items-center justify-between gap-2 rounded-2xl border border-white/70 bg-white/50 px-3 py-2 text-[12px] font-medium text-stone-500 backdrop-blur-xl ${
-                sidebarContentCollapsed ? "hidden" : "flex"
-              }`}
-            >
-              <span>{t("layout.language")}</span>
-              <select
-                aria-label={t("layout.language")}
-                className="rounded-lg border border-stone-200 bg-white/80 px-2 py-1 text-[12px] font-medium text-stone-800 outline-none motion-control focus:border-blue-400 focus:ring-2 focus:ring-blue-200"
-                disabled={languageSaving}
-                onChange={(event) => handleLanguageChange(event.target.value as Language)}
-                value={language}
-              >
-                {supportedLanguages.map((option) => (
-                  <option key={option.code} value={option.code}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
+            <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-0.5">
               <NavigationTree nodes={navigation} activeScreen={activeScreen} collapsed={sidebarContentCollapsed} onNavigate={handleNavigate} />
               <NavigationTree nodes={navigationExtensions} activeScreen={activeScreen} collapsed={sidebarContentCollapsed} onNavigate={handleNavigate} />
             </div>

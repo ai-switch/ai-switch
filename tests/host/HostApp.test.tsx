@@ -13,7 +13,7 @@ vi.mock("../../src/components/system/LowDiskSpaceBanner",()=>({LowDiskSpaceBanne
 vi.mock("../../src/screens/VibeScreen",()=>({VibeScreen:()=> <p>Vibe</p>}));
 vi.mock("../../src/screens/UpdatesScreen",()=>({UpdatesScreen:()=> <p>Updates</p>}));
 vi.mock("../../src/saas/admin",()=>({SaasAdmin:()=> <p>SaaS management</p>}));
-vi.mock("../../src/app/screens/CoreScreens",()=>({createCoreScreens:({navigation}:{navigation:{navigate:(s:string)=>void}})=>[{id:"core:PoolGeneral",route:"PoolGeneral",access:{allowed:true},mount:"while-active",render:()=>{state.calls.push("core");return <button onClick={()=>navigation.navigate("SaaS")}>Manage via allowed route</button>;}}]}));
+vi.mock("../../src/app/screens/CoreScreens",()=>({createCoreScreens:({navigation}:{navigation:{navigate:(s:string)=>void}})=>[{id:"core:Suppliers",route:"Suppliers",access:{allowed:true},mount:"while-active",render:()=>{state.calls.push("core");return <button onClick={()=>navigation.navigate("SaaS")}>Manage via allowed route</button>;}}]}));
 beforeEach(()=>{state.calls=[];state.desktop=false;window.localStorage.clear();});
 it("does not mount protected content before auth and clears cache before first protected requests",async()=>{
  const original=QueryClient.prototype.clear;const clear=vi.spyOn(QueryClient.prototype,"clear").mockImplementation(function(this:QueryClient){state.calls.push("clear");original.call(this);});

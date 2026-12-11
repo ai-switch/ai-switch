@@ -15,7 +15,8 @@ import { modalityScreenById, readModalityVisibility, writeModalityVisibility, ty
 import { CodexChannelsScreen } from "../screens/CodexChannelsScreen";
 import { useHostSettingsContributions } from "./settings";
 import { motion } from "motion/react";
-import type { ScreenContribution } from "../app/contributions";
+import type { ScreenContribution, NavigationNode } from "../app/contributions";
+import { useI18n } from "../lib/i18n";
 import { reportFrontendDiagnostic } from "./desktopUi";
 import { WebAuthGate } from "../components/auth/WebAuthGate";
 import { AutoUpdatePrompt } from "../components/updates/AutoUpdatePrompt";
@@ -26,24 +27,31 @@ import { UpdatesScreen } from "../screens/UpdatesScreen";
 import { SaasAdmin, SaasFeatureProvider, SaasSettingsExtension, useSaasFeature, useSaasNavigationContribution } from "../saas";
 
 const queryClient=createQueryClient();
-const screenOrder=[...Object.values(modalityScreenById),"Dashboard","Batches","Providers","Imports","Targets","CryptoTools","OCR","Settings","SaaS","ImageGen","Sessions","Insights","ClientSetup","Updates","Log","MCP","Skills","Stats","RequestLog","Traffic","Gateway","About","Vibe"];
+const screenOrder=[...Object.values(modalityScreenById),"Suppliers","Dashboard","Batches","Providers","Imports","Targets","CryptoTools","OCR","Settings","SaaS","ImageGen","Sessions","Insights","ClientSetup","Updates","Log","MCP","Skills","Stats","RequestLog","Traffic","Gateway","About","Vibe"];
 const canSkipWebAuthGate=()=>isDesktop()||isLocalWebDevRuntime();
 export function HostApp(){return <SaasFeatureProvider><HostContent/></SaasFeatureProvider>;}
 function HostContent(){
+  const {t}=useI18n();
   const {refresh:refreshSaas}=useSaasFeature();
   const saasNavigation=useSaasNavigationContribution();
   const [webReady,setWebReady]=useState(canSkipWebAuthGate);
   const [imageGenerationEnabled,setImageGenerationEnabled]=useState(false);
   const [modalityVisibility,setModalityVisibility]=useState<ModalityVisibility>(readModalityVisibility);
-  const nav=useCoreNavigation({initialScreen:modalityScreenById.general,accountsScreen:modalityScreenById.general,screenOrder,modalityVisibility,imageGenerationEnabled});
+  const nav=useCoreNavigation({initialScreen:"Suppliers",accountsScreen:"Suppliers",screenOrder,modalityVisibility,imageGenerationEnabled});
   const settingsContributions=useHostSettingsContributions({onImageGenerationEnabledChange:setImageGenerationEnabled,pluginSettings:<SaasSettingsExtension onConfigChanged={refreshSaas}/>});
   useEffect(()=>{setWebReady(canSkipWebAuthGate());},[]);
   useEffect(()=>{if(webReady)void refreshSaas();},[webReady,refreshSaas]);
   useEffect(()=>{if(!webReady)return;let active=true;getSettings().then(settings=>{if(active)setImageGenerationEnabled(settings.image_generation_enabled);}).catch(()=>{if(active)setImageGenerationEnabled(false);});return()=>{active=false;};},[webReady]);
   useEffect(()=>{writeModalityVisibility(modalityVisibility);},[modalityVisibility]);
-  const core=createCoreScreens({navigation:nav,imageGenerationEnabled,settingsProps:{contributions:settingsContributions,onOpenFeature:nav.navigate,modalityVisibility,onModalityVisibilityChange:(modality,visible)=>setModalityVisibility(current=>({...current,[modality]:visible}))},
-    renderAccounts:modality=><CodexChannelsScreen hideSegmentTabs modality={modality} onOpenClientSetup={(platform,clientKey)=>nav.openClientSetup({platform,clientKey})} onOpenSessions={nav.openSessions} onOpenTraffic={()=>nav.navigate("Traffic")} onPoolScopeFocusConsumed={nav.handlePoolScopeFocusConsumed} onProviderFilterFocusConsumed={nav.handleProviderFilterFocusConsumed} poolScopeFocus={nav.poolScopeFocus} providerFilterFocus={nav.accountProviderFocus} sidebarCollapsed={nav.sidebarCollapsed}/>,
+  const core=createCoreScreens({navigation:nav,imageGenerationEnabled,includeSuppliers:true,settingsProps:{contributions:settingsContributions,onOpenFeature:nav.navigate,modalityVisibility,onModalityVisibilityChange:(modality,visible)=>setModalityVisibility(current=>({...current,[modality]:visible}))},
+    renderAccounts:modality=><CodexChannelsScreen hideSegmentTabs={modality!==undefined} modality={modality} onOpenClientSetup={(platform,clientKey)=>nav.openClientSetup({platform,clientKey})} onOpenSessions={nav.openSessions} onOpenTraffic={()=>nav.navigate("Traffic")} onPoolScopeFocusConsumed={nav.handlePoolScopeFocusConsumed} onProviderFilterFocusConsumed={nav.handleProviderFilterFocusConsumed} poolScopeFocus={nav.poolScopeFocus} providerFilterFocus={nav.accountProviderFocus} sidebarCollapsed={nav.sidebarCollapsed}/>,
   });
+  // 独立版专属页面作为扩展导航注入，保留可达性而不进入扁平主导航。
+  const standaloneNav:NavigationNode[]=[
+    {kind:"item",id:"standalone:updates",route:"Updates",label:t("nav.updates"),icon:"codex"},
+    {kind:"item",id:"standalone:vibe",route:"Vibe",label:t("layout.switchToVibe"),icon:"codex"},
+  ];
+  const navExtensions:NavigationNode[]=[...(saasNavigation?[saasNavigation]:[]),...standaloneNav];
   const extensions:ScreenContribution[]=[
     {id:"standalone:saas",route:"SaaS",access:{allowed:true},mount:"while-active",render:()=> <SaasAdmin onConfigChanged={()=>void refreshSaas()}/>},
     {id:"standalone:updates",route:"Updates",access:{allowed:true},mount:"while-active",render:()=> <UpdatesScreen/>},
@@ -59,7 +67,7 @@ function HostContent(){
         onScreenError={()=>reportFrontendDiagnostic("screen-render")}
         renderUnknown={route=><div className="rounded-2xl border border-stone-200 bg-white/80 p-5 text-sm text-stone-500 shadow-sm">{route}</div>}
         renderPersistent={(_entry,active,content)=><motion.div aria-hidden={!active} className={active?"vibe-host":"vibe-host vibe-host--inactive"} animate={active?{opacity:1,scale:1}:{opacity:0,scale:0.985}} initial={{opacity:0,scale:0.985}} transition={{duration:0.3,ease:[0.22,1,0.36,1]}}>{content}</motion.div>}
-        renderFrame={content=><AppLayout activeScreen={nav.screen} onNavigate={nav.navigate} onOpenVibe={()=>nav.navigate("Vibe")} onToggleSidebar={nav.toggleSidebar} sidebarCollapsed={nav.sidebarCollapsed} modalityVisibility={modalityVisibility} onModalityVisibilityChange={setModalityVisibility} imageGenerationEnabled={imageGenerationEnabled} navigationExtensions={saasNavigation?[saasNavigation]:[]}>{content}</AppLayout>}/>
+        renderFrame={content=><AppLayout activeScreen={nav.screen} onNavigate={nav.navigate} onToggleSidebar={nav.toggleSidebar} sidebarCollapsed={nav.sidebarCollapsed} navigationExtensions={navExtensions} onOpenVibe={()=>nav.navigate("Vibe")} modalityVisibility={modalityVisibility} onModalityVisibilityChange={setModalityVisibility} imageGenerationEnabled={imageGenerationEnabled}>{content}</AppLayout>}/>
     </>}
   </MotionProvider></I18nProvider></QueryClientProvider>;
 }

@@ -378,24 +378,20 @@ describe("VibeScreen", () => {
     expect(createTerminalSession).not.toHaveBeenCalled();
   });
 
-  it("routes account modalities from the sidebar without keeping platform tabs", async () => {
+  it("uses one unified suppliers entry with modality tabs instead of per-modality sidebar routes", async () => {
     window.localStorage.setItem("ai-switch.agent-visibility", JSON.stringify({ codex: false }));
     render(<App />);
-    expect(await screen.findByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
-    expect(screen.queryByRole("tablist", { name: "Channel type" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Video" }));
-    expect(screen.getByRole("button", { name: "Video" })).toHaveAttribute("aria-current", "page");
-    await userEvent.click(screen.getByRole("button", { name: "Audio" }));
-    expect(screen.getByRole("button", { name: "Audio" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("button", { name: "Video" })).not.toHaveAttribute("aria-current");
-    await userEvent.click(screen.getByRole("button", { name: "Vectors" }));
-    expect(await screen.findByText(/embedding.*not available/i)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Vectors" })).toHaveAttribute("aria-current", "page");
-    await userEvent.click(screen.getByRole("button", { name: "Modality display options" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Show Vectors" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page"));
-    expect(screen.queryByRole("button", { name: "Vectors" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Agent display options" })).not.toBeInTheDocument();
+    // 与 OT 插件一致：侧栏只有统一的“供应商”入口，不再逐模态列出。
+    expect(screen.getByRole("button", { name: "Suppliers" })).toBeInTheDocument();
+    for (const name of ["通用", "图片", "视频", "音频", "向量"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("button", { name: "Modality display options" })).not.toBeInTheDocument();
+    // 模态切换保留在供应商页的分段器内。
+    const tabs = screen.getByRole("tablist", { name: "Channel type" });
+    expect(within(tabs).getByRole("tab", { name: "General" })).toBeInTheDocument();
+    await userEvent.click(within(tabs).getByRole("tab", { name: "Video" }));
+    expect(within(tabs).getByRole("tab", { name: "Video" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("opens Vibe from the app navigation", async () => {
@@ -409,7 +405,7 @@ describe("VibeScreen", () => {
     expect(screen.queryByText("Agent accounts placeholder")).not.toBeInTheDocument();
   });
 
-  it("loads persisted image generation visibility for the app navigation", async () => {
+  it("loads image generation setting and exposes it under the Other nav group", async () => {
     vi.mocked(getSettings).mockResolvedValue({
       ...settingsFixture,
       image_generation_enabled: true,
@@ -418,7 +414,9 @@ describe("VibeScreen", () => {
     render(<App />);
 
     await waitFor(() => expect(getSettings).toHaveBeenCalledTimes(1));
-    expect(await screen.findByRole("button", { name: "Image Studio" })).toBeInTheDocument();
+    // 生图入口与 OT 插件一致，归入“其它”折叠组（中文界面为“其它”）。
+    await userEvent.click(screen.getByRole("button", { name: "Other" }));
+    expect(screen.getByRole("button", { name: "Image Studio" })).toBeInTheDocument();
   });
 
   it("keeps Vibe terminals alive when switching back to the default mode", async () => {
