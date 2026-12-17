@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "response-transform-example",
+  "version": "1.0.0",
+  "name": "响应内容转换示例",
+  "description": "演示 onResponse 对 JSON 响应进行最小、可见的字段清理。",
+  "author": "AI Switch",
+  "license": "MIT",
+  "contributes": {
+    "middleware": {
+      "file": "middleware.js",
+      "descriptor": {
+        "id": "response-transform-example",
+        "name": "响应内容转换示例",
+        "description": "移除 JSON 响应顶层的 debug 字段，其他字段保持不变。",
+        "lane": "response",
+        "kind": "transform",
+        "stage": "response",
+        "api_version": 1,
+        "defaults": {},
+        "config_fields": [],
+        "hooks": ["onResponse"],
+        "capabilities": ["response.transform"]
+      }
+    }
+  }
+}

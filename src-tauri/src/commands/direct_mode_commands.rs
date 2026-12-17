@@ -1,9 +1,7 @@
 use crate::app_state::AppState;
 use crate::error::ApiError;
-use crate::database::repositories::route_credential_repository::RouteCredentialRepository;
 use crate::models::direct_mode::{DirectModeStatus, DirectModeTarget};
 use crate::services::direct_mode_service::DirectModeService;
-use crate::services::direct_mode_targets::targets_for;
 use tauri::State;
 
 #[tauri::command]
@@ -22,29 +20,25 @@ pub async fn get_client_direct_targets(
     state: State<'_, AppState>,
     credential_id: String,
 ) -> Result<Vec<DirectModeTarget>, ApiError> {
-    let credential = RouteCredentialRepository::get(&state.pool, &credential_id)
+    DirectModeService::targets(&state.pool, &credential_id)
         .await
-        .map_err(ApiError::from)?;
-    Ok(targets_for(&credential.kind, &credential.provider, &credential.config_json))
+        .map_err(ApiError::from)
 }
 
 #[tauri::command]
 pub async fn enable_client_direct_mode(
     state: State<'_, AppState>,
     credential_id: String,
-    client_key: Option<String>,
-    platform: Option<String>,
+    client_key: String,
+    platform: String,
 ) -> Result<DirectModeStatus, ApiError> {
-    let target = match (client_key.as_deref(), platform.as_deref()) {
-        (Some(client), Some(platform)) => Some((client, platform)),
-        _ => None,
-    };
-    DirectModeService::enable_for_target(
+    DirectModeService::enable(
         &state.paths,
         &state.pool,
         &state.config_writes,
         &credential_id,
-        target,
+        &client_key,
+        &platform,
     )
     .await
     .map_err(ApiError::from)

@@ -31,6 +31,8 @@ export const CODEX_REASONING_LEVEL_OPTIONS = [
 const CODEX_BASELINE_REASONING_PROFILES: Record<string, readonly string[]> = {
   "gpt-6-astra": ["low", "medium", "high", "xhigh", "max", "ultra"],
   "gpt-6.1-sol": ["low", "medium", "high", "xhigh", "max"],
+  "gpt-6.2-astra": ["low", "medium", "high", "xhigh", "max"],
+  "gpt-6.2-sol": ["low", "medium", "high", "xhigh", "max"],
   "gpt-5.6-sol": ["low", "medium", "high", "xhigh", "max", "ultra"],
   "gpt-5.6-terra": ["low", "medium", "high", "xhigh", "max", "ultra"],
   "gpt-5.6-luna": ["low", "medium", "high", "xhigh", "max"],
@@ -224,6 +226,8 @@ export const CODEX_ONE_M_UPSTREAM_PREFIXES = [
 const CODEX_BASELINE_CONTEXT_WINDOWS: Record<string, number> = {
   "gpt-6-astra": 1_050_000,
   "gpt-6.1-sol": CODEX_ONE_M_CONTEXT_WINDOW,
+  "gpt-6.2-astra": CODEX_ONE_M_CONTEXT_WINDOW,
+  "gpt-6.2-sol": CODEX_ONE_M_CONTEXT_WINDOW,
   "gpt-5.6-sol": 272_000,
   "gpt-5.6-terra": 272_000,
   "gpt-5.6-luna": 272_000,

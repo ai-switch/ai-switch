@@ -168,7 +168,7 @@ fn pii_test_request(text: &str) -> BuiltUpstreamRequest {
 }
 
 #[tokio::test]
-async fn pii_model_unavailable_keeps_rules_and_never_downloads_in_request() {
+async fn pii_model_unavailable_blocks_before_forwarding_and_never_downloads() {
     let temp = tempfile::tempdir().unwrap();
     let paths = crate::paths::AppPaths::from_data_dir(temp.path().into());
     let model =
@@ -182,23 +182,24 @@ async fn pii_model_unavailable_keeps_rules_and_never_downloads_in_request() {
             ..Default::default()
         },
     );
+    for enabled in [true, false] {
+        settings.write().unwrap().enabled = enabled;
+        let mut request = pii_test_request("hello 张三 person@example.com");
+        let err = apply_global_privacy(&mut request, &settings, None)
+            .await
+            .expect_err("an explicitly enabled detector must never silently fail open");
+        assert!(err.starts_with("route_proxy.pii_detection_failed"), "{err}");
+        assert!(!err.contains("张三") && !err.contains("person@example.com"));
+        assert!(!paths.data_dir.join("pii-model").exists());
+    }
+    settings.write().unwrap().model = None;
+    settings.write().unwrap().enabled = true;
     let mut request = pii_test_request("hello 张三 person@example.com");
     apply_global_privacy(&mut request, &settings, None)
         .await
         .unwrap();
     assert!(!String::from_utf8_lossy(&request.body).contains("person@example.com"));
     assert!(String::from_utf8_lossy(&request.body).contains("张三"));
-    assert!(!paths.data_dir.join("pii-model").exists());
-    settings.write().unwrap().enabled = false;
-    let mut request = pii_test_request("hello 张三 person@example.com");
-    let before = request.body.clone();
-    apply_global_privacy(&mut request, &settings, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        request.body, before,
-        "failure must not turn disabled regex rules back on"
-    );
 }
 
 #[tokio::test]

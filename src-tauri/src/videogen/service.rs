@@ -838,6 +838,7 @@ mod tests {
         route_proxy: crate::services::route_proxy_service::RouteProxyRuntimeState,
     ) -> AppState {
         AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(
                 std::env::temp_dir().join(format!("ai-switch-videogen-test-{}", Uuid::new_v4())),
             ),

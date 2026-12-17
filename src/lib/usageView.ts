@@ -10,6 +10,7 @@ export const periods = [
   { key: "month", label: "本月" },
   { key: "30d", label: "30d" },
   { key: "all", label: "累计" },
+  { key: "custom", label: "自定义" },
 ] as const;
 
 export type Period = (typeof periods)[number]["key"];
@@ -24,7 +25,7 @@ export const usageRefreshMs = 30_000;
 
 export const usagePageSize = 20;
 
-export function periodSince(period: Period, now = new Date()) {
+export function periodSince(period: Period, customSince = "", now = new Date()) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   switch (period) {
     case "today": {
@@ -55,6 +56,9 @@ export function periodSince(period: Period, now = new Date()) {
     }
     case "all": {
       return null;
+    }
+    case "custom": {
+      return customSince ? new Date(customSince).toISOString() : null;
     }
   }
 }

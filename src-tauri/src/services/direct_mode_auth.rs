@@ -1,9 +1,11 @@
 //! 直连配置的纯生成器；不读取用户真实登录，不把解析输入带进错误信息。
 use crate::config_writer::hash_bytes;
 use crate::error::AppError;
-use crate::models::route_credential::CLAUDE_MODEL_SLOTS;
-use serde_json::{json, Map, Value};
-use toml_edit::{value, Document, Item, Table};
+use crate::models::route_credential::{
+    CLAUDE_MODEL_SLOTS, CLAUDE_SUBAGENT_MODEL_ALIAS, FALLBACK_MODEL_ALIAS,
+};
+use serde_json::{Map, Value, json};
+use toml_edit::{Document, Item, Table, value};
 
 pub(crate) struct RenderedDirectProfile {
     pub config: Vec<u8>,
@@ -84,6 +86,20 @@ fn upstream_model(config: &Value) -> Option<String> {
                 .find_map(|row| text(row, "to").filter(|s| *s != "*").map(str::to_string))
         })
         .or_else(|| text(config, "model").map(str::to_string))
+}
+
+fn mapped_upstream_model(config: &Value, alias: &str) -> Option<(String, Option<String>)> {
+    config
+        .get("model_mappings")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|row| row.get("enabled").and_then(Value::as_bool) != Some(false))
+        .find(|row| text(row, "from") == Some(alias))
+        .and_then(|row| {
+            let model = text(row, "to").filter(|value| *value != "*")?;
+            let label = text(row, "label").map(str::to_string);
+            Some((model.to_string(), label))
+        })
 }
 
 // Claude SDK 自行追加 /v1/messages；账号地址若已带 /v1，先去掉重复版本段。
@@ -187,6 +203,180 @@ fn expiry_millis(secret: &Value, config: &Value) -> Result<i64, AppError> {
         })
 }
 
+pub(crate) fn grok_auth_scope(secret: &Value, config: &Value) -> Result<String, AppError> {
+    let client_id = metadata(secret, config, &["client_id", "oidc_client_id"])
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 256
+                && !value.chars().any(char::is_control)
+                && !value.chars().any(char::is_whitespace)
+        })
+        .ok_or_else(|| {
+            failure(
+                "direct_mode.missing_credentials",
+                "Grok 官方凭据缺少有效客户端 ID。",
+            )
+        })?;
+    Ok(format!("https://auth.x.ai::{client_id}"))
+}
+
+fn render_native_oauth_client(
+    platform: &str,
+    secret: &Value,
+    config: &Value,
+    existing: Option<&[u8]>,
+    existing_auth: Option<&[u8]>,
+) -> Result<RenderedDirectProfile, AppError> {
+    let mut settings = object(existing)?;
+    let root = settings.as_object_mut().expect("object");
+    let env = root
+        .entry("env")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| {
+            failure(
+                "direct_mode.invalid_config",
+                "客户端 env 必须是对象，未覆盖原文件。",
+            )
+        })?;
+    let managed_env: &[&str] = if platform == "gemini_cli" {
+        &[
+            "GEMINI_API_KEY",
+            "GEMINI_API_BASE_URL",
+            "GOOGLE_GEMINI_BASE_URL",
+            "AI_SWITCH_ROUTE_PROXY",
+            "AI_SWITCH_ROUTE_PROXY_API_KEY",
+        ]
+    } else {
+        &[
+            "XAI_API_KEY",
+            "XAI_API_BASE_URL",
+            "GROK_API_BASE_URL",
+            "AI_SWITCH_ROUTE_PROXY",
+            "AI_SWITCH_ROUTE_PROXY_API_KEY",
+        ]
+    };
+    for key in managed_env {
+        env.remove(*key);
+    }
+    if let Some(ai_switch) = root.get_mut("aiSwitch").and_then(Value::as_object_mut) {
+        ai_switch.remove("routeProxy");
+        if ai_switch.is_empty() {
+            root.remove("aiSwitch");
+        }
+    }
+
+    let mut auth = object(existing_auth)?;
+    if platform == "gemini_cli" {
+        let selected_type = root
+            .entry("security")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| failure("direct_mode.invalid_config", "Gemini security 必须是对象。"))?
+            .entry("auth")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                failure(
+                    "direct_mode.invalid_config",
+                    "Gemini security.auth 必须是对象。",
+                )
+            })?;
+        selected_type.insert("selectedType".into(), json!("oauth-personal"));
+
+        // Gemini CLI's OAuth credential file is the flat token response itself.
+        // Keep its native shape and any non-token values already present.
+        auth = if let Some(raw) = config.get("raw").and_then(Value::as_object) {
+            Value::Object(raw.clone())
+        } else {
+            auth
+        };
+        let auth = auth.as_object_mut().ok_or_else(|| {
+            failure(
+                "direct_mode.invalid_config",
+                "Gemini 凭据必须是 JSON 对象。",
+            )
+        })?;
+        auth.insert(
+            "access_token".into(),
+            json!(required(secret, "access_token")?),
+        );
+        auth.insert(
+            "refresh_token".into(),
+            json!(required(secret, "refresh_token")?),
+        );
+        for key in ["id_token", "token_type", "scope"] {
+            if let Some(value) = metadata(secret, config, &[key]) {
+                auth.insert(key.into(), value.clone());
+            }
+        }
+        let expiry = metadata(secret, config, &["expiry_date"])
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            })
+            .or_else(|| {
+                metadata(secret, config, &["expired"])
+                    .and_then(Value::as_str)
+                    .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.timestamp_millis())
+            })
+            .filter(|expiry| *expiry > 0)
+            .ok_or_else(|| {
+                failure(
+                    "direct_mode.missing_credentials",
+                    "Gemini 官方凭据缺少有效 expiry_date。",
+                )
+            })?;
+        auth.insert("expiry_date".into(), json!(expiry));
+    } else {
+        let scope = grok_auth_scope(secret, config)?;
+        let mut store = object(existing_auth)?;
+        let entry = store
+            .as_object_mut()
+            .expect("object")
+            .entry(scope.clone())
+            .or_insert_with(|| json!({}));
+        let entry = entry
+            .as_object_mut()
+            .ok_or_else(|| failure("direct_mode.invalid_config", "Grok OAuth 条目必须是对象。"))?;
+        entry.insert("auth_mode".into(), json!("oidc"));
+        entry.insert("create_time".into(), json!(chrono::Utc::now().to_rfc3339()));
+        entry.insert("key".into(), json!(required(secret, "access_token")?));
+        entry.insert(
+            "refresh_token".into(),
+            json!(required(secret, "refresh_token")?),
+        );
+        entry.insert("user_id".into(), json!(required(secret, "account_id")?));
+        entry.insert("oidc_issuer".into(), json!("https://auth.x.ai"));
+        entry.insert(
+            "oidc_client_id".into(),
+            json!(scope.rsplit("::").next().unwrap_or_default()),
+        );
+        if let Some(email) = text(secret, "email") {
+            entry.insert("email".into(), json!(email));
+        }
+        if let Some(expiry) = metadata(secret, config, &["expired", "expires_at"]) {
+            if let Some(expiry) = expiry.as_str() {
+                entry.insert("expires_at".into(), json!(expiry));
+            }
+        }
+        for key in ["principal_type", "principal_id"] {
+            if let Some(value) = metadata(secret, config, &[key]) {
+                entry.insert(key.into(), value.clone());
+            }
+        }
+        auth = store;
+    }
+    Ok(RenderedDirectProfile {
+        config: bytes(&settings),
+        auth: bytes(&auth),
+    })
+}
+
 pub(crate) fn render(
     platform: &str,
     kind: &str,
@@ -195,7 +385,18 @@ pub(crate) fn render(
     existing: Option<&[u8]>,
     existing_auth: Option<&[u8]>,
 ) -> Result<RenderedDirectProfile, AppError> {
-    // platform 实参是直连客户端 key（"codex" / "claude_code"）。
+    // platform 实参是直连客户端 key。
+    if matches!(platform, "gemini_cli" | "grok") {
+        if kind != "official" {
+            return Err(failure(
+                "direct_mode.unsupported",
+                "该客户端仅支持官方 OAuth 账号的认证注入。",
+            ));
+        }
+        let secret = object(Some(secret.as_bytes()))?;
+        let config = object(Some(config.as_bytes()))?;
+        return render_native_oauth_client(platform, &secret, &config, existing, existing_auth);
+    }
     if !matches!(platform, "codex" | "claude_code") || !matches!(kind, "api" | "official") {
         return Err(failure(
             "direct_mode.unsupported",
@@ -213,7 +414,10 @@ pub(crate) fn render(
         let supported = (platform == "codex" && dialect == "openai-responses")
             || (platform == "claude_code" && dialect == "anthropic");
         if !supported {
-            return Err(failure("direct_mode.unsupported_protocol", "该账号协议不能被此客户端直接使用，请改用算力池精确模式（Codex 需要 Responses，Claude 需要 Anthropic）。"));
+            return Err(failure(
+                "direct_mode.unsupported_protocol",
+                "该账号协议不能被此客户端直接使用，请改用算力池精确模式（Codex 需要 Responses，Claude 需要 Anthropic）。",
+            ));
         }
     }
     let base_url = if kind == "api" {
@@ -348,8 +552,21 @@ pub(crate) fn render(
             "ANTHROPIC_BASE_URL".into(),
             json!(claude_api_base(base_url.expect("api URL"))),
         );
-        if let Some(model) = upstream_model(&config) {
+        if let Some((model, _)) = mapped_upstream_model(&config, FALLBACK_MODEL_ALIAS)
+            .or_else(|| upstream_model(&config).map(|model| (model, None)))
+        {
             env.insert("ANTHROPIC_MODEL".into(), json!(model));
+        }
+        if let Some((model, _)) = mapped_upstream_model(&config, CLAUDE_SUBAGENT_MODEL_ALIAS) {
+            env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), json!(model));
+        }
+        for slot in CLAUDE_MODEL_SLOTS {
+            if let Some((model, label)) = mapped_upstream_model(&config, slot.alias) {
+                env.insert(slot.model_env_key.into(), json!(model));
+                if let Some(label) = label {
+                    env.insert(slot.name_env_key.into(), json!(label));
+                }
+            }
         }
         if let Some(headers) = config
             .get("headers")
@@ -413,6 +630,49 @@ pub(crate) fn render(
         config: bytes(&settings),
         auth: bytes(&auth),
     })
+}
+
+pub(crate) fn clean_native_oauth_settings(
+    platform: &str,
+    existing: Option<&[u8]>,
+) -> Result<Value, AppError> {
+    let mut root = object(existing)?;
+    let root_obj = root.as_object_mut().expect("object");
+    if let Some(env) = root_obj.get_mut("env") {
+        let env = env.as_object_mut().ok_or_else(|| {
+            failure(
+                "direct_mode.invalid_config",
+                "客户端 env 必须是对象，未覆盖原文件。",
+            )
+        })?;
+        let managed: &[&str] = if platform == "gemini_cli" {
+            &[
+                "GEMINI_API_KEY",
+                "GEMINI_API_BASE_URL",
+                "GOOGLE_GEMINI_BASE_URL",
+                "AI_SWITCH_ROUTE_PROXY",
+                "AI_SWITCH_ROUTE_PROXY_API_KEY",
+            ]
+        } else {
+            &[
+                "XAI_API_KEY",
+                "XAI_API_BASE_URL",
+                "GROK_API_BASE_URL",
+                "AI_SWITCH_ROUTE_PROXY",
+                "AI_SWITCH_ROUTE_PROXY_API_KEY",
+            ]
+        };
+        for key in managed {
+            env.remove(*key);
+        }
+    }
+    if let Some(ai_switch) = root_obj.get_mut("aiSwitch").and_then(Value::as_object_mut) {
+        ai_switch.remove("routeProxy");
+        if ai_switch.is_empty() {
+            root_obj.remove("aiSwitch");
+        }
+    }
+    Ok(root)
 }
 
 /// 仅比较直连管理的字段，用户调整权限/MCP 不会被误判成切换账号。
@@ -657,4 +917,106 @@ mod review_tests {
             clean_claude_settings(Some(json!({"env":env}).to_string().as_bytes())).unwrap();
         assert_eq!(result["env"], json!({"EDITOR":"vim"}));
     }
+    #[test]
+    fn claude_api_resolves_each_role_slot_to_this_accounts_upstream_models() {
+        let config = json!({
+            "base_url": "https://upstream.example/v1",
+            "interface_format": "anthropic",
+            "model_mappings": [
+                {"from":"claude-sonnet-alias", "to":"vendor-sonnet", "label":"Vendor Sonnet"},
+                {"from":"claude-subagent", "to":"vendor-subagent"},
+                {"from":"claude-model", "to":"vendor-default"}
+            ]
+        });
+        let result = render(
+            "claude_code",
+            "api",
+            r#"{"api_key":"test-key"}"#,
+            &config.to_string(),
+            None,
+            None,
+        )
+        .unwrap();
+        let settings: Value = serde_json::from_slice(&result.config).unwrap();
+        let env = &settings["env"];
+
+        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "vendor-sonnet");
+        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL_NAME"], "Vendor Sonnet");
+        assert_eq!(env["CLAUDE_CODE_SUBAGENT_MODEL"], "vendor-subagent");
+        assert_eq!(env["ANTHROPIC_MODEL"], "vendor-default");
+        assert!(env.get("ANTHROPIC_DEFAULT_OPUS_MODEL").is_none());
+        assert!(env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME").is_none());
+    }
+
+    #[test]
+    fn claude_official_does_not_synthesize_api_model_slots() {
+        let secret = json!({"access_token":"at", "refresh_token":"rt"});
+        let config = json!({
+            "expired":"2099-01-01T00:00:00Z",
+            "raw":{"scopes":["user:inference"],"subscriptionType":"max"},
+            "model_mappings":[{"from":"claude-sonnet-alias","to":"vendor-sonnet"}]
+        });
+        let result = render(
+            "claude_code",
+            "official",
+            &secret.to_string(),
+            &config.to_string(),
+            None,
+            None,
+        )
+        .unwrap();
+        let settings: Value = serde_json::from_slice(&result.config).unwrap();
+        for slot in CLAUDE_MODEL_SLOTS {
+            assert!(settings["env"].get(slot.model_env_key).is_none());
+            assert!(settings["env"].get(slot.name_env_key).is_none());
+        }
+        assert!(settings["env"].get("CLAUDE_CODE_SUBAGENT_MODEL").is_none());
+        assert!(settings["env"].get("ANTHROPIC_MODEL").is_none());
+        let auth: Value = serde_json::from_slice(&result.auth).unwrap();
+        assert_eq!(auth["claudeAiOauth"]["accessToken"], "at");
+    }
+
+    #[test]
+    fn grok_official_builds_a_native_scoped_oauth_store_and_cleans_route_overrides() {
+        let secret = json!({
+            "access_token":"grok-access",
+            "refresh_token":"grok-refresh",
+            "account_id":"grok-user",
+            "email":"grok@example.test"
+        });
+        let config = json!({
+            "client_id":"grok-client-id",
+            "expired":"2099-01-01T00:00:00Z",
+            "principal_type":"Team",
+            "principal_id":"team-1"
+        });
+        let rendered = render(
+            "grok",
+            "official",
+            &secret.to_string(),
+            &config.to_string(),
+            Some(br#"{"env":{"XAI_API_KEY":"route","XAI_API_BASE_URL":"http://127.0.0.1:19527","EDITOR":"vim"},"aiSwitch":{"routeProxy":{"enabled":true},"userPreference":true}}"#),
+            Some(br#"{"other":{"keep":true}}"#),
+        )
+        .unwrap();
+        let settings: Value = serde_json::from_slice(&rendered.config).unwrap();
+        assert!(settings["env"].get("XAI_API_KEY").is_none());
+        assert!(settings["env"].get("XAI_API_BASE_URL").is_none());
+        assert_eq!(settings["env"]["EDITOR"], "vim");
+        assert_eq!(settings["aiSwitch"]["userPreference"], true);
+        assert!(settings["aiSwitch"].get("routeProxy").is_none());
+
+        let auth: Value = serde_json::from_slice(&rendered.auth).unwrap();
+        let entry = &auth["https://auth.x.ai::grok-client-id"];
+        assert_eq!(entry["auth_mode"], "oidc");
+        assert_eq!(entry["key"], "grok-access");
+        assert_eq!(entry["refresh_token"], "grok-refresh");
+        assert_eq!(entry["user_id"], "grok-user");
+        assert_eq!(entry["oidc_issuer"], "https://auth.x.ai");
+        assert_eq!(entry["oidc_client_id"], "grok-client-id");
+        assert_eq!(entry["principal_type"], "Team");
+        assert_eq!(entry["principal_id"], "team-1");
+        assert_eq!(auth["other"]["keep"], true);
+    }
+
 }

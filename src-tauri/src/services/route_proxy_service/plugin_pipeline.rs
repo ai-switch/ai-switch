@@ -395,7 +395,7 @@ fn has_account_plugin_stage(config: &str, stage: &str) -> bool {
                 .iter()
                 .filter(|entry| entry.enabled)
                 .any(|entry| {
-                    crate::services::builtin_plugins::get(&entry.id).is_some_and(|d| {
+                    crate::services::plugin_middleware::descriptor(&entry.id).is_some_and(|d| {
                         d.stage == stage
                             || d.stages
                                 .is_some_and(|stages| stages.iter().any(|s| s == stage))
@@ -404,7 +404,7 @@ fn has_account_plugin_stage(config: &str, stage: &str) -> bool {
     })
 }
 
-fn plugin_failure_event(
+pub(super) fn plugin_failure_event(
     status: Option<u16>,
     body: Option<&[u8]>,
     transport: bool,
@@ -473,34 +473,6 @@ fn constrain_plugin_failure_policy(
         policy.failover_enabled = false;
     }
     Some(action)
-}
-
-fn account_plugin_health_policy(
-    credential: &SelectedCredential,
-    status: Option<u16>,
-    body: Option<&[u8]>,
-    message: &str,
-) -> Option<RouteCredentialFailurePolicy> {
-    let pipeline = explicit_plugin_pipeline(&credential.config_json)?;
-    let mut event = plugin_failure_event(status, body, body.is_none(), "account_failure");
-    if event["message"].is_null() {
-        event["message"] = json!(message);
-    }
-    let (_, action) =
-        crate::services::plugin_middleware::failure_actions(&pipeline, &event, &json!({}))
-            .into_iter()
-            .find(|(_, action)| action["type"] == "account.failure")?;
-    let mut policy = crate::services::builtin_plugins::effective_policy(&credential.config_json);
-    policy.cooldown_enabled = action["cooldown_seconds"].is_u64();
-    if let Some(seconds) = action["cooldown_seconds"].as_u64() {
-        policy.cooldown_seconds = seconds.try_into().ok()?;
-    }
-    policy.error_status_enabled = action["error_status_enabled"].as_bool().unwrap_or(false);
-    if let Some(threshold) = action["threshold"].as_u64() {
-        policy.semantic_error_threshold = threshold.try_into().ok()?;
-    }
-    policy.validate().ok()?;
-    Some(policy)
 }
 
 fn plugin_failure_class(action: Option<&Value>, fallback: RouteFailureClass) -> RouteFailureClass {

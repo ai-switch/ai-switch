@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   cancelPiiModelDownload,
   deletePiiModel,
@@ -8,150 +8,197 @@ import {
 } from "../../lib/api/client";
 import type { AppSettings, PiiModelStatusView } from "../../lib/api/types";
 
-export function PiiModelSettings({ settings, onSave }: {
-  settings?: AppSettings; onSave?: (settings: Partial<AppSettings>) => Promise<unknown>;
-} = {}) {
-  const [status, setStatus] = useState<PiiModelStatusView | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [thresholdDraft, setThresholdDraft] = useState<string | null>(null);
-  const [mirrorDraft, setMirrorDraft] = useState<string | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${bytes.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
 
-  useEffect(() => {
-    let active = true;
-    getPiiModelStatus()
-      .then((value) => {
-        if (active) setStatus(value);
-      })
-      .catch(() => {
-        if (active) { setStatus(null); setNotice("无法读取模型状态，请稍后重试。"); }
-      });
-    return () => {
-      active = false;
-    };
+function validMirror(value: string) {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
+      && !value.includes("?") && !value.includes("#");
+  } catch {
+    return false;
+  }
+}
+
+const buttonClass = "rounded-xl border bg-white px-3 py-2 text-[12px] font-semibold motion-control disabled:opacity-40";
+
+type Notice = { error?: boolean; text: string };
+
+type Props = {
+  settings?: AppSettings;
+  onSave?: (settings: Partial<AppSettings>) => Promise<unknown>;
+};
+
+export function PiiModelSettings({ settings, onSave }: Props = {}) {
+  const [status, setStatus] = useState<PiiModelStatusView | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [thresholdDraft, setThresholdDraft] = useState<number | null>(null);
+  const [mirrorDraft, setMirrorDraft] = useState<string | null>(null);
+  const readId = useRef(0);
+  const actionId = useRef(0);
+  const download = status?.download;
+  const progress = typeof download === "object" && "downloading" in download ? download.downloading : null;
+  const downloading = starting || progress !== null;
+  const ready = status?.file_state === "ready";
+  const locked = busy || downloading;
+  const mirror = mirrorDraft ?? settings?.pii_model_mirror_base_url ?? "";
+  const threshold = thresholdDraft ?? settings?.pii_model_threshold_percent ?? 80;
+
+  const refresh = useCallback(async () => {
+    const id = ++readId.current;
+    try {
+      const next = await getPiiModelStatus();
+      if (id !== readId.current) return;
+      setStatus(next);
+      setReadFailed(false);
+    } catch {
+      if (id === readId.current) setReadFailed(true);
+    }
   }, []);
 
   useEffect(() => {
-    if (!downloading && !(status?.download && typeof status.download === "object" && "downloading" in status.download)) return;
-    let active = true;
-    const timer = window.setInterval(() => {
-      void getPiiModelStatus().then((value) => { if (active) setStatus(value); }).catch(() => {});
-    }, 750);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [downloading, status?.download]);
+    void refresh();
+    return () => { readId.current++; actionId.current++; };
+  }, [refresh]);
 
-  async function run(action: () => Promise<unknown>) {
-    setBusy(true);
+  // Both desktop and Web await the entire download. Poll even when another window started it.
+  useEffect(() => {
+    let active = true;
+    const schedule = () => window.setTimeout(async () => {
+      await refresh();
+      if (active) timer = schedule();
+    }, downloading ? 750 : 5000);
+    let timer = schedule();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [downloading, refresh]);
+
+  async function run(action: () => Promise<unknown>, success: string, failure: string, isDownload = false) {
+    // A later cancel owns the notice, even if the original blocking call rejects afterwards.
+    const id = ++actionId.current;
+    const setPending = isDownload ? setStarting : setBusy;
+    setPending(true);
     setNotice(null);
     try {
       await action();
-      const next = await getPiiModelStatus();
-      if (mounted.current) setStatus(next);
+      if (id === actionId.current) setNotice({ text: success });
     } catch {
-      if (mounted.current) setNotice("操作失败，请检查模型状态后重试。");
+      if (id === actionId.current) setNotice({ error: true, text: failure });
     } finally {
-      if (mounted.current) setBusy(false);
+      setPending(false);
+      if (id === actionId.current || isDownload) void refresh();
     }
   }
 
+  function checkMirror() {
+    if (validMirror(mirror.trim())) return true;
+    setNotice({ error: true, text: "模型镜像必须为不含凭据、查询或片段的 HTTP(S) 地址。" });
+    return false;
+  }
+
+  const percent = progress && progress.total > 0 ? Math.min(100, Math.round(progress.bytes * 100 / progress.total)) : null;
+  const failed = typeof download === "object" && "failed" in download;
+  const degraded = status?.last_error || status?.runtime_state === "degraded";
   return (
-    <section aria-label="隐私脱敏模型" className="space-y-2 rounded-2xl border border-stone-200 bg-white/82 p-4 shadow-sm">
-      <h2 className="text-[15px] font-semibold text-stone-950">隐私脱敏模型（可选）</h2>
-      <p className="text-[12px] text-stone-500" role="status">
-        {status?.message ?? "正在读取模型状态…"}
-      </p>
-      {status?.download && typeof status.download === "object" && "downloading" in status.download ? (
-        <p className="text-[11px] text-stone-400">
-          下载中：{status.download.downloading.bytes} / {status.download.downloading.total}
+    <section aria-label="隐私脱敏模型" className="mt-4 space-y-3 border-t border-stone-200 pt-4">
+      <div>
+        <h3 className="text-[13px] font-semibold text-stone-950">本地 PII 模型（可选）</h3>
+        <p className="mt-1 text-[11px] leading-5 text-stone-500">
+          AstrLink Guard int8 在本地使用 CPU 识别中英文姓名和地址。可独立启用，也可与密钥、邮箱等规则一起使用。启用不会自动下载。
         </p>
-      ) : null}
-      {notice ? (
-        <p className="text-[11px] text-red-600" role="alert">
-          {notice}
-        </p>
-      ) : null}
-      {settings && onSave ? <div className="space-y-2">
-        <label className="flex items-center gap-2 text-[12px]">
-          <input type="checkbox" checked={settings.pii_model_enabled ?? false} disabled={busy}
-            onChange={(event) => { void run(() => onSave({ pii_model_enabled: event.target.checked })); }} />
-          启用本地 PII 模型识别
-        </label>
-        <p className="text-[11px] text-stone-500">仅在本地处理文本；缺少模型或推理失败时保留已有规则脱敏，不会自动下载。</p>
-        <label className="block text-[12px]">PII 识别置信度（%）
-          <input type="number" min={50} max={99} step={1} className="ml-2 w-20 rounded border px-2 py-1"
-            value={thresholdDraft ?? String(settings.pii_model_threshold_percent ?? 80)} disabled={busy}
-            onChange={(event) => setThresholdDraft(event.target.value)} />
-        </label>
-        <label className="block text-[12px]">PII 模型下载镜像
-          <input type="text" className="mt-1 block w-full rounded border px-2 py-1" placeholder="留空使用官方源"
-            value={mirrorDraft ?? settings.pii_model_mirror_base_url ?? ""} disabled={busy}
-            onChange={(event) => setMirrorDraft(event.target.value)} />
-        </label>
-        <button type="button" disabled={busy} className="rounded-lg border px-3 py-1 text-[12px]"
-          onClick={() => {
-            const raw = thresholdDraft ?? String(settings.pii_model_threshold_percent ?? 80);
-            const threshold = Number(raw);
-            if (!raw.trim() || !Number.isInteger(threshold) || threshold < 50 || threshold > 99) {
-              setNotice("PII 识别置信度必须为 50–99 的整数。"); return;
-            }
-            const mirror = (mirrorDraft ?? settings.pii_model_mirror_base_url ?? "").trim();
-            if (mirror) {
-              try {
-                const url = new URL(mirror);
-                if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
-              } catch { setNotice("镜像必须为不含凭据、查询或片段的 HTTP(S) 地址。"); return; }
-            }
-            void run(async () => {
-              await onSave({ pii_model_threshold_percent: threshold, pii_model_mirror_base_url: mirror || null });
-              if (mounted.current) { setThresholdDraft(null); setMirrorDraft(null); }
-            });
-          }}>保存模型设置</button>
-      </div> : null}
-      <div className="flex flex-wrap gap-2">
-        <button
-          className="rounded-lg bg-stone-900 px-3 py-1 text-[12px] text-white disabled:opacity-50"
-          disabled={busy}
-          onClick={() => {
-            setDownloading(true);
-            void run(() => startPiiModelDownload(mirrorDraft ?? settings?.pii_model_mirror_base_url))
-              .finally(() => { if (mounted.current) setDownloading(false); });
-          }}
-          type="button"
-        >
-          下载模型
-        </button>
-        <button
-          className="rounded-lg border border-stone-200 px-3 py-1 text-[12px] disabled:opacity-50"
-          disabled={!downloading && !(status?.download && typeof status.download === "object" && "downloading" in status.download)}
-          onClick={() => {
-            void cancelPiiModelDownload().catch(() => { if (mounted.current) setNotice("取消下载失败，请稍后重试。"); });
-          }}
-          type="button"
-        >
-          取消下载
-        </button>
-        <button
-          className="rounded-lg border border-stone-200 px-3 py-1 text-[12px] disabled:opacity-50"
-          disabled={busy}
-          onClick={() => run(async () => {
-            await warmPiiModel();
-          })}
-          type="button"
-        >
-          预热
-        </button>
-        <button
-          className="rounded-lg border border-stone-200 px-3 py-1 text-[12px] disabled:opacity-50"
-          disabled={busy}
-          onClick={() => run(() => deletePiiModel())}
-          type="button"
-        >
-          删除模型
-        </button>
       </div>
+      {settings && onSave && (
+        <label className="flex items-center gap-2 text-[13px] font-medium text-stone-700">
+          <input type="checkbox" className="accent-blue-600" checked={settings.pii_model_enabled ?? false} disabled={busy}
+            onChange={(event) => {
+              const enabled = event.target.checked;
+              void run(() => onSave({ pii_model_enabled: enabled }), "模型开关已保存。", "模型开关保存失败，请重试。");
+            }} />
+          启用本地 PII 模型
+        </label>
+      )}
+      {readFailed ? (
+        <div className="flex items-center gap-2 text-[12px]">
+          <p role="alert">无法读取模型状态。</p>
+          <button type="button" className={buttonClass} onClick={() => void refresh()}>重试读取模型状态</button>
+        </div>
+      ) : !status ? <p role="status">正在读取模型状态…</p> : (
+        <>
+          <div className="grid gap-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-[12px] text-stone-600 sm:grid-cols-2">
+            <p>支持状态：{status.supported ? "当前平台可下载" : "当前平台不支持"}</p>
+            <p>文件状态：{status.file_state}</p>
+            <p>运行状态：{status.runtime_state}{status.device ? `（${status.device}）` : ""}</p>
+            <p>已下载：{formatBytes(progress?.bytes ?? status.downloaded_bytes)} / {formatBytes(progress?.total ?? status.total_bytes)}</p>
+            <p>加载耗时：{status.load_ms ? `${status.load_ms} ms` : "—"}</p>
+            <p>下载进度：{downloading ? `下载中${percent === null ? "" : ` ${percent}%`}` : download === "ready" ? "就绪" : failed ? "失败" : "—"}</p>
+          </div>
+          <p role="status" className="text-[12px] text-stone-500">
+            {degraded ? "本地模型暂不可用，请检查文件并重新加载。" : status.message}
+          </p>
+        </>
+      )}
+      {settings?.pii_model_enabled && status && (!ready || degraded) && (
+        <p className="text-[12px] text-amber-800">{ready ? "模型运行异常" : "模型文件尚未就绪"}，需要模型脱敏的请求会被拦截。</p>
+      )}
+      {settings && onSave && (
+        <>
+          <label className="flex flex-col gap-1.5 text-[12px] font-semibold text-stone-600">
+            下载镜像地址（可选）
+            <input aria-label="下载镜像地址" className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] focus:border-blue-400"
+              disabled={locked} onChange={(event) => setMirrorDraft(event.target.value)} placeholder="留空使用官方源" value={mirror} />
+            <span className="text-[11px] font-normal text-stone-500">镜像只替换下载地址，文件仍按固定大小和 SHA-256 校验。</span>
+          </label>
+          <label className="flex flex-col gap-1.5 text-[12px] font-semibold text-stone-600">
+            置信度阈值：{threshold}%
+            <input aria-label="模型置信度阈值" className="accent-blue-600" type="range" min={50} max={99} step={1}
+              disabled={busy} onChange={(event) => setThresholdDraft(Number(event.target.value))} value={threshold} />
+            <span className="text-[11px] font-normal text-stone-500">阈值越高越保守，可能漏掉更多真实信息。默认 80%。</span>
+          </label>
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={`${buttonClass} border-blue-200 text-blue-900 hover:bg-blue-50`}
+          disabled={!status?.supported || locked || readFailed} onClick={() => {
+            if (checkMirror()) void run(() => startPiiModelDownload(mirror.trim() || null), "下载和校验已完成。", "下载失败，请检查镜像地址和网络后重试。", true);
+          }}>
+          {downloading ? "下载中…" : ready ? "重新校验/补齐" : "下载模型与运行时"}
+        </button>
+        <button type="button" className={buttonClass} disabled={!downloading || busy}
+          onClick={() => void run(cancelPiiModelDownload, "已请求取消下载。", "取消下载失败，请重试。")}>取消下载</button>
+        <button type="button" className={buttonClass} disabled={!ready || locked || readFailed || !status?.supported}
+          onClick={() => void run(warmPiiModel, "模型已加载。", "模型加载失败，请检查本地文件。")}>立即加载</button>
+        <button type="button" className={`${buttonClass} border-red-200 text-red-700 hover:bg-red-50`}
+          disabled={(!ready && status?.file_state !== "partial") || locked || readFailed}
+          onClick={() => void run(deletePiiModel, "已删除本地模型与运行时文件。", "删除失败，请稍后重试。")}>删除本地文件</button>
+        {settings && onSave && (
+          <button type="button" className={buttonClass} disabled={locked} onClick={() => {
+            if (!checkMirror()) return;
+            void run(async () => {
+              await onSave({ pii_model_mirror_base_url: mirror.trim() || null, pii_model_threshold_percent: threshold });
+              setMirrorDraft(null);
+              setThresholdDraft(null);
+            }, "镜像与阈值已保存。", "保存失败，请稍后重试。");
+          }}>保存镜像与阈值</button>
+        )}
+      </div>
+      {notice && <p className={notice.error ? "text-[12px] text-red-700" : "text-[12px] text-stone-600"}
+        role={notice.error ? "alert" : "status"}>{notice.text}</p>}
+      {failed && !downloading && !notice?.error && <p className="text-[12px] text-red-700" role="alert">下载失败，请检查镜像地址和网络后重试。</p>}
+      <p className="text-[11px] leading-5 text-stone-500">
+        Windows 需要 Visual C++ 2019 运行库。启用后如果模型缺失或推理失败，网关会拦截需要模型脱敏的请求，不会退回仅使用规则。
+      </p>
     </section>
   );
 }

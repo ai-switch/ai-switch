@@ -1,11 +1,14 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { detectSubscriptionLogin, exportUsageCsv, getQuotaOverview, importSubscriptionLogin, getModelPriceConfigs, getRouteProxyKey, getRouteProxyStatus, getUsageOverview, saveModelPriceConfigs } from "../src/lib/api/client";
 import { createQueryClient } from "../src/lib/query/queryClient";
 import { UsageOverviewPanel } from "../src/components/accounts/UsageOverviewPanel";
+import { fetchRouteProxyModels } from "../src/lib/routeProxyModels";
 import type { UsageOverview, UsageOverviewRow, UsageTrendSeries } from "../src/lib/api/types";
+
+vi.mock("../src/lib/routeProxyModels", () => ({ fetchRouteProxyModels: vi.fn() }));
 
 vi.mock("../src/lib/api/client", () => ({
   detectSubscriptionLogin: vi.fn(),
@@ -129,10 +132,41 @@ describe("UsageOverviewPanel", () => {
   beforeEach(() => {
     vi.mocked(getUsageOverview).mockReset();
     vi.mocked(getUsageOverview).mockResolvedValue(overviewFixture());
+    vi.mocked(fetchRouteProxyModels).mockReset().mockResolvedValue([]);
     vi.mocked(getModelPriceConfigs).mockResolvedValue({});
     vi.mocked(saveModelPriceConfigs).mockReset();
     vi.mocked(saveModelPriceConfigs).mockResolvedValue(1);
     vi.mocked(getRouteProxyStatus).mockResolvedValue({ running: false, bind_host: "127.0.0.1" });
+  });
+
+  it("queries and exports the selected custom time range", async () => {
+    const createObjectURL = vi.fn(() => "blob:custom-usage-test");
+    const revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    });
+    vi.mocked(exportUsageCsv).mockResolvedValue({ content: "header\n", row_count: 1, truncated: false });
+    try {
+      renderPanel();
+      await screen.findByText("1.1万");
+      vi.mocked(getUsageOverview).mockClear();
+      await userEvent.click(screen.getByRole("button", { name: "自定义" }));
+      const sinceInput = screen.getByLabelText("自定义开始时间");
+      const untilInput = screen.getByLabelText("自定义结束时间");
+      fireEvent.change(sinceInput, { target: { value: "2026-11-20T12:00" } });
+      expect(getUsageOverview).not.toHaveBeenCalled();
+      fireEvent.change(untilInput, { target: { value: "2026-11-20T13:00" } });
+      const since = new Date("2026-11-20T12:00").toISOString();
+      const until = new Date("2026-11-20T13:00").toISOString();
+      await waitFor(() => expect(getUsageOverview).toHaveBeenCalledWith(since, 1, 20, until));
+      await userEvent.click(screen.getByRole("button", { name: "导出现用量为 CSV" }));
+      await waitFor(() => expect(exportUsageCsv).toHaveBeenCalledWith(since, until));
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders one set of totals with 万/百万/亿 units and the exact figure in a tooltip", async () => {
@@ -377,7 +411,7 @@ describe("UsageOverviewPanel", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "累计" }));
 
-    await waitFor(() => expect(getUsageOverview).toHaveBeenLastCalledWith(null, 1, 20));
+    await waitFor(() => expect(getUsageOverview).toHaveBeenLastCalledWith(null, 1, 20, null));
   });
 
   it("reports a failure instead of rendering zeros", async () => {
@@ -394,24 +428,59 @@ describe("UsageOverviewPanel", () => {
     );
   });
 
-  it("discovers model prices through the unified pool key only", async () => {
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({ running: true, bind_host: "127.0.0.1", base_url: "http://127.0.0.1:19527" });
+  it("loads and refreshes model prices with the gateway stopped, preserving edits", async () => {
+    const user = userEvent.setup();
     vi.mocked(getRouteProxyKey).mockClear();
-    vi.mocked(getRouteProxyKey).mockResolvedValue("sk-unified");
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ data: [{ id: "unified-model" }] }), { status: 200 }));
-    try {
-      const { ModelPricingDialog } = await import("../src/components/accounts/ModelPricingDialog");
-      render(<QueryClientProvider client={createQueryClient()}><ModelPricingDialog open onClose={vi.fn()} /></QueryClientProvider>);
-      expect(await screen.findByRole("spinbutton", { name: "unified-model input_per_mtok" })).toBeInTheDocument();
-      expect(getRouteProxyKey).toHaveBeenCalledTimes(1);
-      expect(getRouteProxyKey).toHaveBeenCalledWith("codex");
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      fetchSpy.mockRestore();
-    }
+    vi.mocked(fetchRouteProxyModels).mockResolvedValueOnce([{ id: "unified-model" }])
+      .mockResolvedValueOnce([{ id: "unified-model" }, { id: "new-model" }]);
+    const { ModelPricingDialog } = await import("../src/components/accounts/ModelPricingDialog");
+    render(<QueryClientProvider client={createQueryClient()}><ModelPricingDialog open onClose={vi.fn()} /></QueryClientProvider>);
+    const price = await screen.findByRole("spinbutton", { name: "unified-model input_per_mtok" });
+    await user.type(price, "2");
+    await user.click(screen.getByRole("button", { name: "刷新模型" }));
+    expect(await screen.findByRole("spinbutton", { name: "new-model input_per_mtok" })).toBeInTheDocument();
+    expect(price).toHaveValue(2);
+    expect(fetchRouteProxyModels).toHaveBeenCalledWith("codex");
+    expect(getRouteProxyKey).not.toHaveBeenCalled();
   });
 
-  it("saves complete model prices and derives omitted cache prices", async () => {
+  it("preserves a saved price when the same model is entered before prices finish loading", async () => {
+    const user = userEvent.setup();
+    const savedPrice = { display_name: "Stored", input_per_mtok: 3, output_per_mtok: 8, cache_read_per_mtok: 0.2, cache_write_per_mtok: 0.3 };
+    let resolvePrices!: (prices: Awaited<ReturnType<typeof getModelPriceConfigs>>) => void;
+    vi.mocked(getModelPriceConfigs).mockImplementationOnce(() => new Promise((resolve) => { resolvePrices = resolve; }));
+    const { ModelPricingDialog } = await import("../src/components/accounts/ModelPricingDialog");
+    render(<QueryClientProvider client={createQueryClient()}><ModelPricingDialog open onClose={vi.fn()} /></QueryClientProvider>);
+
+    await screen.findByText("正在读取价格配置…");
+    await user.type(screen.getByRole("textbox", { name: "手动添加模型" }), "stored-model{Enter}");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    resolvePrices({ "stored-model": savedPrice });
+
+    expect(await screen.findByRole("spinbutton", { name: "stored-model input_per_mtok" })).toHaveValue(3);
+    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(saveModelPriceConfigs).toHaveBeenCalledWith({ "stored-model": savedPrice }));
+  });
+
+  it("does not let a failed price read turn catalog rows into editable overrides", async () => {
+    const user = userEvent.setup();
+    const client = createQueryClient();
+    client.setQueryDefaults(["model-price-configs"], { retry: false });
+    vi.mocked(getModelPriceConfigs).mockRejectedValueOnce(new Error("price storage unavailable"));
+    vi.mocked(fetchRouteProxyModels).mockResolvedValue([{ id: "stored-model" }]);
+    const { ModelPricingDialog } = await import("../src/components/accounts/ModelPricingDialog");
+    render(<QueryClientProvider client={client}><ModelPricingDialog open onClose={vi.fn()} /></QueryClientProvider>);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("读取价格配置失败");
+    expect(screen.queryByRole("spinbutton", { name: "stored-model input_per_mtok" })).not.toBeInTheDocument();
+    vi.mocked(getModelPriceConfigs).mockResolvedValueOnce({
+      "stored-model": { display_name: "Stored", input_per_mtok: 3, output_per_mtok: 8 },
+    });
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("spinbutton", { name: "stored-model input_per_mtok" })).toHaveValue(3);
+  });
+
+  it("saves one price for a qualified model and derives omitted cache prices", async () => {
     const user = userEvent.setup();
     const { ModelPricingDialog } = await import("../src/components/accounts/ModelPricingDialog");
     render(
@@ -420,11 +489,11 @@ describe("UsageOverviewPanel", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByText("暂无模型。请启动本地路由代理或手动添加模型。");
-    await user.type(screen.getByRole("textbox", { name: "手动添加模型" }), "custom-model");
+    await screen.findByText("暂无模型，可手动添加。");
+    await user.type(screen.getByRole("textbox", { name: "手动添加模型" }), "Provider/custom-model");
     await user.click(screen.getByRole("button", { name: "添加" }));
-    await user.type(screen.getByRole("spinbutton", { name: "custom-model input_per_mtok" }), "2");
-    await user.type(screen.getByRole("spinbutton", { name: "custom-model output_per_mtok" }), "8");
+    await user.type(screen.getByRole("spinbutton", { name: /custom-model input_per_mtok$/ }), "2");
+    await user.type(screen.getByRole("spinbutton", { name: /custom-model output_per_mtok$/ }), "8");
     await user.click(screen.getByRole("button", { name: "保存配置" }));
 
     await waitFor(() => expect(saveModelPriceConfigs).toHaveBeenCalledWith({
@@ -436,6 +505,28 @@ describe("UsageOverviewPanel", () => {
         cache_write_per_mtok: 2.5,
       },
     }));
+    await screen.findByText("价格配置已保存");
+    expect(screen.getAllByRole("spinbutton", { name: /custom-model input_per_mtok$/ })).toHaveLength(1);
+  });
+
+  it("keeps edits made while a previous price draft is saving", async () => {
+    const user = userEvent.setup();
+    let resolveSave!: (result: number) => void;
+    vi.mocked(saveModelPriceConfigs).mockImplementationOnce(() => new Promise((resolve) => { resolveSave = resolve; }));
+    vi.mocked(fetchRouteProxyModels).mockResolvedValue([{ id: "first-model" }, { id: "second-model" }]);
+    const { ModelPricingDialog } = await import("../src/components/accounts/ModelPricingDialog");
+    render(<QueryClientProvider client={createQueryClient()}><ModelPricingDialog open onClose={vi.fn()} /></QueryClientProvider>);
+
+    await user.type(await screen.findByRole("spinbutton", { name: "first-model input_per_mtok" }), "2");
+    await user.type(screen.getByRole("spinbutton", { name: "first-model output_per_mtok" }), "8");
+    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(saveModelPriceConfigs).toHaveBeenCalledOnce());
+    await user.type(screen.getByRole("spinbutton", { name: "second-model input_per_mtok" }), "3");
+    resolveSave(1);
+
+    await screen.findByText("价格配置已保存");
+    expect(screen.getByRole("spinbutton", { name: "first-model cache_read_per_mtok" })).toHaveValue(0.2);
+    expect(screen.getByRole("spinbutton", { name: "second-model input_per_mtok" })).toHaveValue(3);
   });
   it("keeps only aggregates and links request inspection to the separate log", async () => {
     const onOpenLog = vi.fn();
@@ -488,7 +579,7 @@ describe("UsageOverviewPanel", () => {
       renderPanel();
       await screen.findByText("1.1万");
       await userEvent.click(screen.getByRole("button", { name: "累计" }));
-      await waitFor(() => expect(getUsageOverview).toHaveBeenLastCalledWith(null, 1, 20));
+      await waitFor(() => expect(getUsageOverview).toHaveBeenLastCalledWith(null, 1, 20, null));
       const since = vi.mocked(getUsageOverview).mock.calls.at(-1)?.[0];
       await userEvent.click(screen.getByRole("button", { name: "导出现用量为 CSV" }));
       expect(await screen.findByText("已导出 42 条；结果已截断，请缩小时间范围。")).toBeInTheDocument();

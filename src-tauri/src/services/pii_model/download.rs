@@ -242,6 +242,14 @@ impl PiiDownloadManager {
                 });
             }
         }
+        if super::manifest::ort_asset().is_none() {
+            return Err(AppError::Validation {
+                code: "validation.pii_model_unsupported",
+                message: "当前平台不支持本地 PII 模型下载".into(),
+                details: None,
+                recoverable: false,
+            });
+        }
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(300))

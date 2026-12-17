@@ -126,6 +126,14 @@ impl TargetAdapter for JsonAgentAdapter {
         self.platform
     }
 
+    fn companion_target_keys(&self) -> &'static [&'static str] {
+        if self.target_key == "gemini_cli" {
+            &["gemini_cli_env"]
+        } else {
+            &[]
+        }
+    }
+
     fn resolve_path(&self, home: &Path) -> PathBuf {
         home.join(self.config_dir).join("settings.json")
     }
@@ -156,6 +164,15 @@ impl TargetAdapter for JsonAgentAdapter {
         let root = config
             .as_object_mut()
             .ok_or_else(|| invalid_existing_config(path, "JSON", "root value must be an object"))?;
+
+        if self.target_key == "gemini_cli" {
+            let security = object_entry(root, "security", path)?;
+            let auth = object_entry(security, "auth", path)?;
+            auth.insert(
+                "selectedType".to_string(),
+                Value::String("gemini-api-key".to_string()),
+            );
+        }
 
         // Read the previously-managed key list before we rewrite aiSwitch, so a
         // key dropped from the global config can be removed from the file.
@@ -267,19 +284,12 @@ impl TargetAdapter for JsonAgentAdapter {
             }
         }
 
-        // Claude Code's `/model` candidates come from the unified pool, not
-        // from display names. The helper owns only the rows it generated.
         if self.writes_claude_model_env {
-            // Native Claude Code ignores the pool-wide `client_models` list;
-            // the picker mirrors the account's model slots instead.
-            let models: Vec<String> = input
-                .claude_env
-                .slots
-                .iter()
-                .filter_map(|write| write.model.as_deref())
-                .map(str::to_string)
-                .collect();
-            super::claude_model_picker::merge_model_picker(root, &models, path)?;
+            super::claude_model_picker::merge_model_picker(
+                root,
+                &input.claude_env.model_picker_models,
+                path,
+            )?;
         }
 
         if self.target_key == "gemini_cli" {

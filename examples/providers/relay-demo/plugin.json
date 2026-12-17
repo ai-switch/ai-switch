@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "id": "relay-demo",
+  "name": "Relay Demo",
+  "version": "1.0.0",
+  "description": "声明式中转站示例，不包含脚本。",
+  "author": "AI Switch examples",
+  "license": "MIT",
+  "contributes": {
+    "providers": [
+      {
+        "id": "main",
+        "label": "Relay Demo",
+        "template_version": 1,
+        "hosts": [
+          {
+            "hostname": "relay.example.test"
+          }
+        ],
+        "presets": [
+          "relay"
+        ],
+        "features": [
+          {
+            "id": "wallet",
+            "kind": "balance",
+            "label": "面板余额",
+            "drivers": [
+              "new_api",
+              "sub2api"
+            ],
+            "recommended": "new_api"
+          },
+          {
+            "id": "format",
+            "kind": "pipeline",
+            "label": "明文推理兼容",
+            "targets": [
+              {
+                "lane": "request",
+                "plugin_id": "builtin.request.plaintextReasoning",
+                "fields": [
+                  "mode"
+                ]
+              }
+            ],
+            "enabled_by_default": true
+          }
+        ]
+      }
+    ],
+    "provider_presets": [
+      {
+        "id": "relay",
+        "platform": "codex",
+        "label": "Relay Demo",
+        "provider": "Relay Demo",
+        "default_name": "Relay Demo",
+        "base_url": "https://relay.example.test/v1",
+        "interface_format": "openai",
+        "model_mappings": []
+      }
+    ]
+  }
+}

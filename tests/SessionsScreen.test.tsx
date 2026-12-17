@@ -62,10 +62,9 @@ describe("SessionsScreen", () => {
     expect(layout).toHaveClass("md:grid-cols-[minmax(360px,0.9fr)_minmax(0,1.35fr)]");
     expect(await screen.findByText("已调整为左右双栏")).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "按智能体筛选" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "分组" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "平铺" })).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: /D:\/repo\/ai-switch/ })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /布局修复会话/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "分组" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "平铺" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /布局修复会话/ })).toBeInTheDocument();
     expect(screen.queryByText("D:/repo/ai-switch/session.jsonl")).not.toBeInTheDocument();
     expect(screen.queryByText("codex resume session-1")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "快速导航" })).not.toBeInTheDocument();
@@ -77,7 +76,6 @@ describe("SessionsScreen", () => {
     const layout = (await screen.findByRole("heading", { name: "会话管理" })).closest("section");
     const listPane = layout?.children[0];
     const detailPane = layout?.children[1];
-    await userEvent.click(await screen.findByRole("button", { name: /D:\/repo\/ai-switch/ }));
     const sessionItem = await screen.findByRole("button", { name: /布局修复会话/ });
 
     expect(sessionItem).not.toHaveTextContent("D:/repo/ai-switch/session.jsonl");
@@ -92,6 +90,27 @@ describe("SessionsScreen", () => {
     await userEvent.click(screen.getByRole("button", { name: "返回会话列表" }));
     expect(listPane).not.toHaveClass("hidden");
     expect(detailPane).toHaveClass("hidden");
+  });
+
+  it("renders transcript Markdown without executing HTML or linking unsafe URLs", async () => {
+    vi.mocked(getSessionMessages).mockResolvedValue([
+      { role: "assistant", content: "**formatted**\n\n- first item\n- second item\n\n```ts\nconst answer = 42;\n```\n\n[unsafe](javascript:alert) <img src=x onerror=alert(1)>", ts: 1_700_000_010 },
+    ]);
+    const { container } = renderScreen();
+    expect((await screen.findByText("formatted")).tagName).toBe("STRONG");
+    expect(screen.getByText("first item").tagName).toBe("LI");
+    expect(screen.getByText("const answer = 42;").tagName).toBe("CODE");
+    expect(screen.queryByRole("link", { name: "unsafe" })).not.toBeInTheDocument();
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText(/<img src=x onerror=alert/)).toBeInTheDocument();
+  });
+
+  it("can switch the flat list to collapsed directory groups", async () => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "分组" }));
+    expect(screen.queryByRole("button", { name: /布局修复会话/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /D:\/repo\/ai-switch/ }));
+    expect(screen.getByRole("button", { name: /布局修复会话/ })).toBeInTheDocument();
   });
 
   it("opens quick navigation from its button and closes it with Escape", async () => {
@@ -115,7 +134,6 @@ describe("SessionsScreen", () => {
   it("keeps provider and directory details hidden and groups copy actions in the menu", async () => {
     renderScreen();
 
-    await userEvent.click(await screen.findByRole("button", { name: /D:\/repo\/ai-switch/ }));
     await userEvent.click(await screen.findByRole("button", { name: /布局修复会话/ }));
 
     expect(screen.queryByText("供应商")).not.toBeInTheDocument();
@@ -149,7 +167,6 @@ describe("SessionsScreen", () => {
     ]);
     renderScreen();
 
-    await userEvent.click(await screen.findByRole("button", { name: /未知目录/ }));
     await userEvent.click(await screen.findByRole("button", { name: /布局修复会话/ }));
 
     expect(screen.getByRole("button", { name: "在系统终端中恢复" })).toBeDisabled();
@@ -160,7 +177,6 @@ describe("SessionsScreen", () => {
     vi.mocked(isDesktop).mockReturnValue(false);
     renderScreen();
 
-    await userEvent.click(await screen.findByRole("button", { name: /D:\/repo\/ai-switch/ }));
     await userEvent.click(await screen.findByRole("button", { name: /布局修复会话/ }));
 
     expect(screen.getByRole("button", { name: "在系统终端中恢复" })).toBeDisabled();
@@ -175,7 +191,6 @@ describe("SessionsScreen", () => {
     Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
     renderScreen();
 
-    await userEvent.click(await screen.findByRole("button", { name: /D:\/repo\/ai-switch/ }));
     await userEvent.click(await screen.findByRole("button", { name: /布局修复会话/ }));
     await userEvent.click(screen.getByRole("button", { name: "会话操作" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "复制目录" }));

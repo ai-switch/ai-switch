@@ -1,0 +1,95 @@
+{
+  "schema_version": 2,
+  "id": "xingchi",
+  "name": "星驰 API",
+  "version": "1.0.0",
+  "description": "星驰 API Key 适配：Responses 请求兼容、钱包或 Key 配额、今日消费和模型预览。非官方插件。",
+  "author": "AI Switch examples",
+  "license": "MIT",
+  "contributes": {
+    "providers": [{
+      "id": "main",
+      "label": "星驰 API",
+      "template_version": 1,
+      "hosts": [{ "hostname": "api.xingchiapi.com" }],
+      "presets": ["responses"],
+      "features": [
+        {
+          "id": "responses",
+          "kind": "pipeline",
+          "label": "星驰 Responses 兼容",
+          "help": "仅用于星驰直连且每轮发送完整历史的客户端。关闭服务端存储，移除上一响应引用，整理文本指令和 GPT 推理选项。",
+          "targets": [{ "lane": "request", "plugin_id": "pack:xingchi", "fields": ["auto_summary"] }],
+          "enabled_by_default": false
+        },
+        {
+          "id": "wallet",
+          "kind": "balance",
+          "label": "星驰余额与用量",
+          "help": "读取当前 Key 的额度或账户钱包，附带网关返回的今日消费。不是分组专属额度。",
+          "drivers": ["self"],
+          "recommended": "self",
+          "handler": "wallet",
+          "requests": [{
+            "id": "wallet",
+            "origin": "https://api.xingchiapi.com",
+            "path": "/v1/usage",
+            "method": "GET",
+            "auth": "api_key",
+            "response_fields": [
+              "isValid", "mode", "balance", "remaining", "unit",
+              "quota.remaining", "quota.used", "quota.limit", "quota.unit",
+              "usage.today.actual_cost", "usage.today.cost", "usage.today.requests", "usage.today.total_tokens",
+              "usage.total.actual_cost", "usage.total.cost"
+            ]
+          }]
+        },
+        {
+          "id": "models",
+          "kind": "models",
+          "label": "星驰模型列表",
+          "help": "预览当前 Key 返回的模型，排除 gpt-image 系列。只读目录，不发起生成或工具探测。",
+          "handler": "models",
+          "requests": [{
+            "id": "models",
+            "origin": "https://api.xingchiapi.com",
+            "path": "/v1/models",
+            "method": "GET",
+            "auth": "api_key",
+            "response_fields": ["data[].id"]
+          }]
+        }
+      ]
+    }],
+    "provider_presets": [{
+      "id": "responses",
+      "platform": "codex",
+      "label": "星驰 API · Responses",
+      "provider": "星驰 API",
+      "default_name": "星驰 API",
+      "base_url": "https://api.xingchiapi.com/v1",
+      "interface_format": "openai-responses",
+      "model_mappings": []
+    }],
+    "provider_script": { "file": "provider.js", "api_version": 1 },
+    "middleware": {
+      "file": "middleware.js",
+      "descriptor": {
+        "id": "xingchi",
+        "name": "星驰 API",
+        "description": "在协议转换后整理星驰的 Responses 正文，要求客户端提供完整历史。",
+        "api_version": 1,
+        "lane": "request",
+        "kind": "transform",
+        "stage": "postBridgeReminder",
+        "hooks": ["onRequest"],
+        "capabilities": ["request.transform"],
+        "defaults": { "auto_summary": true },
+        "config_fields": [
+          { "key": "auto_summary", "label": "自动请求推理摘要", "kind": "bool", "default": true,
+            "help": "仅在 GPT 请求已包含推理选项且未指定摘要时补入 summary: auto。" }
+        ]
+      }
+    }
+  }
+}

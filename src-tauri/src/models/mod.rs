@@ -7,6 +7,7 @@ pub mod import_job;
 pub mod notification;
 pub mod pipeline;
 pub mod platform;
+pub mod account_provider;
 pub mod plugin;
 pub mod provider;
 pub mod route_credential;

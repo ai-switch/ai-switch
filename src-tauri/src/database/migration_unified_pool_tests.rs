@@ -113,6 +113,90 @@ async fn seed_legacy_pools(pool: &sqlx::SqlitePool) {
     .unwrap();
 }
 
+#[tokio::test]
+async fn duplicate_default_upgrade_retires_only_the_empty_historical_seed() {
+    let pool = create_memory_pool().await.unwrap();
+    run_migrations_until(&pool, PREVIOUS_MIGRATION).await;
+    apply_remaining_migrations(&pool).await;
+    super::repositories::route_pool_repository::RoutePoolRepository::migrate_legacy_pool_views(&pool).await.unwrap();
+    pool.execute(
+        "UPDATE route_pool_groups SET legacy_group=0;
+         INSERT INTO route_pool_groups (id,platform,name,created_at,updated_at) VALUES
+         ('user-default','codex','默认组','2026-11-15','2026-11-15');"
+    ).await.unwrap();
+    for _ in 0..2 {
+        super::run_migrations(&pool).await.unwrap();
+        let defaults: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT id,is_active FROM route_pool_groups WHERE name='默认组' AND deleted_at IS NULL AND id IN ('codex-default','claude-default','user-default') ORDER BY id"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(defaults, [("codex-default".into(), 1), ("user-default".into(), 0)]);
+        assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&pool).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn duplicate_default_upgrade_never_moves_members_from_the_old_default() {
+    let pool = create_memory_pool().await.unwrap();
+    run_migrations_until(&pool, PREVIOUS_MIGRATION).await;
+    pool.execute(
+        "INSERT INTO route_credentials (id,platform,kind,display_name,status,secret_payload_json,config_json,archived_at,created_at,updated_at)
+         VALUES ('old-account','claude','api','fixture','ok','{}','{}','2026-01-01','2026-01-01','2026-01-01');
+         INSERT INTO route_pool_members (id,platform,route_credential_id,enabled,group_id,created_at,updated_at)
+         VALUES ('old-member','claude','old-account',0,'claude-default','2026-01-01','2026-01-01');"
+    ).await.unwrap();
+    apply_remaining_migrations(&pool).await;
+    super::run_migrations(&pool).await.unwrap();
+    let membership: (String, i64) = sqlx::query_as("SELECT group_id,enabled FROM route_pool_members WHERE id='old-member'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(membership, ("claude-default".into(), 0));
+    assert!(sqlx::query("SELECT id FROM route_credentials WHERE id='old-account'").fetch_optional(&pool).await.unwrap().is_some());
+    sqlx::query("UPDATE route_pool_members SET group_id='codex-archived' WHERE id='old-member'").execute(&pool).await.unwrap();
+    super::run_migrations(&pool).await.unwrap();
+    assert!(sqlx::query("SELECT id FROM route_pool_groups WHERE id='claude-default' AND deleted_at IS NULL").fetch_optional(&pool).await.unwrap().is_some(), "a group preserved on upgrade must not be cleaned on a later startup");
+}
+
+#[tokio::test]
+async fn duplicate_default_upgrade_preserves_edited_or_required_groups() {
+    for change in [
+        "UPDATE route_pool_groups SET name='用户重命名' WHERE id='claude-default'",
+        "UPDATE route_pool_groups SET sort_order=7 WHERE id='claude-default'",
+        "UPDATE route_pool_groups SET is_internal=1 WHERE id='claude-default'",
+        "UPDATE route_pool_groups SET created_at='2026-11-15' WHERE id='claude-default'",
+        "UPDATE route_pool_groups SET agent='' WHERE id='claude-default'",
+        "DELETE FROM route_pool_groups WHERE id='codex-default'",
+        "UPDATE route_pool_groups SET is_active=0 WHERE id='codex-default'",
+    ] {
+        let pool = create_memory_pool().await.unwrap();
+        run_migrations_until(&pool, PREVIOUS_MIGRATION).await;
+        apply_remaining_migrations(&pool).await;
+        pool.execute(change).await.unwrap();
+        let select = "SELECT name,sort_order,is_internal,is_active,agent FROM route_pool_groups WHERE id='claude-default' AND deleted_at IS NULL";
+        let before: (String, i64, i64, i64, String) = sqlx::query_as(select).fetch_one(&pool).await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        let after: (String, i64, i64, i64, String) = sqlx::query_as(select).fetch_one(&pool).await.unwrap();
+        assert_eq!(after, before, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn duplicate_default_upgrade_preserves_each_historical_saas_reference() {
+    for table in ["saas_api_keys", "saas_group_settings", "saas_group_models", "saas_group_model_sync", "saas_billing_reservations", "saas_usage_hourly"] {
+        let pool = create_memory_pool().await.unwrap();
+        run_migrations_until(&pool, PREVIOUS_MIGRATION).await;
+        apply_remaining_migrations(&pool).await;
+        let sql = format!(
+            "CREATE TABLE {table} (group_id TEXT PRIMARY KEY REFERENCES route_pool_groups(id));
+             INSERT INTO {table} VALUES ('claude-default'), ('claude-out');"
+        );
+        pool.execute(sql.as_str()).await.unwrap();
+        super::run_migrations(&pool).await.unwrap();
+        let groups: Vec<String> = sqlx::query_scalar(&format!("SELECT group_id FROM {table} ORDER BY group_id"))
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(groups, ["claude-default", "claude-out"], "{table}");
+        assert!(sqlx::query("PRAGMA foreign_key_check").fetch_all(&pool).await.unwrap().is_empty());
+    }
+}
+
 /// 迁移中间态：一个池、provider 落列、组已标记、只留一把 key；
 /// 组删除与成员迁移由启动收敛（`converge_legacy_pool_groups`）完成。
 #[tokio::test]

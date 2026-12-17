@@ -9,6 +9,7 @@ use base64::Engine as _;
 use rquickjs::{Context, Function, Object, Runtime};
 use serde_json::{json, Value};
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,7 @@ impl HookClock {
 
 #[derive(Clone)]
 struct HostAccess {
+    active: Arc<AtomicBool>,
     plugin_id: Arc<str>,
     capabilities: Arc<[String]>,
     remaining_calls: Arc<Mutex<usize>>,
@@ -51,6 +53,7 @@ struct HostAccess {
 impl HostAccess {
     fn new(plugin_id: &str, capabilities: &[String]) -> Self {
         Self {
+            active: Arc::new(AtomicBool::new(false)),
             plugin_id: Arc::from(plugin_id),
             capabilities: Arc::from(capabilities),
             remaining_calls: Arc::new(Mutex::new(plugin_actions::MAX_EFFECTS_PER_HOOK)),
@@ -62,6 +65,11 @@ impl HostAccess {
     }
 
     fn permits(&self, capability: &'static str) -> bool {
+        // Each invocation evaluates top-level JS again. Initialization must not
+        // perform I/O, record diagnostics or consume the hook's call budget.
+        if !self.active.load(Ordering::Relaxed) {
+            return false;
+        }
         if !super::plugin_contract::host_capability_allowed(&self.capabilities, capability) {
             self.rejected(capability, "capability not granted");
             return false;
@@ -251,6 +259,96 @@ fn parse_ot_result(hook: &str, original: &Value, result: Value) -> Result<OtHook
     })
 }
 
+fn bind_ot_host(
+    ctx: &rquickjs::Ctx<'_>,
+    access: HostAccess,
+    clock: Arc<HookClock>,
+    fetch_image: fn(String) -> Option<String>,
+) -> rquickjs::Result<()> {
+    let host = Object::new(ctx.clone())?;
+    let compress_access = access.clone();
+    host.set(
+        "compressBrotli",
+        Function::new(ctx.clone(), move |encoded: String| {
+            if !compress_access.permits("codec.brotli") {
+                return "null".to_string();
+            }
+            compress_access
+                .result("codec.brotli", host_compress_brotli(&encoded))
+                .unwrap_or_else(|| "null".to_string())
+        })?,
+    )?;
+    let decompress_access = access.clone();
+    host.set(
+        "decompressBrotli",
+        Function::new(ctx.clone(), move |encoded: String| {
+            if !decompress_access.permits("codec.brotli") {
+                return "null".to_string();
+            }
+            decompress_access
+                .result("codec.brotli", host_decompress_brotli(&encoded))
+                .unwrap_or_else(|| "null".to_string())
+        })?,
+    )?;
+    let image_access = access.clone();
+    host.set(
+        "fetchAsDataUrl",
+        Function::new(ctx.clone(), move |url: String| -> Option<String> {
+            if !image_access.permits("network.image") {
+                return None;
+            }
+            if clock.expired() {
+                image_access.rejected("network.image", "execution budget exceeded");
+                return None;
+            }
+            image_access.result("network.image", clock.waiting(|| fetch_image(url)))
+        })?,
+    )?;
+    let rules_access = access.clone();
+    host.set(
+        "matchRules",
+        Function::new(ctx.clone(), move |rules: String, event: String| -> String {
+            if !rules_access.permits("policy.configure") {
+                return "{}".to_string();
+            }
+            rules_access
+                .result("policy.configure", host_match_rules(&rules, &event))
+                .unwrap_or_else(|| "{}".to_string())
+        })?,
+    )?;
+    host.set(
+        "log",
+        Function::new(ctx.clone(), move |level: String, message: String| {
+            if access.permits("diagnostics.log") {
+                super::plugin_host::log(&access.plugin_id, &level, &message);
+            }
+        })?,
+    )?;
+    ctx.globals().set("__host", host)?;
+    Ok(())
+}
+
+/// Check syntax in a separate time- and memory-limited context, without host capabilities.
+pub(super) fn validate_package(bytes: &[u8], provider: bool) -> Result<(), String> {
+    let script = std::str::from_utf8(bytes).map_err(|_| "invalid script encoding")?;
+    if script.trim().is_empty() || bytes.len() > plugin_actions::MAX_SCRIPT_BYTES { return Err("invalid script length".into()); }
+    let runtime = Runtime::new().map_err(|e| e.to_string())?;
+    runtime.set_memory_limit(JS_MEMORY_LIMIT);
+    runtime.set_max_stack_size(256 * 1024);
+    let deadline = Instant::now() + Duration::from_millis(200);
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
+    let context = Context::full(&runtime).map_err(|e| e.to_string())?;
+    context.with(|ctx| {
+        if provider {
+            // Bind the same inactive API as runtime initialization. Validation
+            // never activates it and cannot reach a network implementation.
+            bind_ot_host(&ctx, HostAccess::new("", &[]), HookClock::new(), |_| None)?;
+        }
+        ctx.eval::<(), _>(include_str!("builtin_plugins/scripts/sdk.js"))?;
+        ctx.eval::<(), _>(format!("(function(){{'use strict';\n{script}\n}})();"))
+    }).map_err(|e| e.to_string())
+}
+
 /// Execute an OT middleware hook in an isolated, time-bounded QuickJS context.
 /// Missing hooks and null/undefined returns are no-ops; script errors are
 /// returned to the caller so the host can preserve the original value.
@@ -322,7 +420,6 @@ fn execute_ot_hook_with_image_fetcher(
          const __context = JSON.parse(JSON.parse({context_literal}));
          const __config = JSON.parse({config_literal});
          const __hook = JSON.parse({hook_literal});
-         {script}
          var __fn = (typeof globalThis[__hook] === 'function') ? globalThis[__hook] : null;
          var __result = __fn === null ? undefined : (__hook === 'policy' ? __fn(__config, __context) : __fn(__body, __context));
          JSON.stringify({{ present: __fn !== null, value: __result === undefined ? null : __result }});
@@ -331,73 +428,16 @@ fn execute_ot_hook_with_image_fetcher(
         context_literal = context_literal,
         config_literal = config_literal,
         hook_literal = hook_literal,
-        script = script,
     );
 
     let access = HostAccess::new(plugin_id, capabilities);
     let output: String = js_context
         .with(|ctx| {
-            let host = Object::new(ctx.clone())?;
-            let compress_access = access.clone();
-            host.set(
-                "compressBrotli",
-                Function::new(ctx.clone(), move |encoded: String| {
-                    if !compress_access.permits("codec.brotli") {
-                        return "null".to_string();
-                    }
-                    compress_access
-                        .result("codec.brotli", host_compress_brotli(&encoded))
-                        .unwrap_or_else(|| "null".to_string())
-                })?,
-            )?;
-            let decompress_access = access.clone();
-            host.set(
-                "decompressBrotli",
-                Function::new(ctx.clone(), move |encoded: String| {
-                    if !decompress_access.permits("codec.brotli") {
-                        return "null".to_string();
-                    }
-                    decompress_access
-                        .result("codec.brotli", host_decompress_brotli(&encoded))
-                        .unwrap_or_else(|| "null".to_string())
-                })?,
-            )?;
-            let image_access = access.clone();
-            host.set(
-                "fetchAsDataUrl",
-                Function::new(ctx.clone(), move |url: String| -> Option<String> {
-                    if !image_access.permits("network.image") {
-                        return None;
-                    }
-                    if clock.expired() {
-                        image_access.rejected("network.image", "execution budget exceeded");
-                        return None;
-                    }
-                    image_access.result("network.image", clock.waiting(|| fetch_image(url)))
-                })?,
-            )?;
-            let rules_access = access.clone();
-            host.set(
-                "matchRules",
-                Function::new(ctx.clone(), move |rules: String, event: String| -> String {
-                    if !rules_access.permits("policy.configure") {
-                        return "{}".to_string();
-                    }
-                    rules_access
-                        .result("policy.configure", host_match_rules(&rules, &event))
-                        .unwrap_or_else(|| "{}".to_string())
-                })?,
-            )?;
-            host.set(
-                "log",
-                Function::new(ctx.clone(), move |level: String, message: String| {
-                    if access.permits("diagnostics.log") {
-                        super::plugin_host::log(&access.plugin_id, &level, &message);
-                    }
-                })?,
-            )?;
-            ctx.globals().set("__host", host)?;
+            let active = Arc::clone(&access.active);
+            bind_ot_host(&ctx, access, clock, fetch_image)?;
             ctx.eval::<(), _>(include_str!("builtin_plugins/scripts/sdk.js"))?;
+            ctx.eval::<(), _>(script)?;
+            active.store(true, Ordering::Relaxed);
             ctx.eval(wrapped)
         })
         .map_err(|error| format!("OT middleware hook failed: {error}"))?;
@@ -912,6 +952,35 @@ mod tests {
 
     fn image_fixture(_url: String) -> Option<String> {
         Some("data:image/png;base64,iVBORwAB".into())
+    }
+
+    #[test]
+    fn ot_initialization_cannot_fetch_or_read_invocation_data() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static FETCHES: AtomicUsize = AtomicUsize::new(0);
+        let result = execute_ot_hook_with_image_fetcher(
+            r#"
+            const fetch = host.images.fetchAsDataUrl;
+            const initialized = !!fetch('https://images.invalid/init');
+            const sawBody = typeof __body !== 'undefined';
+            function onRequest(body) {
+                return {initialized, sawBody, fetched: !!fetch(body.url)};
+            }
+            "#,
+            "onRequest",
+            &json!({"url":"https://images.invalid/hook"}),
+            &json!({}),
+            &json!({}),
+            "init-image-fixture",
+            &["network.image".into()],
+            |url| {
+                FETCHES.fetch_add(1, Ordering::Relaxed);
+                image_fixture(url)
+            },
+        )
+        .unwrap();
+        assert_eq!(FETCHES.load(Ordering::Relaxed), 1);
+        assert_eq!(result.body, json!({"initialized":false,"sawBody":false,"fetched":true}));
     }
 
     #[test]

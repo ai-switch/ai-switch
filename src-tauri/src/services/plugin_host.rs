@@ -2,6 +2,9 @@
 //! effects; effects are validated before anything is applied, and diagnostics
 //! never contain credentials or request bodies.
 
+mod actions;
+pub(super) use actions::checked_actions;
+
 use super::plugin_actions::{self, HostEffect};
 use super::plugin_contract;
 use crate::error::AppError;
@@ -217,6 +220,22 @@ pub fn invoke(id: &str, hook: &str, event: &Value, context: &Value, config: &Val
         effects: applied_effects,
         bytes: None,
         headers: Vec::new(),
+    }
+}
+
+/// The identifiers are from trusted bindings; never record old or new values.
+pub(super) fn record_account_override(id: &str, hook: &str, previous: &str, field: &str) {
+    if let Ok(mut rows) = DIAGNOSTICS.lock() {
+        rows.push(DiagnosticEntry {
+            plugin_id: id.into(),
+            hook: hook.into(),
+            action: "overrode".into(),
+            allowed: true,
+            reason: format!("后序账号动作覆盖 {previous} 的字段 {field}"),
+        });
+        if rows.len() > 200 {
+            rows.remove(0);
+        }
     }
 }
 

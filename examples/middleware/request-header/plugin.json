@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "request-header-example",
+  "version": "1.0.0",
+  "name": "请求头插件示例",
+  "description": "演示 onRequestHeaders 如何为代理请求添加一个非敏感的自定义标记头。",
+  "author": "AI Switch",
+  "license": "MIT",
+  "contributes": {
+    "middleware": {
+      "file": "middleware.js",
+      "descriptor": {
+        "id": "request-header-example",
+        "name": "请求头插件示例",
+        "description": "为 AI Switch 代理请求添加 x-ai-switch-example 标记头。",
+        "lane": "request",
+        "kind": "transform",
+        "stage": "perAttempt",
+        "api_version": 1,
+        "defaults": {},
+        "config_fields": [],
+        "hooks": ["onRequestHeaders"],
+        "capabilities": ["request.transform"]
+      }
+    }
+  }
+}

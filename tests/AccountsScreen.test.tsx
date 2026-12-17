@@ -4,9 +4,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  startCodexOAuth,
-  getCodexOAuthStatus,
-  cancelCodexOAuth,
+  startSubscriptionOAuth,
+  cancelSubscriptionOAuth,
   clearRouteCredentialFailureState,
   clearRouteCredentialModelState,
   createBatch,
@@ -21,6 +20,7 @@ import {
   getRouteProxyKey,
   getRouteProxyStatus,
   getClientDirectModes,
+  getClientDirectTargets,
   enableClientDirectMode,
   getUsageOverview,
   getSettings,
@@ -29,6 +29,15 @@ import {
   importOfficialRouteCredentialsFromText,
   listConfigWriteClients,
   listPlatformCapabilities,
+  accountProviderCatalog,
+  matchAccountProvider,
+  previewAccountProvider,
+  applyAccountProvider,
+  grantAccountProviderFeature,
+  runAccountProviderFeature,
+  listBuiltinPlugins,
+  listEnabledPluginPresets,
+  listPluginPacks,
   listRouteCredentials,
   listRouteCredentialPage,
   reorderRouteCredentials,
@@ -48,9 +57,6 @@ import {
   setRoutePoolModelMode,
   startRouteProxy,
   stopRouteProxy,
-  saveRouteProxyDiagnosticsExport,
-  subscribeRouteProxyLiveLog,
-  unsubscribeRouteProxyLiveLog,
   updateRouteCredential,
   updateRoutePoolGroup,
   routeConfigWriteIsStale,
@@ -70,8 +76,11 @@ import { AccountsScreen, routeProxyPollInterval } from "../src/screens/AccountsS
 import { CodexChannelsScreen } from "../src/screens/CodexChannelsScreen";
 import { I18nProvider } from "../src/lib/i18n";
 import { isDesktop } from "../src/lib/transport";
-import { fetchRouteProxyModels } from "../src/lib/routeProxyModels";
+import xingchi from "../examples/providers/xingchi/plugin.json";
+import builtinManifest from "../src-tauri/src/services/builtin_plugins/scripts/manifest.json";
 import type {
+  BuiltinPluginDescriptor,
+  PipelineConfig,
   CapabilityAvailability,
   CapabilityRule,
   ConfigWriteClientStatus,
@@ -93,9 +102,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 }));
 
 vi.mock("../src/lib/api/client", () => ({
-  startCodexOAuth: vi.fn(),
-  getCodexOAuthStatus: vi.fn(),
-  cancelCodexOAuth: vi.fn(),
+  prepareSubscriptionLogin: vi.fn(),
   clearRouteCredentialFailureState: vi.fn(),
   clearRouteCredentialModelState: vi.fn(),
   createBatch: vi.fn(),
@@ -110,7 +117,7 @@ vi.mock("../src/lib/api/client", () => ({
   getRouteProxyKey: vi.fn(),
   getRouteProxyStatus: vi.fn(),
   getClientDirectModes: vi.fn(),
-  getClientDirectTargets: vi.fn(async () => [{ client_key: "codex", client_name: "Codex", platform: "codex", restart_required: true }]),
+  getClientDirectTargets: vi.fn(),
   enableClientDirectMode: vi.fn(),
   startSubscriptionOAuth: vi.fn(async () => ({ session_id: "s", phase: "waiting" })),
   getSubscriptionOAuthStatus: vi.fn(async () => ({ session_id: "s", phase: "waiting" })),
@@ -121,6 +128,15 @@ vi.mock("../src/lib/api/client", () => ({
   importOfficialRouteCredentialsFromText: vi.fn(),
   listConfigWriteClients: vi.fn(),
   listPlatformCapabilities: vi.fn(),
+  accountProviderCatalog: vi.fn(),
+  matchAccountProvider: vi.fn(),
+  previewAccountProvider: vi.fn(),
+  applyAccountProvider: vi.fn(),
+  grantAccountProviderFeature: vi.fn(),
+  runAccountProviderFeature: vi.fn(),
+  listBuiltinPlugins: vi.fn(),
+  listEnabledPluginPresets: vi.fn(),
+  listPluginPacks: vi.fn(),
   listRouteCredentials: vi.fn(),
   listRouteCredentialPage: vi.fn(),
   reorderRouteCredentials: vi.fn(),
@@ -141,9 +157,6 @@ vi.mock("../src/lib/api/client", () => ({
   setRoutePoolModelMode: vi.fn(),
   startRouteProxy: vi.fn(),
   stopRouteProxy: vi.fn(),
-  saveRouteProxyDiagnosticsExport: vi.fn(),
-  subscribeRouteProxyLiveLog: vi.fn(),
-  unsubscribeRouteProxyLiveLog: vi.fn(),
   updateRouteCredential: vi.fn(),
   updateRoutePoolGroup: vi.fn(),
   routeConfigWriteIsStale: vi.fn(),
@@ -154,7 +167,6 @@ vi.mock("../src/lib/api/client", () => ({
 const transportTestState = vi.hoisted(() => ({
   activityHandler: null as ((payload: unknown) => void) | null,
   statusHandler: null as ((payload: unknown) => void) | null,
-  liveLogHandler: null as ((payload: unknown) => void) | null,
   subscribe: vi.fn(),
 }));
 
@@ -166,10 +178,6 @@ vi.mock("../src/lib/transport", () => ({
 
 vi.mock("../src/lib/openExternal", () => ({
   openExternal: vi.fn(async () => {}),
-}));
-
-vi.mock("../src/lib/routeProxyModels", () => ({
-  fetchRouteProxyModels: vi.fn(),
 }));
 
 vi.mock("../src/lib/ocr/apiKeyOcr", async () => {
@@ -185,6 +193,7 @@ const credentialsFixture: RouteCredential[] = [
     id: "cred-official-1",
     platform: "codex",
     kind: "official",
+    provider: "openai",
     display_name: "Team Account",
     email: "team@example.com",
     status: "ok",
@@ -438,24 +447,66 @@ async function selectAccountView(name: "默认组" | "未入池" | "已归档") 
  * 列表/卡片切换现在收在「刷新」下拉里。helper 只负责把菜单打开（已经开着就复用），
  * 点哪一项仍由调用方决定，这样断言「切换后菜单关闭」的用例不会被 helper 抹平。
  */
-async function openRefreshMenu() {
-  const menu = screen.queryByRole("menu", { name: "刷新操作" });
+async function openMoreMenu() {
+  const menu = screen.queryByRole("menu", { name: "更多操作" });
   if (!menu) {
-    const trigger = await screen.findByRole("button", { name: "打开刷新菜单" });
-    // 刷新期间这个触发器是禁用的，等它恢复可用再点，免得落到 disabled 上。
+    const trigger = await screen.findByRole("button", { name: "更多操作" });
     await waitFor(() => expect(trigger).toBeEnabled());
     await userEvent.click(trigger);
   }
-  return screen.getByRole("menu", { name: "刷新操作" });
+  return screen.getByRole("menu", { name: "更多操作" });
+}
+
+async function selectProviderFilter(label: string) {
+  await userEvent.click(screen.getByRole("combobox", { name: "账号来源筛选" }));
+  await userEvent.click(screen.getByRole("option", { name: label }));
 }
 
 async function selectAccountLayout(name: "列表模式" | "卡片模式") {
-  await openRefreshMenu();
-  await userEvent.click(within(screen.getByRole("menu", { name: "刷新操作" })).getByRole("menuitemradio", { name }));
+  await openMoreMenu();
+  await userEvent.click(within(screen.getByRole("menu", { name: "更多操作" })).getByRole("menuitemradio", { name }));
 }
 
-async function openFormTab(name: "基础" | "高级" | "代理" | "故障处理" | "其他") {
+async function openFormTab(name: "基础" | "请求处理" | "高级" | "代理" | "其他") {
   await userEvent.click(await screen.findByRole("tab", { name }));
+}
+
+async function editRequestPipeline(fields: Record<string, unknown> = {}) {
+  const api = { ...credentialsFixture[1], config_json: JSON.stringify({
+    base_url: "https://api.example.com/v1", interface_format: "openai-responses",
+    model_mappings: [], unrelated: "keep", ...fields,
+  }) };
+  vi.mocked(listRouteCredentials).mockResolvedValue([api]);
+  vi.mocked(updateRouteCredential).mockResolvedValue(api);
+  renderScreen();
+  await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+  await openFormTab("请求处理");
+  await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await userEvent.click(screen.getByRole("tab", { name: "Request" }));
+}
+
+async function saveRequestPipeline() {
+  await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+  await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+  const saved = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
+  expect(saved.unrelated).toBe("keep");
+  expect(saved).not.toHaveProperty("failure_policy");
+  const request = (saved.pipeline as PipelineConfig).request;
+  return { saved, request, plugin: (id: string) => request.chain.find(item => item.id === `builtin.request.${id}`) };
+}
+
+async function openRecoveryPlugin(name: "失败重试" | "账号故障处理" | "流式恢复") {
+  await openFormTab("请求处理");
+  await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+  await userEvent.click(screen.getByRole("tab", { name: "Responses & errors" }));
+  const lane = within(screen.getByRole("region", { name: "Failures & interruptions" }));
+  const button = lane.queryByRole("button", { name: `Configure ${name}` });
+  if (button) {
+    if (button.getAttribute("aria-expanded") !== "true") await userEvent.click(button);
+  } else {
+    await userEvent.click(lane.getByRole("button", { name: "添加中间件" }));
+    await userEvent.click(lane.getByRole("button", { name: `添加 ${name}` }));
+  }
 }
 
 /**
@@ -538,6 +589,77 @@ function dispatchPointerEvent(
 }
 
 describe("AccountsScreen", () => {
+  it("shows one unified stats strip with model count, success rate, concurrency and TPS", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([{
+      ...credentialsFixture[1],
+      recent_tps_milli: 45_000,
+      active_request_count: 3,
+      max_concurrency: 5,
+      request_count: 20,
+      success_count: 19,
+      success_rate: 95,
+    }]);
+    renderScreen();
+
+    const strip = await screen.findByTestId("account-stats-strip-cred-api-1");
+    expect(strip).toHaveTextContent("1个模型");
+    expect(strip).toHaveTextContent(/成功率\s*95%/);
+    expect(strip).toHaveTextContent("3/5并发");
+    expect(strip).toHaveTextContent("45.0tok/s");
+  });
+
+  it("includes output speed in request details and keeps the detail popover dismissible", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([{
+      ...credentialsFixture[1],
+      recent_tps_milli: 12_500,
+      request_count: 4,
+      success_count: 3,
+      success_rate: 75,
+    }]);
+    renderScreen();
+
+    const trigger = await screen.findByRole("button", { name: "成功率 75% 详情" });
+    await userEvent.hover(trigger);
+    const detail = await screen.findByLabelText("请求统计详情");
+    expect(detail).toHaveTextContent("输出速度");
+    expect(detail).toHaveTextContent("12.5 tok/s");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByLabelText("请求统计详情")).not.toBeInTheDocument());
+  });
+
+  it.each(["列表模式", "卡片模式"] as const)(
+    "keeps the unified stats interactive in %s despite legacy hidden preferences",
+    async (layout) => {
+      window.localStorage.setItem(
+        ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
+        JSON.stringify({ showModelList: false, showRequestStats: false, showLatencyStats: false }),
+      );
+      renderScreen();
+      if (layout === "卡片模式") await selectAccountLayout(layout);
+
+      const strip = await screen.findByTestId("account-stats-strip-cred-api-1");
+      expect(strip.closest("button, p")).toBeNull();
+      expect(strip).toHaveTextContent("1个模型");
+      expect(strip).toHaveTextContent("0/1并发");
+      await userEvent.click(within(strip).getByRole("button", { name: "1个模型" }));
+      expect(await screen.findByLabelText("模型映射详情")).toHaveTextContent("gpt-5 → old-upstream");
+      await userEvent.keyboard("{Escape}");
+      await userEvent.click(within(strip).getByRole("button", { name: "当前并发 0/1，点击修改" }));
+      expect(screen.getByRole("dialog", { name: "最大并发数" })).toBeInTheDocument();
+    },
+  );
+
+  it("replaces legacy model and request display switches with always-visible unified stats", async () => {
+    renderScreen();
+    await screen.findByTestId("account-stats-strip-cred-api-1");
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    expect(screen.queryByLabelText("显示模型列表")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("显示请求统计")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("显示请求耗时")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("显示账号来源")).toBeInTheDocument();
+    expect(screen.getByLabelText("显示重置时间")).toBeInTheDocument();
+  });
+
   it("直连首次说明取消时不写入任何客户端", async () => {
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "启用 Team Account 的直连模式" }));
@@ -572,6 +694,48 @@ describe("AccountsScreen", () => {
     expect(onOpenClientSetup).toHaveBeenCalledWith("codex", "codex");
   });
 
+  it("API 账号可以跨平台选择兼容原生直连客户端并按真实名称提示热加载", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([credentialsFixture[1]]);
+    vi.mocked(getClientDirectTargets).mockResolvedValue([
+      { client_key: "grok", client_name: "Grok", platform: "grok", restart_required: true },
+      { client_key: "opencode", client_name: "OpenCode", platform: "opencode", restart_required: false },
+    ]);
+    const status = {
+      client_key: "opencode", credential_id: "cred-api-1", platform: "opencode", credential_kind: "api",
+      status: "active", updated_at: "2026-10-06T00:00:00Z", restart_required: false,
+    } as const;
+    vi.mocked(enableClientDirectMode).mockImplementation(async () => {
+      vi.mocked(getClientDirectModes).mockResolvedValue([status]);
+      return status;
+    });
+    const onOpenClientSetup = vi.fn();
+    renderScreen("grok", "out_of_pool", false, createQueryClient(), undefined, onOpenClientSetup);
+    await userEvent.click(await screen.findByRole("button", { name: "启用 API Account 的直连模式" }));
+    const dialog = await screen.findByRole("dialog", { name: "启用直连模式" });
+    const picker = await within(dialog).findByRole("combobox", { name: "直连客户端" });
+    expect(getClientDirectTargets).toHaveBeenCalledWith("cred-api-1");
+    await userEvent.selectOptions(picker, "opencode");
+    await userEvent.click(within(dialog).getByRole("button", { name: "确认启用直连" }));
+    await waitFor(() => expect(enableClientDirectMode).toHaveBeenCalledWith("cred-api-1", "opencode", "opencode"));
+    expect(await screen.findByText(/已为 OpenCode 启用直连模式；热加载配置后新会话生效/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "API Account 直连中，恢复算力池" }));
+    expect(onOpenClientSetup).toHaveBeenCalledWith("opencode", "opencode");
+  });
+
+  it("直连目标读取失败可以重试，无可用目标不能写入", async () => {
+    vi.mocked(getClientDirectTargets).mockRejectedValueOnce(new Error("目标读取失败")).mockResolvedValue([]);
+    const queryClient = createQueryClient();
+    queryClient.setDefaultOptions({ queries: { retry: false } });
+    renderScreen("codex", "out_of_pool", false, queryClient);
+    await userEvent.click(await screen.findByRole("button", { name: "启用 Team Account 的直连模式" }));
+    const dialog = screen.getByRole("dialog", { name: "启用直连模式" });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("目标读取失败");
+    await userEvent.click(within(dialog).getByRole("button", { name: "重试检查" }));
+    expect(await within(dialog).findByText(/没有可用的原生直连客户端/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "确认启用直连" })).toBeDisabled();
+    expect(enableClientDirectMode).not.toHaveBeenCalled();
+  });
+
   it("直连失败不记确认状态也不显示直连中", async () => {
     vi.mocked(enableClientDirectMode).mockRejectedValue(new Error("凭据缺少 scopes"));
     renderScreen();
@@ -588,11 +752,12 @@ describe("AccountsScreen", () => {
     vi.mocked(enableClientDirectMode).mockResolvedValue({client_key:"codex",credential_id:"cred-official-1",platform:"codex",credential_kind:"official",status:"active",updated_at:"2026-10-06T00:00:00Z",restart_required:true});
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "启用 Team Account 的直连模式" }));
-    // The target picker is always shown; discovery results are authoritative.
-    expect(await screen.findByRole("dialog", { name: "启用直连模式" })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "启用直连模式" });
+    expect(await within(dialog).findByText("Codex CLI")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "确认启用直连" }));
     await waitFor(() => expect(enableClientDirectMode).toHaveBeenCalledWith("cred-official-1", "codex", "codex"));
-    expect(await screen.findByText(/已为 Codex 启用直连模式/)).toBeInTheDocument();
+    expect(await screen.findByText(/已为 Codex CLI 启用直连模式/)).toBeInTheDocument();
   });
 
   it("远端界面不提供修改宿主认证的直连按钮", async () => {
@@ -600,6 +765,9 @@ describe("AccountsScreen", () => {
     renderScreen();
     await screen.findByText("Team Account");
     expect(screen.queryByRole("button",{name:"启用 Team Account 的直连模式"})).not.toBeInTheDocument();
+    expect(getClientDirectModes).not.toHaveBeenCalled();
+    expect(getClientDirectTargets).not.toHaveBeenCalled();
+    expect(enableClientDirectMode).not.toHaveBeenCalled();
   });
 
   afterEach(() => {
@@ -607,16 +775,16 @@ describe("AccountsScreen", () => {
   });
 
   beforeEach(() => {
-    vi.mocked(getClientDirectModes).mockResolvedValue([]);
+    vi.mocked(getClientDirectModes).mockReset().mockResolvedValue([]);
+    vi.mocked(getClientDirectTargets).mockReset().mockResolvedValue([
+      { client_key: "codex", client_name: "Codex CLI", platform: "codex", restart_required: true },
+    ]);
     vi.mocked(enableClientDirectMode).mockReset();
     window.localStorage.clear();
     vi.mocked(isDesktop).mockReturnValue(true);
     vi.mocked(open).mockReset();
     vi.mocked(openExternal).mockReset();
     vi.mocked(openExternal).mockResolvedValue(undefined);
-    vi.mocked(startCodexOAuth).mockReset();
-    vi.mocked(getCodexOAuthStatus).mockReset();
-    vi.mocked(cancelCodexOAuth).mockReset();
     vi.mocked(createBatch).mockReset();
     vi.mocked(copyRouteCredential).mockReset();
     vi.mocked(createApiRouteCredential).mockReset();
@@ -669,6 +837,15 @@ describe("AccountsScreen", () => {
     vi.mocked(listConfigWriteClients).mockReset();
     vi.mocked(listConfigWriteClients).mockResolvedValue(configWriteClientsFixture);
     vi.mocked(listPlatformCapabilities).mockReset();
+    vi.mocked(accountProviderCatalog).mockResolvedValue({ revision: "initial", providers: [], stored_ids: [], warnings: [] });
+    vi.mocked(matchAccountProvider).mockResolvedValue({ status: "none", selected: null, candidates: [], reason: "", revision: "initial" });
+    vi.mocked(previewAccountProvider).mockReset();
+    vi.mocked(applyAccountProvider).mockReset();
+    vi.mocked(listBuiltinPlugins).mockReset();
+    vi.mocked(listBuiltinPlugins).mockResolvedValue(builtinManifest as BuiltinPluginDescriptor[]);
+    vi.mocked(listEnabledPluginPresets).mockReset().mockResolvedValue([]);
+    vi.mocked(listPluginPacks).mockReset();
+    vi.mocked(listPluginPacks).mockResolvedValue([]);
     vi.mocked(listRouteCredentials).mockReset();
     vi.mocked(listRouteCredentialPage).mockReset();
     vi.mocked(reorderRouteCredentials).mockReset();
@@ -682,7 +859,6 @@ describe("AccountsScreen", () => {
     vi.mocked(clearRouteCredentialFailureState).mockReset();
     transportTestState.activityHandler = null;
     transportTestState.statusHandler = null;
-    transportTestState.liveLogHandler = null;
     transportTestState.subscribe.mockReset();
     transportTestState.subscribe.mockImplementation(
       async (event: string, handler: (payload: unknown) => void) => {
@@ -691,9 +867,6 @@ describe("AccountsScreen", () => {
         }
         if (event === "route-credential-status") {
           transportTestState.statusHandler = handler;
-        }
-        if (event === "route-proxy-live-log") {
-          transportTestState.liveLogHandler = handler;
         }
         return () => undefined;
       },
@@ -708,16 +881,10 @@ describe("AccountsScreen", () => {
     vi.mocked(moveRoutePoolGroupMembers).mockReset();
     vi.mocked(startRouteProxy).mockReset();
     vi.mocked(stopRouteProxy).mockReset();
-    vi.mocked(subscribeRouteProxyLiveLog).mockReset();
-    vi.mocked(subscribeRouteProxyLiveLog).mockResolvedValue([]);
-    vi.mocked(unsubscribeRouteProxyLiveLog).mockReset();
-    vi.mocked(unsubscribeRouteProxyLiveLog).mockResolvedValue(undefined);
-    vi.mocked(saveRouteProxyDiagnosticsExport).mockReset();
     vi.mocked(updateRouteCredential).mockReset();
     vi.mocked(writeRouteProxyConfigs).mockReset();
     vi.mocked(routeConfigWriteIsStale).mockReset();
     vi.mocked(routeConfigWriteIsStale).mockResolvedValue(false);
-    vi.mocked(fetchRouteProxyModels).mockReset();
     vi.mocked(recognizeApiKeysFromImageBlob).mockReset();
 
     Object.defineProperty(navigator, "clipboard", {
@@ -827,8 +994,8 @@ describe("AccountsScreen", () => {
       active_group_id: "codex-default",
       account_ids: accountIds,
       model_mode: "aggregate",
-      baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-      default_baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      default_baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
       stats: statsFixture({
         member_count: accountIds.length,
       }),
@@ -857,9 +1024,18 @@ describe("AccountsScreen", () => {
       const filtered = input.filters.length
         ? scoped.filter((credential) => input.filters.includes(credential.batch_id ?? "__single__"))
         : scoped;
+      const keyword = (input as typeof input & { keyword?: string | null }).keyword?.trim().toLocaleLowerCase() ?? "";
+      const keywordFiltered = keyword
+        ? filtered.filter((credential) => [
+            credential.display_name,
+            credential.email,
+            credential.provider,
+            credential.batch_name,
+          ].some((value) => value?.toLocaleLowerCase().includes(keyword)))
+        : filtered;
       return {
-        items: filtered,
-        total: filtered.length,
+        items: keywordFiltered,
+        total: keywordFiltered.length,
         page: 1,
         page_count: 1,
         page_size: input.page_size,
@@ -875,7 +1051,7 @@ describe("AccountsScreen", () => {
             ),
           ).map(([key, label]) => ({ key, label })),
         ],
-        official_account_count: filtered.filter((credential) => credential.kind === "official").length,
+        official_account_count: keywordFiltered.filter((credential) => credential.kind === "official").length,
       };
     });
     vi.mocked(reorderRouteCredentials).mockResolvedValue({
@@ -906,8 +1082,8 @@ describe("AccountsScreen", () => {
         active_group_id: null,
         account_ids: [...input.account_ids],
         model_mode: "aggregate",
-      baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-      default_baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      default_baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
         stats: statsFixture({
           member_count: input.account_ids.length,
           request_count: 1,
@@ -933,8 +1109,8 @@ describe("AccountsScreen", () => {
         active_group_id: `${input.platform}-default`,
         account_ids: [...input.account_ids],
         model_mode: "aggregate",
-      baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-      default_baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      default_baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
         stats: statsFixture({
           member_count: input.account_ids.length,
         }),
@@ -1029,40 +1205,16 @@ describe("AccountsScreen", () => {
     expect(screen.queryByRole("alert", { name: "账号加载失败" })).not.toBeInTheDocument();
   });
 
-  it("shows a failed AI-service start with the port diagnosis and retries the operation", async () => {
-    vi.mocked(startRouteProxy).mockRejectedValueOnce({
-      code: "ROUTE_PROXY_BIND_FAILED",
-      message: "AI 服务启动失败",
-      details: "127.0.0.1:43111: Address already in use (os error 10048)",
-      recoverable: true,
-    });
+  it("keeps gateway and client controls out of the supplier workspace without polling them", async () => {
     renderScreen();
-    await userEvent.click(screen.getByLabelText("启用算力池路由接入"));
-    const alert = await screen.findByRole("alert", { name: "启动算力池失败" });
-    expect(alert).toHaveTextContent("AI 服务启动失败");
-    expect(alert).toHaveTextContent("ROUTE_PROXY_BIND_FAILED");
-    await userEvent.click(within(alert).getByText("诊断详情"));
-    expect(alert).toHaveTextContent("Address already in use (os error 10048)");
-    expect(screen.queryByLabelText("关闭算力池路由接入")).not.toBeInTheDocument();
-    await userEvent.click(within(alert).getByRole("button", { name: "重试启动算力池" }));
-    expect(await screen.findByLabelText("关闭算力池路由接入")).toBeInTheDocument();
-    expect(screen.queryByRole("alert", { name: "启动算力池失败" })).not.toBeInTheDocument();
-  });
-
-  it("shows a failed AI-service stop and keeps the actual running state until a retry succeeds", async () => {
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: true, route_access_enabled: true, bind_host: "127.0.0.1",
-      port: 43111, base_url: "http://127.0.0.1:43111",
-    });
-    vi.mocked(stopRouteProxy).mockRejectedValueOnce(new Error("停止服务失败：native worker disconnected"));
-    renderScreen();
-    await userEvent.click(await screen.findByLabelText("关闭算力池路由接入"));
-    const alert = await screen.findByRole("alert", { name: "停止算力池失败" });
-    expect(alert).toHaveTextContent("native worker disconnected");
-    expect(screen.getByLabelText("关闭算力池路由接入")).toBeInTheDocument();
-    await userEvent.click(within(alert).getByRole("button", { name: "重试停止算力池" }));
-    expect(await screen.findByLabelText("启用算力池路由接入")).toBeInTheDocument();
-    expect(screen.queryByRole("alert", { name: "停止算力池失败" })).not.toBeInTheDocument();
+    await screen.findByText("API Account");
+    expect(screen.queryByTestId("pool-status-strip")).not.toBeInTheDocument();
+    for (const label of ["启用算力池路由接入", "写入路由配置文件", "实时路由", "打开算力池测试菜单", "真实生成测试算力池路由"]) {
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    }
+    expect(getRouteProxyStatus).not.toHaveBeenCalled();
+    expect(routeConfigWriteIsStale).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("测试 API Account")).toBeEnabled();
   });
 
   it.each([
@@ -1124,10 +1276,7 @@ describe("AccountsScreen", () => {
     expect(screen.queryByLabelText("真实生成测试算力池路由")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("测试 API Account")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("启用 API Account 的直连模式")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    expect(screen.queryAllByRole("menuitem", { name: /curl/i })).toHaveLength(0);
-    expect(screen.getByRole("menuitem", { name: "查看模型列表" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "实时日志" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("打开算力池测试菜单")).not.toBeInTheDocument();
     expect(routeConfigWriteIsStale).not.toHaveBeenCalled();
     expect(routePoolTestModel).not.toHaveBeenCalled();
   });
@@ -1154,8 +1303,7 @@ describe("AccountsScreen", () => {
     expect(screen.queryByLabelText("写入路由配置文件")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("配置 Codex 基线模型")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("真实生成测试算力池路由")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    expect(screen.queryAllByRole("menuitem", { name: /curl/i })).toHaveLength(0);
+    expect(screen.queryByLabelText("打开算力池测试菜单")).not.toBeInTheDocument();
     expect(listRouteCredentialPage).not.toHaveBeenCalled();
     expect(routePoolTestModel).not.toHaveBeenCalled();
   });
@@ -1165,64 +1313,62 @@ describe("AccountsScreen", () => {
     { name: "image", capability: "image.generate" },
     { name: "video", capability: "video.generate" },
     { name: "audio", capability: "audio.generate" },
-  ])("separates pool actions and rightmost list actions in the $name toolbar", async ({ capability }) => {
+  ])("keeps only filters and list actions in the $name supplier toolbar", async ({ capability }) => {
     renderScreen("codex", "in_pool", false, createQueryClient(), capability);
-    const pool = screen.getByTestId("pool-status-strip");
-    const poolActions = within(pool).getByRole("group", { name: "算力池操作" });
-    const listActions = within(pool).getByRole("group", { name: "账号列表操作" });
-    expect(poolActions.parentElement).toBe(pool);
-    expect(listActions.parentElement).toBe(pool);
-    expect(pool.lastElementChild).toBe(listActions);
-    expect(within(poolActions).getByRole("button", { name: "启用算力池路由接入" })).toBeInTheDocument();
-    expect(within(poolActions).getByRole("button", { name: "打开算力池测试菜单" })).toBeInTheDocument();
-    expect(within(poolActions).queryByRole("button", { name: "新增账号" })).not.toBeInTheDocument();
-    expect(within(listActions).getByRole("button", { name: "新增账号" })).toBeInTheDocument();
+    const toolbar = screen.getByTestId("account-workspace-toolbar");
+    const listActions = within(toolbar).getByRole("group", { name: "账号列表操作" });
+    expect(screen.queryByTestId("pool-status-strip")).not.toBeInTheDocument();
+    expect(within(toolbar).queryByRole("group", { name: "算力池操作" })).not.toBeInTheDocument();
+    expect(toolbar.firstElementChild).toBe(within(toolbar).getByRole("group", { name: "账号筛选条件" }));
+    expect(toolbar.lastElementChild).toBe(listActions);
+    expect(within(listActions).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+      "搜索账号", "刷新账号列表", "更多操作", "新增账号",
+    ]);
+    expect(within(listActions).getByRole("button", { name: "新增账号" })).toHaveTextContent("新增");
     expect(within(listActions).getByRole("button", { name: "刷新账号列表" })).toBeInTheDocument();
     expect(within(screen.getByTestId("account-workspace-scroll-region")).queryByRole("button", { name: "新增账号" })).not.toBeInTheDocument();
-    expect(within(poolActions).queryByRole("button", { name: "配置 Codex 基线模型" }) !== null).toBe(!capability);
-    // 展示模式收进了刷新下拉，工具栏上不再单摆切换按钮。
+    expect(within(toolbar).queryByRole("button", { name: "配置 Codex 基线模型" })).not.toBeInTheDocument();
+    // 展示模式收进了更多菜单，工具栏上不再单摆切换按钮。
     expect(within(listActions).queryByRole("button", { name: "列表模式" })).not.toBeInTheDocument();
 
-    await userEvent.click(within(listActions).getByRole("button", { name: "打开刷新菜单" }));
-    expect(within(listActions).getByRole("menu", { name: "刷新操作" })).toBeInTheDocument();
+    await userEvent.click(within(listActions).getByRole("button", { name: "更多操作" }));
+    expect(within(listActions).getByRole("menu", { name: "更多操作" })).toBeInTheDocument();
     await userEvent.click(within(listActions).getByRole("menuitemradio", { name: "卡片模式" }));
     expect(screen.getByTestId("account-list")).toHaveAttribute("data-account-layout", "card");
     await userEvent.click(within(listActions).getByRole("button", { name: "新增账号" }));
     expect(await screen.findByRole("heading", { name: "新增账号" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "关闭新增账号" }));
     expect(screen.queryByRole("heading", { name: "新增账号" })).not.toBeInTheDocument();
-    await waitFor(() => expect(within(listActions).getByRole("button", { name: "打开刷新菜单" })).toBeEnabled());
-    await userEvent.click(within(listActions).getByRole("button", { name: "打开刷新菜单" }));
-    expect(within(listActions).getByRole("menu", { name: "刷新操作" })).toBeInTheDocument();
+    await waitFor(() => expect(within(listActions).getByRole("button", { name: "更多操作" })).toBeEnabled());
+    await userEvent.click(within(listActions).getByRole("button", { name: "更多操作" }));
+    expect(within(listActions).getByRole("menu", { name: "更多操作" })).toBeInTheDocument();
   });
 
   it("renders route credentials under the selected first-level agent tab and toggles pool membership", async () => {
     renderScreen();
 
-    expect(await screen.findByText("筛选：")).toHaveClass("max-[599px]:hidden");
+    expect(await screen.findByRole("group", { name: "账号筛选条件" })).toBeInTheDocument();
     const workspace = screen.getByTestId("account-workspace");
     const scrollRegion = screen.getByTestId("account-workspace-scroll-region");
     expect(workspace.children).toHaveLength(3);
     expect(scrollRegion.parentElement).toBe(workspace);
     expect(workspace).toHaveClass("bg-transparent");
     expect(scrollRegion).toHaveClass("bg-transparent");
-    const poolStrip = screen.getByTestId("pool-status-strip");
-    expect(within(poolStrip).getByRole("button", { name: "配置 Codex 基线模型" })).toBeInTheDocument();
-    expect(poolStrip).toHaveClass("w-full");
-    expect(screen.getByTestId("account-workspace-toolbar").children).toHaveLength(1);
+    expect(screen.queryByTestId("pool-status-strip")).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-workspace-toolbar")).toContainElement(screen.getByRole("group", { name: "账号筛选条件" }));
     expect(screen.queryByTestId("workspace-toolbar-leading")).not.toBeInTheDocument();
     expect(screen.getByLabelText("刷新账号列表")).toBeInTheDocument();
-    expect(screen.queryByRole("menu", { name: "刷新操作" })).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText("打开刷新菜单")).toBeEnabled());
+    expect(screen.queryByRole("menu", { name: "更多操作" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "更多操作" })).toBeEnabled());
     act(() => {
-      fireEvent.click(screen.getByLabelText("打开刷新菜单"));
+      fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     });
-    expect(screen.getByLabelText("打开刷新菜单")).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("menu", { name: "刷新操作" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更多操作" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menu", { name: "更多操作" })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "刷新账号列表" })).toBeInTheDocument();
     expect(screen.getByText("刷新账号额度")).toBeInTheDocument();
     act(() => {
-      fireEvent.click(screen.getByLabelText("打开刷新菜单"));
+      fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
     });
     expect(screen.queryByLabelText("Codex 已支持")).not.toBeInTheDocument();
     expect(await screen.findByText("Team Account")).toBeInTheDocument();
@@ -1246,13 +1392,14 @@ describe("AccountsScreen", () => {
     await userEvent.click(openLinkButton);
     expect(openExternal).toHaveBeenCalledWith("https://api.example.com");
     expect(screen.queryByText("算力中心")).not.toBeInTheDocument();
-    expect(screen.getByText("请求 3")).toBeInTheDocument();
-    expect(screen.getByText(/成功 2/)).toBeInTheDocument();
-    expect(screen.getByText(/失败 1/)).toBeInTheDocument();
-    expect(screen.getByText(/成功率 66\.7%/)).toBeInTheDocument();
-    expect(screen.getByText("暂无请求")).toBeInTheDocument();
+    const officialStats = screen.getByTestId("account-stats-strip-cred-official-1");
+    expect(officialStats).toHaveTextContent("成功率 66.7%");
+    expect(screen.getByTestId("account-stats-strip-cred-api-1")).toHaveTextContent("成功率 -");
+    await userEvent.click(within(officialStats).getByRole("button", { name: "成功率 66.7% 详情" }));
+    const detail = screen.getByLabelText("请求统计详情");
+    expect(detail.querySelector("dl")).toHaveTextContent("请求3成功 / 失败2 / 1");
+    await userEvent.keyboard("{Escape}");
     expect(screen.queryByText("team@example.com ·", { exact: false })).not.toBeInTheDocument();
-    expect(screen.getByText(/批量 Codex Batch/)).toBeInTheDocument();
     expect(screen.getAllByText("P3-")).toHaveLength(2);
     expect(screen.queryByText("并发 1")).not.toBeInTheDocument();
 
@@ -1273,51 +1420,28 @@ describe("AccountsScreen", () => {
     expect(screen.getByTitle(/^默认组/)).toBeInTheDocument();
   });
 
-  it("customizes account card content from the refresh menu and remembers the choices", async () => {
+  it("customizes account badges while the unified stats remain visible", async () => {
     renderScreen();
-
     await screen.findByText("Team Account");
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(screen.getByRole("group", { name: "显示内容自定义" })).toBeInTheDocument();
-
     const accountType = screen.getByLabelText("显示账号类型（API/Token）");
-    const modelList = screen.getByLabelText("显示模型列表");
-    const requestStats = screen.getByLabelText("显示请求统计");
-    const relayGroupName = screen.getByLabelText("显示API Key 用户组名");
     const provider = screen.getByLabelText("显示账号来源");
     expect(accountType).not.toBeChecked();
-    expect(modelList).toBeChecked();
-    expect(requestStats).toBeChecked();
-    expect(relayGroupName).not.toBeChecked();
-    // 账号来源徽标默认隐藏，需要时才在刷新下拉里打开。
     expect(provider).not.toBeChecked();
-
+    expect(screen.getByLabelText("显示API Key 用户组名")).not.toBeChecked();
     await userEvent.click(accountType);
-    await userEvent.click(modelList);
-    await userEvent.click(requestStats);
-
+    await userEvent.click(provider);
     expect(screen.getByText("Token")).toBeInTheDocument();
     expect(within(screen.getByLabelText("放置在 API Account 前")).getByText("API")).toBeInTheDocument();
-    expect(screen.queryByText("基线模型")).not.toBeInTheDocument();
-    expect(screen.queryByText("暂无请求")).not.toBeInTheDocument();
-    expect(window.localStorage.getItem(ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY)).toBe(
-      JSON.stringify({
-        showProvider: false,
-        showAccountType: true,
-        showModelList: false,
-        showRequestStats: false,
-        showLatencyStats: false,
-        showResetTime: true,
-        showRelayGroupName: false,
-      }),
-    );
-
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
-    expect(screen.queryByRole("menu", { name: "刷新操作" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
+    expect(screen.getByTestId("account-stats-strip-cred-official-1")).toHaveTextContent("成功率 66.7%");
+    expect(JSON.parse(window.localStorage.getItem(ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY)!)).toMatchObject({
+      showProvider: true, showAccountType: true,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(screen.getByLabelText("显示账号类型（API/Token）")).toBeChecked();
-    expect(screen.getByLabelText("显示模型列表")).not.toBeChecked();
-    expect(screen.getByLabelText("显示请求统计")).not.toBeChecked();
+    expect(screen.getByLabelText("显示账号来源")).toBeChecked();
   });
 
   it("uses the red status treatment for paused accounts", async () => {
@@ -1533,7 +1657,7 @@ describe("AccountsScreen", () => {
     });
   });
 
-  it("shows account model mapping tags and the complete mapping popover", async () => {
+  it("shows all account model mappings through the unified model count", async () => {
     const account = {
       ...credentialsFixture[1],
       config_json: JSON.stringify({
@@ -1551,318 +1675,19 @@ describe("AccountsScreen", () => {
 
     renderScreen();
 
-    expect(await screen.findByText("gpt-5.6-sol")).toBeInTheDocument();
-    expect(screen.getByText("gpt-5.6-terra")).toBeInTheDocument();
-    expect(screen.getByText("gpt-5.6-luna")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "+1" }));
-    expect(screen.getByText("gpt-5.5 → gpt-5.5-upstream")).toBeInTheDocument();
+    const strip = await screen.findByTestId("account-stats-strip-cred-api-1");
+    await userEvent.click(within(strip).getByRole("button", { name: "4个模型" }));
+    const detail = screen.getByLabelText("模型映射详情");
+    for (const mapping of ["gpt-5.6-sol → sol-upstream", "gpt-5.6-terra → terra-upstream", "gpt-5.6-luna → luna-upstream", "gpt-5.5 → gpt-5.5-upstream"]) {
+      expect(within(detail).getByText(mapping)).toBeInTheDocument();
+    }
   });
 
-  it("views effective pool models from the test menu", async () => {
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    vi.mocked(listRouteCredentials).mockResolvedValue([
-      {
-        ...credentialsFixture[0],
-        config_json: JSON.stringify({
-          model_mappings: [{ from: "gpt-5.6-sol", to: "sol-upstream" }],
-        }),
-      },
-    ]);
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: true,
-      route_access_enabled: true,
-      bind_host: "127.0.0.1",
-      port: 43111,
-      base_url: "http://127.0.0.1:43111",
-    });
-    vi.mocked(fetchRouteProxyModels).mockResolvedValue([
-      {
-        id: "gpt-5.6-sol",
-        owned_by: "ai-switch",
-        supported_reasoning_levels: [
-          { effort: "low", description: "Fast" },
-          { effort: "medium", description: "Balanced" },
-          { effort: "high", description: "Deep" },
-        ],
-        default_reasoning_level: "low",
-      },
-      {
-        id: "gpt-5.6-terra",
-        owned_by: "ai-switch",
-        supported_reasoning_levels: [
-          { effort: "low", description: "Fast" },
-          { effort: "medium", description: "Balanced" },
-        ],
-        default_reasoning_level: "medium",
-      },
-    ]);
-
-    renderScreen("codex", "in_pool");
-
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "查看模型列表" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "算力池模型列表" });
-    expect(dialog).toBeInTheDocument();
-    expect(within(dialog).getByText("gpt-5.6-sol")).toBeInTheDocument();
-    expect(within(dialog).getByText("gpt-5.6-terra")).toBeInTheDocument();
-    expect(within(dialog).getByText("映射的上游模型：sol-upstream")).toBeInTheDocument();
-    expect(within(dialog).getByText("推理等级：low、medium、high · 默认 low")).toBeInTheDocument();
-    expect(within(dialog).getByText("推理等级：low、medium · 默认 medium")).toBeInTheDocument();
-    expect(fetchRouteProxyModels).toHaveBeenCalledWith(
-      "http://127.0.0.1:43111",
-      "sk-ai-switch-codex-key",
-      "codex",
-    );
-  });
-
-  it("streams the four request stages in the live log dialog", async () => {
-    const historyEntry = {
-      id: "entry-1",
-      trace_id: null,
-      platform: "codex",
-      credential_id: "cred-a",
-      credential_name: "Codex A",
-      attempt: 0,
-      path: "/v1/responses",
-      target_url: "https://upstream.example/v1/chat/completions",
-      requested_model: "gpt-5",
-      upstream_model: "deepseek-chat",
-      status: 200,
-      success: true,
-      error_message: null,
-      duration_ms: 42,
-      bridge: "CodexResponsesToChat",
-      client_request: '{"input":"hello"}',
-      upstream_request: '{"messages":[{"role":"user","content":"hello"}],"model":"deepseek-chat"}',
-      upstream_response: '{"choices":[{"message":{"content":"hi"}}]}',
-      final_response: '{"object":"response","output_text":"hi"}',
-      truncated: false,
-      created_at: new Date().toISOString(),
-    };
-    vi.mocked(subscribeRouteProxyLiveLog).mockResolvedValue([historyEntry]);
-
-    renderScreen("codex", "in_pool");
-
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "实时日志" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "实时日志弹窗" });
-    await waitFor(() => expect(subscribeRouteProxyLiveLog).toHaveBeenCalledWith("codex"));
-
-    await userEvent.click(await within(dialog).findByText("gpt-5"));
-    expect(within(dialog).getByText("原始请求")).toBeInTheDocument();
-    expect(within(dialog).getByText("发往上游")).toBeInTheDocument();
-    expect(within(dialog).getByText("上游原始返回")).toBeInTheDocument();
-    expect(within(dialog).getByText("最终返回")).toBeInTheDocument();
-    expect(within(dialog).getByText("协议转换")).toBeInTheDocument();
-
-    await waitFor(() => expect(transportTestState.liveLogHandler).not.toBeNull());
-    act(() => {
-      transportTestState.liveLogHandler?.({
-        ...historyEntry,
-        id: "entry-2",
-        requested_model: "claude-x",
-      });
-    });
-    expect(await within(dialog).findByText("claude-x")).toBeInTheDocument();
-
-    act(() => {
-      transportTestState.liveLogHandler?.({
-        ...historyEntry,
-        id: "entry-3",
-        platform: "claude",
-        requested_model: "should-not-show",
-      });
-    });
-    expect(within(dialog).queryByText("should-not-show")).not.toBeInTheDocument();
-  });
-
-  it("exports the live log for support and says what was written", async () => {
-    vi.mocked(subscribeRouteProxyLiveLog).mockResolvedValue([]);
-    vi.mocked(saveRouteProxyDiagnosticsExport).mockResolvedValue({
-      cancelled: false,
-      file_name: "ai-switch-diagnostics-20260920-191500.jsonl.br",
-      entries: 1000,
-      byte_size: 1_572_864,
-    });
-
-    renderScreen("codex", "in_pool");
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "实时日志" }));
-    const dialog = await screen.findByRole("dialog", { name: "实时日志弹窗" });
-
-    await userEvent.click(within(dialog).getByRole("button", { name: "导出排错数据" }));
-
-    // 数据由后端自己组装并压缩，前端不该把日志再传一遍。
-    expect(saveRouteProxyDiagnosticsExport).toHaveBeenCalledWith();
-    expect(
-      await within(dialog).findByText(/已导出 1000 条日志（1\.5 MB）/),
-    ).toBeInTheDocument();
-  });
-
-  it("says a cancelled diagnostics export was cancelled instead of failing silently", async () => {
-    vi.mocked(subscribeRouteProxyLiveLog).mockResolvedValue([]);
-    vi.mocked(saveRouteProxyDiagnosticsExport).mockResolvedValue({
-      cancelled: true,
-      file_name: null,
-      entries: 0,
-      byte_size: 0,
-    });
-
-    renderScreen("codex", "in_pool");
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "实时日志" }));
-    const dialog = await screen.findByRole("dialog", { name: "实时日志弹窗" });
-
-    await userEvent.click(within(dialog).getByRole("button", { name: "导出排错数据" }));
-
-    expect(await within(dialog).findByText("已取消导出。")).toBeInTheDocument();
-  });
-
-  it("names which stage was truncated instead of saying only that something was", async () => {
-    const baseEntry = {
-      id: "entry-truncated",
-      trace_id: null,
-      platform: "codex",
-      credential_id: "cred-a",
-      credential_name: "Codex A",
-      attempt: 0,
-      path: "/v1/responses",
-      target_url: "https://upstream.example/v1/chat/completions",
-      requested_model: "gpt-5",
-      upstream_model: "deepseek-chat",
-      status: 200,
-      success: true,
-      error_message: null,
-      duration_ms: 42,
-      bridge: "CodexResponsesToChat",
-      client_request: '{"input":"hello"}',
-      upstream_request: '{"messages":[]}',
-      upstream_response: '{"choices":[]}',
-      final_response: '{"object":"response"}',
-      truncated: true,
-      created_at: new Date().toISOString(),
-    };
-    // 只有上游返回被截断：这一档才是「上游发没发思考」不可判定的原因。
-    vi.mocked(subscribeRouteProxyLiveLog).mockResolvedValue([
-      { ...baseEntry, truncated_stages: ["upstream_response"] },
-    ]);
-
-    renderScreen("codex", "in_pool");
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "实时日志" }));
-    const dialog = await screen.findByRole("dialog", { name: "实时日志弹窗" });
-    await userEvent.click(await within(dialog).findByText("gpt-5"));
-
-    expect(
-      await within(dialog).findByText("（上游原始返回 已截断，每段最多 64KB；被截段落保留头尾）"),
-    ).toBeInTheDocument();
-
-    // 旧记录没有分阶段信息，只能退回笼统提示，不能编造阶段名。
-    await waitFor(() => expect(transportTestState.liveLogHandler).not.toBeNull());
-    act(() => {
-      transportTestState.liveLogHandler?.({
-        ...baseEntry,
-        id: "entry-legacy",
-        requested_model: "gpt-5-legacy",
-      });
-    });
-    // 一次只展开一条，所以要先把旧记录点开（这也会收起上一条）。
-    await userEvent.click(await within(dialog).findByText("gpt-5-legacy"));
-    expect(
-      await within(dialog).findByText("（部分内容已截断，每段最多 64KB）"),
-    ).toBeInTheDocument();
-  });
-
-  it("reports the upstream reasoning count instead of leaving it to the preview", async () => {
-    const baseEntry = {
-      id: "entry-reasoning",
-      trace_id: null,
-      platform: "codex",
-      credential_id: "cred-a",
-      credential_name: "Codex A",
-      attempt: 0,
-      path: "/v1/responses",
-      target_url: "https://upstream.example/v1/messages",
-      requested_model: "gpt-5",
-      upstream_model: "claude-opus-4-8",
-      status: 200,
-      success: true,
-      error_message: null,
-      duration_ms: 42,
-      bridge: "ResponsesToAnthropic",
-      client_request: '{"input":"hello"}',
-      upstream_request: '{"thinking":{"type":"enabled"}}',
-      upstream_response: "event: message_start",
-      final_response: "event: message_start",
-      truncated: false,
-      created_at: new Date().toISOString(),
-    };
-
-    // 0 是结论，不是空白：上游被完整看完，全程没有思考。
-    vi.mocked(subscribeRouteProxyLiveLog).mockResolvedValue([
-      { ...baseEntry, id: "entry-zero", upstream_reasoning_deltas: 0 },
-    ]);
-
-    renderScreen("codex", "in_pool");
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "实时日志" }));
-    const dialog = await screen.findByRole("dialog", { name: "实时日志弹窗" });
-    await userEvent.click(await within(dialog).findByText("gpt-5"));
-
-    expect(
-      await within(dialog).findByText("上游返回里没有任何思考内容（已完整观察整条流）"),
-    ).toBeInTheDocument();
-
-    await waitFor(() => expect(transportTestState.liveLogHandler).not.toBeNull());
-
-    // 有计数就报出数量。
-    act(() => {
-      transportTestState.liveLogHandler?.({
-        ...baseEntry,
-        id: "entry-seven",
-        requested_model: "gpt-5-seven",
-        upstream_reasoning_deltas: 7,
-      });
-    });
-    await userEvent.click(await within(dialog).findByText("gpt-5-seven"));
-    expect(await within(dialog).findByText("上游返回了 7 个思考增量")).toBeInTheDocument();
-
-    // 没人数过（缓冲应答 / 旧记录）：什么都不说。
-    // 把「没看」渲染成「没有」，正是这个字段要终结的那种误读。
-    act(() => {
-      transportTestState.liveLogHandler?.({
-        ...baseEntry,
-        id: "entry-unknown",
-        requested_model: "gpt-5-unknown",
-      });
-    });
-    await userEvent.click(await within(dialog).findByText("gpt-5-unknown"));
-    expect(within(dialog).queryByText(/上游返回了 \d+ 个思考增量/)).not.toBeInTheDocument();
-    expect(
-      within(dialog).queryByText("上游返回里没有任何思考内容（已完整观察整条流）"),
-    ).not.toBeInTheDocument();
-  });
-
-  it("explains that the route proxy must run before viewing pool models", async () => {
-    renderScreen("codex", "in_pool");
-
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "查看模型列表" }));
-
-    expect(
-      await screen.findByText("请先启用算力池路由接入，再查看算力池模型列表。"),
-    ).toBeInTheDocument();
-    expect(fetchRouteProxyModels).not.toHaveBeenCalled();
-  });
-
-  it("keeps the full pool toolbar without a platform leading column when the sidebar is collapsed", async () => {
+  it("keeps filters without duplicate controls when the sidebar is collapsed", async () => {
     renderScreen("codex", "out_of_pool", true);
-
-    const poolStrip = await screen.findByTestId("pool-status-strip");
+    await screen.findByRole("group", { name: "账号筛选条件" });
     expect(screen.queryByTestId("workspace-toolbar-leading")).not.toBeInTheDocument();
-    expect(within(poolStrip).getByRole("button", { name: "配置 Codex 基线模型" })).toBeInTheDocument();
+    expect(screen.queryByTestId("pool-status-strip")).not.toBeInTheDocument();
   });
 
   it("reorders accounts when a dragged handle is released over the placeholder slot", async () => {
@@ -1889,6 +1714,7 @@ describe("AccountsScreen", () => {
         platform: "codex",
         moved_account_id: "cred-official-1",
         group_id: "codex-out",
+        keyword: null,
         previous_account_id: "cred-api-1",
         next_account_id: null,
         filters: [],
@@ -1925,6 +1751,7 @@ describe("AccountsScreen", () => {
         platform: "codex",
         moved_account_id: "cred-api-1",
         group_id: "codex-out",
+        keyword: null,
         previous_account_id: null,
         next_account_id: "cred-official-1",
         filters: [],
@@ -1982,7 +1809,7 @@ describe("AccountsScreen", () => {
     await screen.findByText("Team Account");
     expect(screen.getByTestId("account-list")).toHaveAttribute("data-account-layout", "list");
     expect(
-      within(await openRefreshMenu()).getByRole("menuitemradio", { name: "列表模式" }),
+      within(await openMoreMenu()).getByRole("menuitemradio", { name: "列表模式" }),
     ).toHaveAttribute("aria-checked", "true");
 
     await selectAccountLayout("卡片模式");
@@ -2001,7 +1828,7 @@ describe("AccountsScreen", () => {
 
     expect(await screen.findByTestId("account-card-cred-api-1")).toBeInTheDocument();
     expect(
-      within(await openRefreshMenu()).getByRole("menuitemradio", { name: "卡片模式" }),
+      within(await openMoreMenu()).getByRole("menuitemradio", { name: "卡片模式" }),
     ).toHaveAttribute("aria-checked", "true");
   });
 
@@ -2051,10 +1878,10 @@ describe("AccountsScreen", () => {
     expect(within(card).queryByText("官方")).not.toBeInTheDocument();
     expect(within(card).queryByText("Token")).not.toBeInTheDocument();
     expect(within(card).getByText("正常")).toBeInTheDocument();
-    expect(card).toHaveTextContent("请求 3");
     expect(card).toHaveTextContent("成功率 66.7%");
-    // The card is too narrow for the success/failure breakdown the row spells out.
-    expect(within(card).getByText("· 成功 2 · 失败 1")).toHaveClass("hidden");
+    await userEvent.click(within(card).getByRole("button", { name: "成功率 66.7% 详情" }));
+    expect(screen.getByLabelText("请求统计详情").querySelector("dl")).toHaveTextContent("请求3成功 / 失败2 / 1");
+    await userEvent.keyboard("{Escape}");
     expect(within(card).getByLabelText("选择 Team Account")).toBeInTheDocument();
     expect(within(card).getByLabelText("拖动 Team Account")).toBeInTheDocument();
 
@@ -2065,87 +1892,82 @@ describe("AccountsScreen", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the request duration only once 请求耗时 is switched on", async () => {
+  it("shows request durations in stats details without a display switch", async () => {
     vi.mocked(listRouteCredentials).mockResolvedValue([
       { ...credentialsFixture[0], last_duration_ms: 2_480, avg_recent_duration_ms: 1_910.4 },
     ]);
     renderScreen();
-
-    // 默认不显示：这一块要用右上角下拉里的开关打开。
-    await screen.findByText("Team Account");
-    expect(screen.queryByTestId("account-latency-cred-official-1")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
-    await userEvent.click(screen.getByLabelText("显示请求耗时"));
-
-    const tag = await screen.findByTestId("account-latency-cred-official-1");
-    expect(tag).toHaveTextContent("耗时 2.5s");
-    // 鼠标移过看最近 10 次的平均，别的都在 title 里。
-    expect(tag).toHaveAttribute(
-      "title",
-      "最近 10 次成功请求平均 1.9s（最近一次 2.5s）",
-    );
-    expect(window.localStorage.getItem(ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY)).toContain(
-      '"showLatencyStats":true',
-    );
+    await userEvent.click(await screen.findByRole("button", { name: "成功率 66.7% 详情" }));
+    const detail = screen.getByLabelText("请求统计详情");
+    expect(within(detail).getByText("最近耗时").nextElementSibling).toHaveTextContent("2.5s");
+    expect(within(detail).getByText("平均耗时").nextElementSibling).toHaveTextContent("1.9s");
   });
 
-  it("places reset time after request duration and lets the refresh menu hide it", async () => {
+  it("places reset time after unified stats and lets the refresh menu hide it", async () => {
     vi.mocked(listRouteCredentials).mockResolvedValue([
-      {
-        ...credentialsFixture[0],
-        reset_primary: "2026-09-07T12:00:00Z",
-        last_duration_ms: 384,
-      },
+      { ...credentialsFixture[0], reset_primary: "2026-09-07T12:00:00Z", last_duration_ms: 384 },
     ]);
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({
-        showAccountType: false,
-        showModelList: false,
-        showRequestStats: true,
-        showLatencyStats: true,
-      }),
-    );
     renderScreen();
-
     const row = await screen.findByLabelText("放置在 Team Account 前");
-    const latency = within(row).getByTestId("account-latency-cred-official-1");
+    const strip = within(row).getByTestId("account-stats-strip-cred-official-1");
     const reset = within(row).getByTestId("account-reset-time-cred-official-1");
-    expect(latency.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
+    expect(strip.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     const toggle = screen.getByLabelText("显示重置时间");
     expect(toggle).toBeChecked();
     await userEvent.click(toggle);
     expect(within(row).queryByTestId("account-reset-time-cred-official-1")).not.toBeInTheDocument();
   });
 
-  it("keeps reset time after duration in card footer", async () => {
+  it("keeps reset time after unified stats in card footer", async () => {
     vi.mocked(listRouteCredentials).mockResolvedValue([
-      {
-        ...credentialsFixture[0],
-        reset_primary: "2026-09-07T12:00:00Z",
-        last_duration_ms: 384,
-      },
+      { ...credentialsFixture[0], reset_primary: "2026-09-07T12:00:00Z", last_duration_ms: 384 },
     ]);
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({
-        showAccountType: false,
-        showModelList: false,
-        showRequestStats: true,
-        showLatencyStats: true,
-        showResetTime: true,
-      }),
-    );
     renderScreen();
     await selectAccountLayout("卡片模式");
+    const footer = await screen.findByTestId("account-card-footer-cred-official-1");
+    const strip = within(footer).getByTestId("account-stats-strip-cred-official-1");
+    const reset = within(footer).getByTestId("account-reset-time-cred-official-1");
+    expect(strip.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
 
-    const card = await screen.findByTestId("account-card-cred-official-1");
-    const latency = within(card).getByTestId("account-latency-cred-official-1");
-    const reset = within(card).getByTestId("account-reset-time-cred-official-1");
-    expect(latency.compareDocumentPosition(reset) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  it("explicitly shows unavailable provider quota without inventing zero", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([{
+      ...credentialsFixture[0], provider: "gemini", quota_updated_at: "2026-11-30T12:00:00Z",
+      config_json: JSON.stringify({ quota_provider: "gemini", quota_windows: [], quota_message: "未返回项目标识，请先在官方 CLI 完成初始化" }),
+    }]);
+    renderScreen();
+    const notice = await screen.findByTestId("account-quota-unavailable-cred-official-1");
+    expect(notice).toHaveTextContent("额度暂未提供");
+    expect(notice).toHaveAttribute("title", "未返回项目标识，请先在官方 CLI 完成初始化");
+    expect(screen.queryByText(/5H额度 0|周额度 0/)).not.toBeInTheDocument();
+  });
+
+  it("shows separate provider quota resets and last refresh time", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([{
+      ...credentialsFixture[0], provider: "claude", primary_remain: 15, weekly_remain: 60,
+      reset_primary: "2026-12-01T01:00:00Z", reset_weekly: "2026-12-06T00:00:00Z",
+      quota_updated_at: "2026-11-30T12:00:00Z",
+    }]);
+    renderScreen();
+    const resets = await screen.findByTestId("account-reset-time-cred-official-1");
+    expect(resets).toHaveTextContent("5H重置 2026-12-01T01:00:00Z");
+    expect(resets).toHaveTextContent("周额度重置 2026-12-06T00:00:00Z");
+    expect(resets).not.toHaveTextContent("2026-11-30T12:00:00Z");
+    expect(screen.getByTestId("account-quota-updated-cred-official-1")).toHaveTextContent("2026-11-30T12:00:00Z");
+  });
+
+  it("shows Gemini model quotas in the unified pool without five-hour or weekly badges", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([{
+      ...credentialsFixture[0], provider: "gemini", primary_remain: 99, weekly_remain: 99,
+      config_json: JSON.stringify({ quota_provider: "gemini", quota_windows: [
+        { id: "gemini-pro:0", label: "gemini-pro", remaining: 42.5, unit: "percent", reset_at: "2026-12-01T00:00:00Z" },
+      ] }),
+    }]);
+    renderScreen();
+    expect(await screen.findByText("gemini-pro 42.5%")).toBeInTheDocument();
+    expect(screen.queryByText(/5H额度|周额度/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("account-reset-time-cred-official-1")).toHaveTextContent("gemini-pro重置 2026-12-01T00:00:00Z");
   });
 
   it("shows a friendly subscription type and keeps the raw value in hover metadata", async () => {
@@ -2194,6 +2016,35 @@ describe("AccountsScreen", () => {
     expect(within(apiRow).queryByTestId("account-reset-credits-cred-api-1")).not.toBeInTheDocument();
   });
 
+  it("does not show stale Codex credits on a different subscription provider", async () => {
+    vi.mocked(listRouteCredentials).mockResolvedValue([{
+      ...credentialsFixture[0], provider: "gemini",
+      config_json: JSON.stringify({ credits_has_credits: true, credits_balance: "99", rate_limit_reset_credits_available_count: 3 }),
+    }]);
+    renderScreen();
+    const row = within(await screen.findByLabelText("放置在 Team Account 前"));
+    expect(row.queryByTestId("account-credits-cred-official-1")).not.toBeInTheDocument();
+    expect(row.queryByTestId("account-reset-credits-cred-official-1")).not.toBeInTheDocument();
+  });
+
+  it("reports missing quota separately from failures even when another subscription updates", async () => {
+    const credential = credentialsFixture[0];
+    vi.mocked(refreshRouteCredentialsQuota).mockResolvedValue([
+      { credential, updated: true, source: "codex.default_wham_usage", message: null },
+      { credential: { ...credential, id: "second" }, updated: true, source: "none", message: null },
+      { credential: { ...credential, id: "third" }, updated: false, source: "error", message: "unavailable" },
+    ]);
+    renderScreen();
+    await screen.findByText("Team Account");
+    await openMoreMenu();
+    await userEvent.click(screen.getByRole("menuitem", { name: "刷新官方账号额度" }));
+    expect(await screen.findByTestId("quota-refresh-toast")).toHaveTextContent(
+      "官方账号 3 个 · 更新 1 · 失败 1 · 暂无额度数据 1",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "关闭额度刷新提示" }));
+    expect(screen.queryByTestId("quota-refresh-toast")).not.toBeInTheDocument();
+  });
+
   it("shows the quota refresh success message for three seconds", async () => {
     vi.mocked(refreshRouteCredentialQuota).mockResolvedValue({
       credential: {
@@ -2214,6 +2065,10 @@ describe("AccountsScreen", () => {
       await Promise.resolve();
     });
     expect(screen.getByText("已更新额度（codex.default_wham_usage）")).toBeInTheDocument();
+    const notices = screen.getByTestId("floating-operation-notices");
+    expect(notices).toHaveClass("fixed");
+    expect(notices).toContainElement(screen.getByTestId("quota-refresh-toast"));
+    expect(screen.getByTestId("account-workspace")).not.toContainElement(notices);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2999);
     });
@@ -2224,93 +2079,48 @@ describe("AccountsScreen", () => {
     expect(screen.queryByText("已更新额度（codex.default_wham_usage）")).not.toBeInTheDocument();
   });
 
-  it("keeps sub-second durations in milliseconds and says when no average exists", async () => {
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({
-        showAccountType: false,
-        showModelList: true,
-        showRequestStats: true,
-        showLatencyStats: true,
-      }),
-    );
+  it("keeps sub-second durations precise and an unknown average empty in details", async () => {
     vi.mocked(listRouteCredentials).mockResolvedValue([
-      // Only a failed request so far: it has a duration but no average to report.
       { ...credentialsFixture[0], last_duration_ms: 384, avg_recent_duration_ms: null },
     ]);
     renderScreen();
-
-    const tag = await screen.findByTestId("account-latency-cred-official-1");
-    // "0.4s" would hide the difference between 380ms and 440ms.
-    expect(tag).toHaveTextContent("耗时 384ms");
-    expect(tag).toHaveAttribute(
-      "title",
-      "最近一次请求 384ms；还没有成功的请求可以求平均",
-    );
+    await userEvent.click(await screen.findByRole("button", { name: "成功率 66.7% 详情" }));
+    const detail = screen.getByLabelText("请求统计详情");
+    expect(within(detail).getByText("最近耗时").nextElementSibling).toHaveTextContent("384ms");
+    expect(within(detail).getByText("平均耗时").nextElementSibling).toHaveTextContent("—");
   });
 
-  it("leaves the duration out of a row that has never been timed", async () => {
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({
-        showAccountType: false,
-        showModelList: true,
-        showRequestStats: true,
-        showLatencyStats: true,
-      }),
-    );
+  it("does not fabricate zero duration or TPS for an untimed account", async () => {
     renderScreen();
-
-    // Rows from before durations were recorded must not render "耗时 0ms".
-    await screen.findByText("Team Account");
-    expect(screen.queryByTestId("account-latency-cred-official-1")).not.toBeInTheDocument();
+    const strip = await screen.findByTestId("account-stats-strip-cred-official-1");
+    expect(strip).not.toHaveTextContent("0.0tok/s");
+    await userEvent.click(within(strip).getByRole("button", { name: "成功率 66.7% 详情" }));
+    const detail = screen.getByLabelText("请求统计详情");
+    for (const label of ["最近耗时", "平均耗时", "输出速度"]) {
+      expect(within(detail).getByText(label).nextElementSibling).toHaveTextContent("—");
+    }
   });
 
-  it("swaps every stats line for a dot-separated model list when the tag row is off", async () => {
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ showAccountType: false, showModelList: false, showRequestStats: true }),
-    );
+  it("opens full model mappings without replacing any account stats", async () => {
     renderScreen();
-
-    await screen.findByText("Team Account");
-    const line = await screen.findByTestId("account-stats-line-cred-api-1");
-    const other = screen.getByTestId("account-stats-line-cred-official-1");
-    expect(line).toHaveTextContent("暂无请求");
-    expect(line).toHaveAttribute("title", "点击把所有账号的这一行换成模型列表");
-
-    await userEvent.click(line);
-    expect(line).toHaveTextContent("gpt-5");
-    expect(line).not.toHaveTextContent("暂无请求");
-    expect(line.getAttribute("title")).toContain("gpt-5 →");
-    // 一次点击切换整个列表：另一个账号也跟着换成了模型列表（它没配映射，所以是基线模型）。
-    expect(other).toHaveTextContent("基线模型");
-    expect(other).not.toHaveTextContent("请求 3");
-
-    // 从任意一行点回来，整列一起换回统计。
-    await userEvent.click(other);
-    expect(line).toHaveTextContent("暂无请求");
-    expect(other).toHaveTextContent("请求 3");
+    const strip = await screen.findByTestId("account-stats-strip-cred-api-1");
+    await userEvent.click(within(strip).getByRole("button", { name: "1个模型" }));
+    const detail = screen.getByLabelText("模型映射详情");
+    expect(detail).toHaveTextContent("gpt-5 → old-upstream");
+    expect(strip).toHaveTextContent("成功率 -");
+    expect(screen.getByTestId("account-stats-strip-cred-official-1")).toHaveTextContent("成功率 66.7%");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByLabelText("模型映射详情")).not.toBeInTheDocument());
   });
 
-  it("keeps the stats line looking like text rather than a control", async () => {
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({ showAccountType: false, showModelList: false, showRequestStats: true }),
-    );
+  it("keeps stats details and concurrency independently focusable without nested buttons", async () => {
     renderScreen();
-
-    // styles.css lifts every button 1px on hover and scales it on press. On a line of
-    // running text that reads as a card, so both are cancelled on this one.
-    const line = await screen.findByTestId("account-stats-line-cred-api-1");
-    expect(line.className).toContain("hover:translate-y-0");
-    expect(line.className).toContain("active:translate-y-0");
-    expect(line.className).toContain("active:scale-100");
-    // The rest of that chrome — a radius plus a shadow, which together drew a ghost
-    // border around the sentence — cannot be cancelled by a utility class, because
-    // the .accounts-screen rules outweigh one. This attribute is how styles.css is
-    // told to skip the line.
-    expect(line).toHaveAttribute("data-plain-text");
+    const strip = await screen.findByTestId("account-stats-strip-cred-api-1");
+    expect(strip.closest("button, p")).toBeNull();
+    for (const trigger of within(strip).getAllByRole("button")) {
+      expect(trigger.parentElement?.closest("button")).toBeNull();
+      expect(trigger).toHaveAttribute("type", "button");
+    }
   });
 
   it("keeps the quick-edit numbers free of the button chrome too", async () => {
@@ -2332,133 +2142,65 @@ describe("AccountsScreen", () => {
     expect(counter.className).toContain("rounded-full");
   });
 
-  it("keeps the duration next to the stats instead of at the row's right edge", async () => {
-    window.localStorage.setItem(
-      ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({
-        showAccountType: false,
-        showModelList: false,
-        showRequestStats: true,
-        showLatencyStats: true,
-      }),
-    );
+  it("keeps long duration readings available in the detail popover", async () => {
     vi.mocked(listRouteCredentials).mockResolvedValue([
       { ...credentialsFixture[0], last_duration_ms: 110_900, avg_recent_duration_ms: 98_100 },
     ]);
     renderScreen();
-
-    // 统计行占满整行时会把耗时顶到最右边，离它说明的数字十几厘米远。给它一个
-    // 跟名称同宽的下限，短行的耗时就落在名称那些标签的同一列；长行照旧顺着排，
-    // 不会被截断。
-    const line = await screen.findByTestId("account-stats-line-cred-official-1");
-    expect(line.className).not.toContain("flex-1");
-    expect(line.className).toContain("min-[600px]:min-w-64");
-    // margin-left:auto would eat the free space the width floor just created.
-    const latencySlot = screen.getByTestId("account-latency-cred-official-1").parentElement;
-    expect(latencySlot?.className).toContain("shrink-0");
-    expect(latencySlot?.className).not.toContain("ml-auto");
+    await userEvent.click(await screen.findByRole("button", { name: "成功率 66.7% 详情" }));
+    const detail = screen.getByLabelText("请求统计详情");
+    expect(within(detail).getByText("最近耗时").nextElementSibling).toHaveTextContent("110.9s");
+    expect(within(detail).getByText("平均耗时").nextElementSibling).toHaveTextContent("98.1s");
   });
 
-  it("leaves the stats line inert while the model tag row is shown", async () => {
+  it("shows baseline model details through the model-count trigger", async () => {
     renderScreen();
-
-    // 模型列表有自己的一行时，统计行没有可换的东西，就不该是个按钮。
-    await screen.findByText("Team Account");
-    expect(screen.queryByTestId("account-stats-line-cred-api-1")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "全部账号改显示模型列表" }),
-    ).not.toBeInTheDocument();
+    const strip = await screen.findByTestId("account-stats-strip-cred-official-1");
+    await userEvent.click(within(strip).getByRole("button", { name: "0个模型" }));
+    expect(screen.getByLabelText("模型映射详情")).toHaveTextContent("基线模型");
   });
 
-  it("gives the model list its own line in both layouts", async () => {
+  it("uses the same compact model details in list and card layouts", async () => {
     renderScreen();
-
     await screen.findByText("Team Account");
-    const row = await screen.findByLabelText("放置在 Team Account 前");
-    const listRow = within(row).getByTestId("account-model-list-cred-official-1");
-    expect(listRow).toContainElement(within(row).getByText("基线模型"));
-    expect(listRow).not.toContainElement(within(row).getByText("正常"));
-
-    await selectAccountLayout("卡片模式");
-
-    const card = screen.getByTestId("account-card-cred-official-1");
-    const cardRow = within(card).getByTestId("account-model-list-cred-official-1");
-    expect(cardRow).toContainElement(within(card).getByText("基线模型"));
-    expect(cardRow).not.toContainElement(within(card).getByText("正常"));
+    for (const layout of ["列表模式", "卡片模式"] as const) {
+      await selectAccountLayout(layout);
+      const strip = await screen.findByTestId("account-stats-strip-cred-api-1");
+      await userEvent.click(within(strip).getByRole("button", { name: "1个模型" }));
+      expect(screen.getByLabelText("模型映射详情")).toHaveTextContent("gpt-5 → old-upstream");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByLabelText("模型映射详情")).not.toBeInTheDocument());
+    }
   });
 
-  it("sends the card's live counters to the footer and keeps a row's in the badges", async () => {
+  it("keeps card concurrency in unified stats and cooldown in the footer", async () => {
     vi.mocked(listRouteCredentials).mockResolvedValue([
-      {
-        ...credentialsFixture[0],
-        active_request_count: 1,
-        cooldown_until: new Date(Date.now() + 45_000).toISOString(),
-        max_concurrency: 2,
-      },
+      { ...credentialsFixture[0], active_request_count: 1, cooldown_until: new Date(Date.now() + 45_000).toISOString(), max_concurrency: 2 },
     ]);
     renderScreen();
-
-    await screen.findByText("Team Account");
     await selectAccountLayout("卡片模式");
-
     const card = screen.getByTestId("account-card-cred-official-1");
     const footer = within(card).getByTestId("account-card-footer-cred-official-1");
-    // 右下角：footer 是卡片最后一块（mt-auto 贴底），计数器又是 footer 的末尾。
     expect(card.lastElementChild).toBe(footer);
-    expect(footer.firstElementChild).toContainElement(within(card).getByText(/请求 3/));
-    expect(footer.lastElementChild).toContainElement(
-      within(card).getByTestId("credential-activity-cred-official-1"),
-    );
-    expect(footer.lastElementChild).toContainElement(
-      within(card).getByTestId("credential-cooldown-cred-official-1"),
-    );
-    expect(within(card).getByTestId("account-model-list-cred-official-1")).not.toContainElement(
-      within(card).getByTestId("credential-cooldown-cred-official-1"),
-    );
-
-    // 列表模式：两个计数器都留在徽章行，并发排在最后（余额之后），冷却紧跟状态标签。
+    expect(footer).toContainElement(within(card).getByRole("button", { name: "当前并发 1/2，点击修改" }));
+    expect(footer).toContainElement(within(card).getByTestId("credential-cooldown-cred-official-1"));
     await selectAccountLayout("列表模式");
-    const row = await screen.findByLabelText("放置在 Team Account 前");
-    expect(screen.queryByTestId("account-card-footer-cred-official-1")).not.toBeInTheDocument();
-    const rowBadges = within(row).getByText("正常").closest("div");
-    const activity = within(row).getByTestId("credential-activity-cred-official-1");
-    expect(rowBadges).toContainElement(activity);
-    expect(rowBadges).toContainElement(
-      within(row).getByTestId("credential-cooldown-cred-official-1"),
-    );
-    expect(rowBadges?.lastElementChild).toBe(activity);
+    const row = screen.getByLabelText("放置在 Team Account 前");
+    const badges = within(row).getByText("正常").closest("div");
+    expect(badges).toContainElement(within(row).getByTestId("credential-activity-cred-official-1"));
+    expect(badges).toContainElement(within(row).getByTestId("credential-cooldown-cred-official-1"));
   });
 
-  it("keeps the card footer for a live counter when request stats are hidden", async () => {
-    window.localStorage.setItem(
-      "ai-switch.account-display-preferences",
-      JSON.stringify({ showAccountType: false, showModelList: true, showRequestStats: false }),
-    );
+  it("keeps card stats and concurrency despite the retired hidden-stats preference", async () => {
+    window.localStorage.setItem(ACCOUNT_DISPLAY_PREFERENCES_STORAGE_KEY, JSON.stringify({ showRequestStats: false }));
     vi.mocked(listRouteCredentials).mockResolvedValue([
-      {
-        ...credentialsFixture[0],
-        active_request_count: 1,
-        max_concurrency: 2,
-      },
+      { ...credentialsFixture[0], active_request_count: 1, max_concurrency: 2 },
     ]);
     renderScreen();
-
-    await screen.findByText("Team Account");
     await selectAccountLayout("卡片模式");
-
-    const card = screen.getByTestId("account-card-cred-official-1");
-    expect(card).not.toHaveTextContent("请求 3");
-    expect(
-      within(card).getByTestId("account-card-footer-cred-official-1"),
-    ).toContainElement(within(card).getByTestId("credential-activity-cred-official-1"));
-
-    // 列表模式不需要这个兜底：并发本来就在徽章行，跟请求统计的开关无关。
-    await selectAccountLayout("列表模式");
-    const row = await screen.findByLabelText("放置在 Team Account 前");
-    expect(row).not.toHaveTextContent("请求 3");
-    expect(within(row).getByText("正常").closest("div")).toContainElement(
-      within(row).getByTestId("credential-activity-cred-official-1"),
-    );
+    const footer = await screen.findByTestId("account-card-footer-cred-official-1");
+    expect(footer).toHaveTextContent("成功率 66.7%");
+    expect(within(footer).getByRole("button", { name: "当前并发 1/2，点击修改" })).toBeInTheDocument();
   });
 
   it("reorders accounts when a card is dropped on the right half of its neighbour", async () => {
@@ -2490,6 +2232,7 @@ describe("AccountsScreen", () => {
         platform: "codex",
         moved_account_id: "cred-official-1",
         group_id: "codex-out",
+        keyword: null,
         previous_account_id: "cred-api-1",
         next_account_id: null,
         filters: [],
@@ -2520,6 +2263,7 @@ describe("AccountsScreen", () => {
         platform: "codex",
         moved_account_id: "cred-official-1",
         group_id: "codex-out",
+        keyword: null,
         previous_account_id: "cred-api-1",
         next_account_id: null,
         filters: [],
@@ -2533,57 +2277,28 @@ describe("AccountsScreen", () => {
     );
   });
 
-  it("keeps session management on non-Codex platforms", async () => {
+  it("leaves session management to navigation even on non-Codex platforms", async () => {
     renderScreen("claude");
 
-    expect(await screen.findByRole("button", { name: "会话管理" })).toBeInTheDocument();
+    await screen.findByRole("group", { name: "账号筛选条件" });
+    expect(screen.queryByRole("button", { name: "会话管理" })).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "配置 Codex 基线模型" }),
     ).not.toBeInTheDocument();
   });
 
-  it("opens the Codex baseline model editor and saves ordered models", async () => {
-    const user = userEvent.setup();
-    vi.mocked(setRoutePoolBaselineModels).mockImplementation(async ({ platform, models }) => ({
-      platform,
-      groups: [],
-      group_id: null,
-      active_group_id: null,
-      account_ids: [],
-      model_mode: "aggregate",
-      baseline_models: models,
-      default_baseline_models: [
-        "gpt-6-astra",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
-        "gpt-5.5",
-      ],
-      stats: statsFixture({}),
-    }));
+  it("leaves baseline editing in settings and restores focus when closing the supplier menu", async () => {
     renderScreen();
-
-    await user.click(await screen.findByRole("button", { name: "配置 Codex 基线模型" }));
-    expect(await screen.findByRole("dialog", { name: "Codex 基线模型" })).toBeInTheDocument();
-    expect(screen.getByLabelText("基线模型 1")).toHaveValue("gpt-6-astra");
-
-    await user.click(screen.getByRole("button", { name: "添加模型" }));
-    await user.type(screen.getByLabelText("基线模型 6"), "custom-x");
-    await user.click(screen.getByRole("button", { name: "保存" }));
-
-    await waitFor(() =>
-      expect(setRoutePoolBaselineModels).toHaveBeenCalledWith({
-        platform: "codex",
-        models: [
-          "gpt-6-astra",
-          "gpt-5.6-sol",
-          "gpt-5.6-terra",
-          "gpt-5.6-luna",
-          "gpt-5.5",
-          "custom-x",
-        ],
-      }),
-    );
+    await screen.findByText("Team Account");
+    const trigger = screen.getByRole("button", { name: "更多操作" });
+    await userEvent.click(trigger);
+    expect(screen.queryByLabelText("配置 Codex 基线模型")).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "刷新官方账号额度" })).toBeInTheDocument();
+    screen.getByRole("menuitemradio", { name: "卡片模式" }).focus();
+    await userEvent.keyboard("{Escape}");
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+    expect(setRoutePoolBaselineModels).not.toHaveBeenCalled();
   });
 
   it("keeps side toolbar content visible when the window is not pinned to the top", () => {
@@ -2592,15 +2307,15 @@ describe("AccountsScreen", () => {
 
     const workspace = screen.getByTestId("account-workspace");
     const toolbar = screen.getByTestId("account-workspace-toolbar");
-    expect(workspace).toHaveStyle("grid-template-rows: 60px minmax(0, 1fr) 32px");
+    expect(workspace).toHaveStyle("grid-template-rows: auto minmax(0, 1fr) 32px");
 
     act(() => {
       vi.advanceTimersByTime(2600);
     });
-    expect(workspace).toHaveStyle("grid-template-rows: 60px minmax(0, 1fr) 32px");
-    expect(toolbar).toContainElement(screen.getByTestId("pool-status-strip"));
+    expect(workspace).toHaveStyle("grid-template-rows: auto minmax(0, 1fr) 32px");
+    expect(screen.queryByTestId("pool-status-strip")).not.toBeInTheDocument();
     expect(screen.queryByTestId("workspace-toolbar-leading")).not.toBeInTheDocument();
-    expect(within(screen.getByTestId("pool-status-strip")).getByRole("button", { name: "配置 Codex 基线模型" })).toBeInTheDocument();
+    expect(within(toolbar).getByRole("button", { name: "搜索账号" })).toBeInTheDocument();
   });
 
   it.each([
@@ -2625,7 +2340,12 @@ describe("AccountsScreen", () => {
     expect(emptyState.parentElement!.parentElement!).toHaveClass("flex-1", "flex-col");
     expect(screen.getByTestId("account-list")).toHaveClass("hidden");
     expect(workspace.lastElementChild).toBe(screen.getByTestId("account-workspace-status-bar"));
-    if (!hideSegmentTabs) expect(screen.getByRole("tablist")).toHaveClass("shrink-0");
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    if (hideSegmentTabs) {
+      expect(screen.queryByRole("combobox", { name: "渠道类型" })).not.toBeInTheDocument();
+    } else {
+      expect(within(screen.getByTestId("account-workspace-toolbar")).getByRole("combobox", { name: "渠道类型" })).toBeInTheDocument();
+    }
   });
 
   it("lets the sticky filter container grow with a long account list", async () => {
@@ -2887,7 +2607,7 @@ describe("AccountsScreen", () => {
     expect(screen.getByText("Team Account")).toBeInTheDocument();
     expect(screen.getByText("API Account")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByLabelText("移除筛选 Codex Batch"));
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "筛选 Codex Batch" }));
     expect(screen.queryByText("Team Account")).not.toBeInTheDocument();
     expect(screen.getByText("API Account")).toBeInTheDocument();
   });
@@ -3117,6 +2837,29 @@ describe("AccountsScreen", () => {
     expect(emptyState).toHaveClass("flex-1", "items-center", "justify-center");
   });
 
+  it("distinguishes a retained legacy Claude default without changing its saved name", async () => {
+    const groups = routePoolGroupsFixture();
+    groups.push({ ...groups[0], id: "claude-default", account_count: 0, is_active: false });
+    vi.mocked(getRoutePool).mockImplementation(async (platform, groupId) => ({
+      platform,
+      groups,
+      group_id: groupId ?? "codex-default",
+      active_group_id: "codex-default",
+      account_ids: [],
+      model_mode: "aggregate",
+      baseline_models: [],
+      default_baseline_models: [],
+      stats: statsFixture(),
+    }));
+    renderScreen("codex", "in_pool");
+
+    const footer = screen.getByTestId("account-workspace-status-bar");
+    expect(await within(footer).findByRole("button", { name: "默认组，当前激活" })).toBeInTheDocument();
+    const legacy = await within(footer).findByRole("button", { name: /默认组 · (旧 Claude 分组|Legacy Claude group)/ });
+    fireEvent.contextMenu(legacy);
+    expect(within(screen.getByRole("dialog", { name: "编辑分组" })).getByLabelText("分组名称")).toHaveValue("默认组");
+  });
+
   it("renders dynamic groups and supports creation, editing, and moving accounts", async () => {
     poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen();
@@ -3148,8 +2891,8 @@ describe("AccountsScreen", () => {
       active_group_id: "codex-default",
       account_ids: [],
       model_mode: "aggregate",
-      baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-      default_baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      default_baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
       stats: statsFixture(),
     });
     await userEvent.click(
@@ -3181,8 +2924,8 @@ describe("AccountsScreen", () => {
       active_group_id: "codex-default",
       account_ids: ["cred-official-1"],
       model_mode: "aggregate",
-      baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-      default_baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      default_baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
       stats: statsFixture(),
     });
     await userEvent.click(
@@ -3237,7 +2980,7 @@ describe("AccountsScreen", () => {
     expect(screen.queryByText("用量总览")).not.toBeInTheDocument();
   });
 
-  it("shows Hermes as partial while letting it write its own config", async () => {
+  it("keeps Hermes account restrictions without a duplicate configuration entry", async () => {
     const hermesCredentials: RouteCredential[] = credentialsFixture.map((credential) => ({
       ...credential,
       id: credential.kind === "official" ? "hermes-official" : "hermes-api",
@@ -3265,8 +3008,8 @@ describe("AccountsScreen", () => {
       active_group_id: null,
       account_ids: hermesCredentials.map((credential) => credential.id),
       model_mode: "aggregate",
-      baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
-      default_baseline_models: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
+      default_baseline_models: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"],
       stats: statsFixture({ member_count: 2 }),
     });
     vi.mocked(getRouteProxyStatus).mockResolvedValue({
@@ -3280,14 +3023,10 @@ describe("AccountsScreen", () => {
     const onOpenClientSetup = vi.fn();
     renderScreen("hermes", "out_of_pool", false, createQueryClient(), undefined, onOpenClientSetup);
 
-    // Still "partial": no official vendor account to import, route, or bill.
-    expect(await screen.findByLabelText("Hermes 部分支持")).toBeInTheDocument();
-    const writeConfig = screen.getByLabelText("写入路由配置文件");
-    expect(writeConfig).toBeEnabled();
-    // 写入交互整体搬到了客户端接入页；这里只负责把入口递过去。
-    await userEvent.click(writeConfig);
-    expect(onOpenClientSetup).toHaveBeenCalledWith("hermes");
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
+    await screen.findByText("Hermes API");
+    expect(screen.queryByLabelText("写入路由配置文件")).not.toBeInTheDocument();
+    expect(onOpenClientSetup).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(screen.getByLabelText("刷新官方账号额度")).toBeDisabled();
     await waitFor(() => expect(refreshRouteCredentialsQuota).not.toHaveBeenCalled());
 
@@ -3538,85 +3277,59 @@ describe("AccountsScreen", () => {
     );
   });
 
-  it("removes content rejection compatibility from config when edited off", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      platform: "codex" as const,
-      display_name: "Compat Edit",
-      config_json: JSON.stringify({
-        base_url: "https://api.upstream.test/v1",
-        interface_format: "openai",
-        model_mappings: [],
-        content_rejection_compat: "trim_old_tool_outputs",
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue(api);
+  it.each(["openai", "openai-responses", "anthropic", "gemini"])(
+    "uses only the request pipeline for %s processing options when editing",
+    async interface_format => {
+      await editRequestPipeline({ interface_format });
+      await openFormTab("高级");
+      expect(screen.getByRole("button", { name: "前往请求头设置" })).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Brotli|内容过滤兼容|图片超限兼容|兼容 custom 工具|明文推理兼容|跨资源状态剥离|推理兼容清理|强制回传推理内容|内联远程图片|纠偏提醒/)).not.toBeInTheDocument();
+      const { saved } = await saveRequestPipeline();
+      for (const key of ["request_brotli_compression", "content_rejection_compat", "image_limit_compat",
+        "responses_custom_tool_compat", "responses_plaintext_reasoning_compat", "responses_cross_resource_strip",
+        "responses_encrypted_content_cleanup", "responses_encrypted_content_aggressive_strip",
+        "force_reasoning_content", "inline_remote_images", "turn_reminder", "turn_reminder_text"]) {
+        expect(saved).not.toHaveProperty(key);
+      }
+    },
+  );
 
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 Compat Edit" }));
-    await openFormTab("高级");
-    const toggle = screen.getByLabelText("内容过滤兼容");
+  it.each([
+    ["content_rejection_compat", "trim_old_tool_outputs", "历史工具输出裁剪", "contentRejection"],
+    ["responses_custom_tool_compat", true, "自定义工具兼容", "customToolCompat"],
+    ["force_reasoning_content", true, "推理字段补齐", "forceReasoning"],
+    ["turn_reminder", true, "每轮纠偏提醒", "turnReminder"],
+  ] as const)("disables a migrated %s only in the request pipeline", async (key, value, name, id) => {
+    await editRequestPipeline({ [key]: value });
+    const toggle = await screen.findByRole("switch", { name: `Enable plugin ${name}` });
     expect(toggle).toBeChecked();
     await userEvent.click(toggle);
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.content_rejection_compat).toBeUndefined();
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin(id)?.enabled).toBe(false);
+    expect(saved[key]).toEqual(value);
+    expect(saved).not.toHaveProperty("inline_remote_images");
   });
 
-  it("writes image limit compatibility when edited on", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      platform: "codex" as const,
-      display_name: "Image Limit Off",
-      config_json: JSON.stringify({
-        base_url: "https://api.upstream.test/v1",
-        interface_format: "openai",
-        model_mappings: [],
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue(api);
-
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 Image Limit Off" }));
-    await openFormTab("高级");
-    await userEvent.click(screen.getByLabelText("图片超限兼容"));
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.image_limit_compat).toBe("trim_old_images");
+  it("changes image trimming without losing the migrated remote image option", async () => {
+    await editRequestPipeline({ inline_remote_images: true, image_limit_compat: "trim_old_images" });
+    await userEvent.click(await screen.findByRole("button", { name: "Configure 图片处理" }));
+    const trim = screen.getByLabelText("图片处理 限制历史图片数量");
+    expect(trim).toBeChecked();
+    await userEvent.click(trim);
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin("imageProcessing")?.config).toMatchObject({ inline_remote: true, trim_old_images: false });
+    expect(saved.image_limit_compat).toBe("trim_old_images");
   });
 
-  it("removes image limit compatibility from config when edited off", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      platform: "codex" as const,
-      display_name: "Image Limit Edit",
-      config_json: JSON.stringify({
-        base_url: "https://api.upstream.test/v1",
-        interface_format: "openai",
-        model_mappings: [],
-        image_limit_compat: "trim_old_images",
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue(api);
-
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 Image Limit Edit" }));
-    await openFormTab("高级");
-    const toggle = screen.getByLabelText("图片超限兼容");
-    expect(toggle).toBeChecked();
-    await userEvent.click(toggle);
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.image_limit_compat).toBeUndefined();
+  it("enables image trimming without writing a legacy image setting", async () => {
+    await editRequestPipeline();
+    await userEvent.click(screen.getByRole("button", { name: "添加中间件" }));
+    await userEvent.click(screen.getByRole("button", { name: "添加 图片处理" }));
+    await userEvent.click(screen.getByLabelText("图片处理 限制历史图片数量"));
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin("imageProcessing")?.config.trim_old_images).toBe(true);
+    expect(saved).not.toHaveProperty("image_limit_compat");
+    expect(saved).not.toHaveProperty("inline_remote_images");
   });
 
   it("points at the image limit compatibility switch when the upstream caps images", async () => {
@@ -3657,7 +3370,7 @@ describe("AccountsScreen", () => {
     const firstRow = await screen.findByLabelText("放置在 Image On 前");
     const secondRow = screen.getByLabelText("放置在 Image Off 前");
     expect(within(firstRow).getByText(/已开启图片超限兼容/)).toBeInTheDocument();
-    expect(within(secondRow).getByText(/可在账号编辑中开启「图片超限兼容」/)).toBeInTheDocument();
+    expect(within(secondRow).getByText(/请求处理.*图片处理.*限制历史图片数量/)).toBeInTheDocument();
   });
 
   it("labels content rejection and explains content-blocked with the B1 state", async () => {
@@ -3690,8 +3403,30 @@ describe("AccountsScreen", () => {
     const firstRow = await screen.findByLabelText("放置在 B1 Enabled 前");
     const secondRow = screen.getByLabelText("放置在 B1 Disabled 前");
     expect(within(firstRow).getByText("失败类型：内容被上游过滤")).toBeInTheDocument();
-    expect(within(firstRow).getByText(/已尝试省略旧工具输出后重试/)).toBeInTheDocument();
-    expect(within(secondRow).getByText(/可在账号编辑中开启「内容过滤兼容」/)).toBeInTheDocument();
+    expect(within(firstRow).getByText(/已开启历史工具输出裁剪/)).toBeInTheDocument();
+    expect(within(secondRow).getByText(/请求处理.*历史工具输出裁剪/)).toBeInTheDocument();
+  });
+
+  it.each(["process", "passthrough"])("uses the active request pipeline for failure hints in %s mode", async mode => {
+    const api = {
+      ...credentialsFixture[1], status: "error" as const, last_failure_kind: "content_rejected",
+      last_failure_message: "content-blocked", last_failure_response_json: '{"error":{"message":"too many images"}}',
+      config_json: JSON.stringify({
+        content_rejection_compat: "trim_old_tool_outputs",
+        pipeline: {
+          version: 2, catalog_revision: 1, response: { mode: "process", chain: [] },
+          request: { mode, chain: [
+            { id: "builtin.request.contentRejection", enabled: false, config: {} },
+            { id: "builtin.request.imageProcessing", enabled: true, config: { trim_old_images: true } },
+          ] },
+        },
+      }),
+    };
+    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
+    renderScreen();
+    const row = within(await screen.findByLabelText("放置在 API Account 前"));
+    expect(row.getByText(/请求处理.*历史工具输出裁剪/)).toBeInTheDocument();
+    expect(Boolean(row.queryByText(/已开启图片超限兼容/))).toBe(mode === "process");
   });
 
   it("explains that an exhausted budget pool is the relay's, not the user's own quota", async () => {
@@ -3903,63 +3638,120 @@ describe("AccountsScreen", () => {
     expect(screen.getByLabelText("账号 JSON").getAttribute("placeholder")).toContain('"provider": "claude"');
   });
 
-  it("places Codex OAuth beside JSON import and requires the shared batch name", async () => {
+  it("imports JSON without requiring a batch name", async () => {
     renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
-    await userEvent.click(screen.getByRole("button", { name: "批量导入" }));
-    const oauth = screen.getByRole("button", { name: "OAuth 登录 Codex" });
-    const files = screen.getByRole("button", { name: "导入 JSON 文件" });
-    expect(oauth.parentElement).toBe(files.parentElement);
-    await userEvent.click(oauth);
-    expect(screen.getByText("批量名称不能为空")).toBeInTheDocument();
-    expect(screen.queryByRole("dialog", { name: "OAuth 登录 Codex" })).not.toBeInTheDocument();
-    expect(startCodexOAuth).not.toHaveBeenCalled();
-    await userEvent.type(screen.getByLabelText("导入批量名称"), "OAuth batch");
-    await userEvent.click(oauth);
-    expect(screen.getByRole("dialog", { name: "OAuth 登录 Codex" })).toHaveTextContent("OAuth batch");
-    expect(screen.getByLabelText("账号 JSON")).not.toBeVisible();
-  });
-
-  it("disables Codex OAuth in Web mode and hides it for other platforms", async () => {
-    vi.mocked(isDesktop).mockReturnValue(false);
-    const { unmount } = renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
-    await userEvent.click(screen.getByRole("button", { name: "批量导入" }));
-    expect(screen.getByRole("button", { name: "OAuth 登录 Codex" })).toBeDisabled();
-    unmount();
-    vi.mocked(isDesktop).mockReturnValue(true);
-    renderScreen("claude");
     await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
     await userEvent.click(screen.getByRole("button", { name: "批量导入" }));
     expect(screen.queryByRole("button", { name: "OAuth 登录 Codex" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("OAuth 凭证列表")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("导入批量名称")).not.toBeRequired();
+    fireEvent.change(screen.getByLabelText("账号 JSON"), { target: { value: '{"type":"codex","access_token":"synthetic"}' } });
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(importOfficialRouteCredentialsFromText).toHaveBeenCalledWith({
+      text: '{"type":"codex","access_token":"synthetic"}', batch_name: null,
+    }));
   });
 
-  it.each([true, false])("imports a Codex OAuth account with join-current-group=%s without changing JSON", async (join) => {
-    const status = {
-      session_id: "oauth-session", method: "browser" as const, status: "succeeded" as const,
-      authorization_url: null, user_code: null, expires_at: "2026-09-15T01:00:00Z",
-      account: { id: "oauth-account", display_name: "oauth@example.test", email: "oauth@example.test" }, error: null,
-    };
-    vi.mocked(startCodexOAuth).mockResolvedValue(status);
+  it("keeps OAuth authorization disabled on the Web but permits reviewed draft import", async () => {
+    vi.mocked(isDesktop).mockReturnValue(false);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 导入" }));
+    for (const vendor of ["Codex", "Claude", "Gemini", "Grok"]) {
+      expect(screen.getByRole("button", { name: `OAuth 登录 ${vendor}` })).toBeDisabled();
+    }
+    expect(screen.getByRole("button", { name: "Codex 设备码登录" })).toBeDisabled();
+    expect(screen.queryByRole("combobox", { name: "OAuth 来源" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("OAuth 凭证列表")).toHaveValue("[]");
+    expect(screen.getByLabelText("OAuth 批量名称")).not.toBeRequired();
+    expect(startSubscriptionOAuth).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("stages OAuth before reviewed save with join-current-group=%s", async (join) => {
+    vi.mocked(startSubscriptionOAuth).mockResolvedValue({
+      session_id: "staged-gemini", vendor: "gemini", method: "browser", phase: "succeeded",
+      credential_json: { type: "gemini", access_token: "synthetic" },
+      authorization_url: null, user_code: null, expires_at: "2026-12-13T00:00:00Z", error: null,
+    });
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
     await userEvent.click(screen.getByRole("button", { name: "批量导入" }));
-    await userEvent.type(screen.getByLabelText("导入批量名称"), "OAuth batch");
     fireEvent.change(screen.getByLabelText("账号 JSON"), { target: { value: "user-owned-json" } });
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 导入" }));
     await userEvent.click(screen.getByLabelText("提交完重置表单"));
     if (!join) await userEvent.click(screen.getByLabelText("创建后加入当前分组"));
-    await userEvent.click(screen.getByRole("button", { name: "OAuth 登录 Codex" }));
-    await userEvent.click(screen.getByRole("button", { name: "浏览器授权" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "OAuth 登录 Codex" })).not.toBeInTheDocument());
-    expect(startCodexOAuth).toHaveBeenCalledWith({ method: "browser", batch_name: "OAuth batch" });
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 登录 Gemini" }));
+    expect(await screen.findByText(/已追加 1 条凭证，尚未保存/)).toBeInTheDocument();
+    expect(startSubscriptionOAuth).toHaveBeenCalledWith({ vendor: "gemini", method: "browser" });
+    expect(screen.getByRole("button", { name: "保存账号" })).toBeEnabled();
+    expect(JSON.parse((screen.getByLabelText("OAuth 凭证列表") as HTMLTextAreaElement).value)).toEqual([
+      { type: "gemini", access_token: "synthetic" },
+    ]);
     expect(importOfficialRouteCredentialsFromText).not.toHaveBeenCalled();
-    if (join) {
-      expect(moveRoutePoolGroupMembers).toHaveBeenCalledWith(expect.objectContaining({ platform: "codex", account_ids: ["oauth-account"] }));
-    } else {
-      expect(moveRoutePoolGroupMembers).not.toHaveBeenCalled();
-    }
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(importOfficialRouteCredentialsFromText).toHaveBeenCalledWith({ text: expect.any(String), batch_name: null }));
+    expect(JSON.parse(vi.mocked(importOfficialRouteCredentialsFromText).mock.calls[0][0].text)).toEqual([{ type: "gemini", access_token: "synthetic" }]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "新增账号" })).not.toBeInTheDocument());
+    if (join) expect(moveRoutePoolGroupMembers).toHaveBeenCalledWith(expect.objectContaining({ account_ids: ["cred-official-1"] }));
+    else expect(moveRoutePoolGroupMembers).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "批量导入" }));
     expect(screen.getByLabelText("账号 JSON")).toHaveValue("user-owned-json");
+  });
+
+  it("blocks saving and switching OAuth imports until cancellation settles", async () => {
+    const session = { session_id: "waiting", vendor: "codex", method: "device_code" } as const;
+    vi.mocked(startSubscriptionOAuth).mockResolvedValueOnce({ ...session, phase: "waiting", user_code: "ABCD" });
+    vi.mocked(cancelSubscriptionOAuth).mockResolvedValueOnce({ ...session, phase: "cancelled" });
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 导入" }));
+    await userEvent.click(screen.getByRole("button", { name: "Codex 设备码登录" }));
+    expect(startSubscriptionOAuth).toHaveBeenCalledWith({ vendor: "codex", method: "device_code" });
+    expect(await screen.findByText("ABCD")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存账号" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "批量导入" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "OAuth 登录 Claude" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "取消授权" }));
+    expect(cancelSubscriptionOAuth).toHaveBeenCalledWith("waiting");
+    await waitFor(() => expect(screen.getByRole("button", { name: "批量导入" })).toBeEnabled());
+    expect(screen.queryByText("ABCD")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("OAuth 凭证列表")).toHaveValue("[]");
+    expect(importOfficialRouteCredentialsFromText).not.toHaveBeenCalled();
+  });
+
+  it("preserves failed OAuth appends on reopen and saves only the reviewed list with its own batch", async () => {
+    vi.mocked(startSubscriptionOAuth).mockResolvedValueOnce({
+      session_id: "resume", vendor: "grok", method: "browser", phase: "succeeded", credential_json: { type: "grok" },
+    });
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 导入" }));
+    fireEvent.change(screen.getByLabelText("OAuth 批量名称"), { target: { value: "  review batch  " } });
+    fireEvent.change(screen.getByLabelText("OAuth 凭证列表"), { target: { value: "bad JSON" } });
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 登录 Grok" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("JSON");
+    expect(screen.getByRole("button", { name: "保存账号" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "关闭新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "新增账号" }));
+    expect(screen.getByLabelText("OAuth 凭证列表")).toHaveValue("bad JSON");
+    fireEvent.change(screen.getByLabelText("OAuth 凭证列表"), { target: { value: '[{"type":"claude"}]' } });
+    await userEvent.click(screen.getByRole("button", { name: "重试追加凭证" }));
+    expect(importOfficialRouteCredentialsFromText).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(importOfficialRouteCredentialsFromText).toHaveBeenCalledWith({
+      text: JSON.stringify([{ type: "claude" }, { type: "grok" }], null, 2), batch_name: "review batch",
+    }));
+  });
+
+  it.each(["[]", "{}", "[null]", "broken-json"])("rejects an invalid OAuth draft %s without importing", async (draft) => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "OAuth 导入" }));
+    fireEvent.change(screen.getByLabelText("OAuth 凭证列表"), { target: { value: draft } });
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("OAuth 凭证列表必须是非空 JSON 对象数组。");
+    expect(importOfficialRouteCredentialsFromText).not.toHaveBeenCalled();
   });
 
   it("imports official credentials from multiple file paths", async () => {
@@ -4238,6 +4030,11 @@ describe("AccountsScreen", () => {
   });
 
   it("uses image-specific protocols, provider presets and capability mappings when creating an image account", async () => {
+    vi.mocked(listEnabledPluginPresets).mockResolvedValue([{
+      id: "demo:primary", plugin_id: "demo", platform: "codex", label: "Text only",
+      default_name: "Demo API", provider: "Demo", base_url: "https://demo.test/v1",
+      interface_format: "openai", model_mappings: [],
+    }]);
     renderScreen("codex", "in_pool", false, createQueryClient(), "image.generate");
     await userEvent.click(screen.getByRole("button", { name: "新增账号" }));
     const formats = screen.getByLabelText("接口格式");
@@ -4245,6 +4042,8 @@ describe("AccountsScreen", () => {
     expect(within(formats).getByRole("option", { name: /OpenAI.*图片|OpenAI Images/ })).toBeInTheDocument();
     expect(within(formats).getByRole("option", { name: /Gemini.*图片/ })).toBeInTheDocument();
     const presets = screen.getByLabelText("创建 账号预设");
+    expect(within(presets).queryByRole("option", { name: /Text only/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "ClaudeCode 专用映射" })).not.toBeInTheDocument();
     expect(within(presets).getByRole("option", { name: /GPT Image/ })).toBeInTheDocument();
     expect(within(presets).getAllByRole("option", { name: /Gemini.*图片/ })).toHaveLength(2);
     expect(within(presets).getByRole("option", { name: /豆包.*Seedream/ })).toBeInTheDocument();
@@ -4290,7 +4089,10 @@ describe("AccountsScreen", () => {
     await userEvent.click(screen.getByRole("tab", { name: "高级" }));
     expect(screen.queryByLabelText(/Brotli|内容过滤兼容|强制回传推理内容|兼容 custom 工具|每轮追加纠偏提醒/)).not.toBeInTheDocument();
     expect(screen.queryByText(/压缩发往上游|明文推理兼容|密文清理/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("创建 User-Agent")).not.toBeInTheDocument();
+    await openFormTab("请求处理");
     expect(screen.getByLabelText("创建 User-Agent")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Brotli|内容过滤兼容|强制回传推理内容|兼容 custom 工具|每轮追加纠偏提醒/)).not.toBeInTheDocument();
   });
 
   it("keeps image edits on an image protocol and preserves hidden general settings", async () => {
@@ -4318,6 +4120,251 @@ describe("AccountsScreen", () => {
     expect(saved.content_rejection_compat).toBe("trim_old_tool_outputs");
     expect(saved.force_reasoning_content).toBe(true);
     expect(saved.turn_reminder_text).toBe("preserve existing text setting");
+  });
+
+  function mockProviderPackage() {
+    vi.mocked(accountProviderCatalog).mockResolvedValue({ revision: "demo", stored_ids: ["absent:main"], warnings: [], providers: [{
+      id: "demo:main", label: "Demo Relay", kind: "api", pack_id: "demo", available: true,
+      hosts: [{hostname: "api.example.com", include_subdomains: false}], presets: [], template_version: 1,
+      features: [{ id: "wallet", kind: "balance", enabled_by_default: false, recommended: "sub2api", drivers: ["new_api", "sub2api"] }],
+    }] });
+    vi.mocked(matchAccountProvider).mockResolvedValue({revision: "demo", status: "unique", selected: "demo:main", candidates: ["demo:main"], reason: "exact_host"});
+    vi.mocked(previewAccountProvider).mockResolvedValue({revision: "demo", template_version: 1, base_revision: "row", conflicts: [], changes: [{id: "provider",before:"custom",after:"demo:main"}]});
+  }
+
+  it("applies only checked provider reviews and reports conflicts per account", async () => {
+    mockProviderPackage();
+    const accounts = ["A", "B", "C"].map((name) => ({ ...credentialsFixture[1], id: name, display_name: `Relay ${name}` }));
+    vi.mocked(listRouteCredentials).mockResolvedValue(accounts);
+    vi.mocked(applyAccountProvider).mockRejectedValueOnce({ code: "provider.preview_stale" }).mockResolvedValueOnce("C");
+    renderScreen();
+    for (const row of accounts) await userEvent.click(await screen.findByLabelText(`选择 ${row.display_name}`));
+    await userEvent.click(await screen.findByRole("button", { name: "预览供应商配置" }));
+    const review = within(await screen.findByRole("dialog", { name: "预览供应商配置" }));
+    const apply = await review.findByRole("button", { name: "应用到 0 个账号" });
+    expect(apply).toBeDisabled();
+    for (const row of accounts) expect(await review.findByLabelText(`应用到 ${row.display_name}`)).not.toBeChecked();
+    expect(applyAccountProvider).not.toHaveBeenCalled();
+    await userEvent.click(review.getByLabelText("应用到 Relay A"));
+    await userEvent.click(review.getByLabelText("应用到 Relay C"));
+    await userEvent.click(review.getByRole("button", { name: "应用到 2 个账号" }));
+    expect(await review.findByText("已应用")).toBeInTheDocument();
+    expect(review.getByText(/配置已变化/)).toBeInTheDocument();
+    const applied = vi.mocked(applyAccountProvider).mock.calls.map(([draft]) => draft);
+    expect(applied.map((draft) => draft.credential_id)).toEqual(["A", "C"]);
+    expect(applied[0]).toMatchObject({ provider: "demo:main", base_revision: "row", changes: [] });
+    expect(JSON.stringify(applied)).not.toContain("sk-test");
+    expect(updateRouteCredential).not.toHaveBeenCalled();
+  });
+
+  it("drops credentials and manual provider selection when cancelling an API draft without dropping the URL", async () => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.selectOptions(screen.getByLabelText("API 账号来源"), "packycode");
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://example.test/v1" } });
+    await userEvent.click(screen.getByRole("button", { name: "关闭新增账号" }));
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    expect(screen.getByLabelText("API 账号来源")).toHaveValue("");
+    expect(screen.getByLabelText("Base URL")).toHaveValue("https://example.test/v1");
+  });
+
+  it("resolves an immediate create before the provider debounce has finished", async () => {
+    mockProviderPackage();
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    fireEvent.change(screen.getByLabelText("API 账号名称"), { target: { value: "Fast" } });
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://api.example.com/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalled());
+    expect(vi.mocked(createApiRouteCredential).mock.calls[0][0].provider).toBe("demo:main");
+    expect(vi.mocked(createApiRouteCredential).mock.calls[0][1]?.provider).toBe("demo:main");
+  });
+
+  it("prefills the registered provider only for a new account and keeps queries off", async () => {
+    mockProviderPackage();
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: {value: "https://api.example.com/v1"} });
+    await waitFor(()=>expect(screen.getByLabelText("API 账号来源")).toHaveValue("demo:main"));
+    expect(screen.queryByRole("option",{name:/absent:main/})).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Base URL")).toHaveValue("https://api.example.com/v1");
+    await userEvent.type(screen.getByLabelText("API 账号名称"),"Relay");
+    await userEvent.type(screen.getByLabelText("API Key"),"fixture-key");
+    await userEvent.click(screen.getByRole("button",{name:"保存账号"}));
+    await waitFor(()=>expect(createApiRouteCredential).toHaveBeenCalled());
+    const [input,review] = vi.mocked(createApiRouteCredential).mock.calls[0];
+    expect(input).toMatchObject({provider:"demo:main",relay_balance_provider:null});
+    expect(review).toMatchObject({provider:"demo:main",selection:"auto",revision:"demo",changes:[]});
+    expect(JSON.stringify(vi.mocked(previewAccountProvider).mock.calls)).not.toContain("fixture-key");
+  });
+
+  it("Xingchi preset stages one opt-in transform and a wallet without granting or running a request", async () => {
+    const { providers, provider_presets: [preset] } = xingchi.contributes;
+    const [def] = providers;
+    const id = `${xingchi.id}:${def.id}`;
+    const driver = `${id}:wallet`;
+    const presetId = `${xingchi.id}:${preset.id}`;
+    vi.mocked(listEnabledPluginPresets).mockResolvedValue([{ ...preset, id: presetId, plugin_id: xingchi.id }]);
+    vi.mocked(accountProviderCatalog).mockResolvedValue({ revision: "r1", stored_ids: [], warnings: [], providers: [{
+      id, kind: "api", pack_id: xingchi.id, label: def.label, available: true, template_version: def.template_version,
+      hosts: def.hosts.map(host => ({ ...host, include_subdomains: false })), presets: [presetId],
+      features: [
+        { id: "responses", label: def.features[0].label, kind: "pipeline", enabled_by_default: false,
+          targets: [{ lane: "request", plugin_id: "pack:xingchi", fields: ["auto_summary"] }] },
+        { id: "wallet", label: def.features[1].label, kind: "balance", enabled_by_default: false,
+          drivers: [driver], recommended: driver, handler: "wallet", requests: [] },
+      ],
+    }] });
+    vi.mocked(matchAccountProvider).mockImplementation(async ({ base_url }) => base_url === preset.base_url
+      ? { revision: "r1", status: "unique", selected: id, candidates: [id], reason: "exact_host" }
+      : { revision: "r1", status: "none", selected: null, candidates: [], reason: "" });
+    vi.mocked(previewAccountProvider).mockResolvedValue({ revision: "r1", template_version: 1, base_revision: "new", conflicts: [], changes: [] });
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.selectOptions(screen.getByLabelText("创建 账号预设"), presetId);
+    expect(screen.getByLabelText("Base URL")).toHaveValue(preset.base_url);
+    expect(screen.getByLabelText("接口格式")).toHaveValue("openai-responses");
+    const toggle = await screen.findByLabelText("启用 星驰 Responses 兼容");
+    expect(toggle).not.toBeChecked();
+    await userEvent.click(toggle);
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-xingchi" } });
+    await openFormTab("高级");
+    expect(screen.getByLabelText("创建 余额查询 关闭")).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByLabelText("创建 余额查询 星驰余额与用量"));
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalledOnce());
+    const [input, review] = vi.mocked(createApiRouteCredential).mock.calls[0];
+    expect(input).toMatchObject({ provider: id, interface_format: "openai-responses", relay_balance_provider: null });
+    expect(review?.changes).toEqual([{ id: "responses", enabled: true }, { id: "wallet", enabled: true, driver, settings: {} }]);
+    expect(grantAccountProviderFeature).not.toHaveBeenCalled();
+    expect(runAccountProviderFeature).not.toHaveBeenCalled();
+  });
+
+  it("previews the selected custom balance configuration only when the provider declares it", async () => {
+    mockProviderPackage();
+    vi.mocked(accountProviderCatalog).mockResolvedValue({ revision: "demo", stored_ids: [], warnings: [], providers: [{
+      id: "demo:main", label: "Demo Relay", kind: "api", pack_id: "demo", available: true,
+      hosts: [], presets: [], template_version: 1, features: [{ id: "wallet", kind: "balance",
+        enabled_by_default: false, drivers: ["custom", "new_api"], recommended: "custom" }],
+    }] });
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    fireEvent.change(screen.getByLabelText("API 账号名称"), { target: { value: "Custom" } });
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://api.example.com/v1" } });
+    await openFormTab("高级");
+    await userEvent.click(await screen.findByLabelText("创建 余额查询 自定义"));
+    fireEvent.change(screen.getByLabelText("创建 余额查询请求 URL"), { target: { value: "https://api.example.com/usage" } });
+    fireEvent.change(screen.getByLabelText("创建 余额查询剩余额度路径"), { target: { value: "data.balance" } });
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalled());
+    const [input, review] = vi.mocked(createApiRouteCredential).mock.calls[0];
+    expect(input.relay_balance_provider).toBeNull();
+    expect(review?.changes).toEqual([{ id: "wallet", enabled: true, driver: "custom",
+      settings: { provider: "custom", endpoint: "https://api.example.com/usage", remaining_path: "data.balance" } }]);
+    expect(JSON.stringify(vi.mocked(previewAccountProvider).mock.calls)).not.toContain("fixture-key");
+  });
+
+  it("preserves unavailable balance settings during unrelated edits and never queries them", async () => {
+    const block = { driver_id: "gone:main:wallet", settings: { region: 2 } };
+    const row = { ...credentialsFixture[1], config_json: JSON.stringify({ base_url: "https://api.example.com/v1",
+      interface_format: "openai", model_mappings: [], relay_balance: block }) };
+    vi.mocked(listRouteCredentials).mockResolvedValue([row]);
+    vi.mocked(updateRouteCredential).mockResolvedValue(row);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+    await openFormTab("高级");
+    expect(screen.getByText(/不可用.*gone:main:wallet/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "立即查询" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    expect(JSON.parse(vi.mocked(updateRouteCredential).mock.calls.at(-1)![1].config_json).relay_balance).toEqual(block);
+  });
+
+  function mockRecipe() {
+    mockProviderPackage();
+    vi.mocked(accountProviderCatalog).mockResolvedValue({ revision: "demo", stored_ids: [], warnings: [], providers: [{
+      id: "demo:main", label: "Demo Relay", kind: "api", pack_id: "demo", available: true,
+      hosts: [], presets: [], template_version: 1, features: [{ id: "tools", kind: "pipeline", label: "工具转换",
+        enabled_by_default: true, targets: [{ lane: "request", plugin_id: "builtin.request.customToolCompat", fields: [] }] }],
+    }] });
+  }
+
+  it("lets a new account opt out of an identified provider recipe", async () => {
+    mockRecipe();
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    fireEvent.change(screen.getByLabelText("API 账号名称"), { target: { value: "No recipe" } });
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+    const item = await screen.findByRole("checkbox", { name: "启用 工具转换" });
+    expect(item).toBeChecked();
+    await userEvent.click(item);
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalled());
+    expect(vi.mocked(createApiRouteCredential).mock.calls[0][1]?.changes).toEqual([]);
+  });
+
+  it("stages a provider action only for the edited account without granting or running", async () => {
+    mockProviderPackage();
+    const account = { ...credentialsFixture[1], provider: "demo:main" };
+    vi.mocked(listRouteCredentials).mockResolvedValue([account]);
+    vi.mocked(updateRouteCredential).mockResolvedValue(account);
+    vi.mocked(accountProviderCatalog).mockResolvedValue({ revision: "demo", stored_ids: [], warnings: [], providers: [{
+      id: "demo:main", label: "Demo Relay", kind: "api", pack_id: "demo", available: true, hosts: [], presets: [], template_version: 1,
+      features: [{ id:"redeem",label:"领取",kind:"action",handler:"go",enabled_by_default:false,requests:[] }],
+    }] });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      renderScreen();
+      await userEvent.click(await screen.findByRole("button", {name:"编辑 API Account"}));
+      await userEvent.click(await screen.findByRole("switch", {name:"Enable 领取"}));
+      expect(previewAccountProvider).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button",{name:"保存修改"}));
+      await waitFor(()=>expect(updateRouteCredential).toHaveBeenCalled());
+      expect(vi.mocked(updateRouteCredential).mock.calls[0][2]).toMatchObject({ credential_id: account.id, changes:[{id:"redeem",enabled:true}] });
+      expect(confirm).toHaveBeenCalledOnce();
+    } finally { confirm.mockRestore(); }
+  });
+
+  it("stages only checked recipe targets and lets later account edits win", async () => {
+    mockRecipe();
+    vi.mocked(updateRouteCredential).mockResolvedValue(credentialsFixture[1]);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+    const item = await screen.findByRole("checkbox", { name: "启用 工具转换" });
+    expect(item).not.toBeChecked();
+    await userEvent.click(item);
+    await userEvent.click(screen.getByRole("button", { name: "查看差异" }));
+    await userEvent.click(await screen.findByRole("button", { name: "应用到此账号" }));
+    expect(vi.mocked(previewAccountProvider).mock.calls[0][0].changes).toEqual([{ id: "tools", enabled: true }]);
+    await openFormTab("请求处理");
+    const toggle = screen.getByRole("switch", { name: /工具转换/ });
+    expect(toggle).toBeChecked();
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const [, input, review] = vi.mocked(updateRouteCredential).mock.calls[0];
+    expect(JSON.parse(input.config_json).pipeline.request.chain).toContainEqual(expect.objectContaining({ id: "builtin.request.customToolCompat", enabled: false }));
+    expect(review).toMatchObject({ pipeline_materialized: true, base_revision: "row" });
+  });
+
+  it("only previews and stages an existing account after explicit choices", async () => {
+    mockProviderPackage();
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button",{name:"编辑 API Account"}));
+    const view=await screen.findByRole("button",{name:"查看差异"});
+    expect(screen.getByLabelText("编辑 API 账号来源")).toHaveValue("custom");
+    expect(previewAccountProvider).not.toHaveBeenCalled();
+    await userEvent.click(view);
+    await userEvent.click(await screen.findByRole("button",{name:"应用到此账号"}));
+    expect(screen.getByLabelText("编辑 API 账号来源")).toHaveValue("demo:main");
+    expect(updateRouteCredential).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button",{name:"保存修改"}));
+    await waitFor(()=>expect(updateRouteCredential).toHaveBeenCalled());
+    expect(vi.mocked(updateRouteCredential).mock.calls[0][2]).toMatchObject({credential_id:"cred-api-1",base_revision:"row",provider:"demo:main"});
   });
 
   it("creates and edits API account provider independently of the wire protocol", async () => {
@@ -4360,10 +4407,10 @@ describe("AccountsScreen", () => {
     renderScreen();
     expect(await screen.findByTitle("账号来源：Claude")).toBeInTheDocument();
     expect(screen.getByTitle("账号来源：OpenRouter")).toBeInTheDocument();
-    // 来源筛选是图标 chip 行：点 OpenRouter 即同时限定 API 类型与该来源。
-    await userEvent.click(screen.getByRole("button", { name: "账号来源筛选 OpenRouter", pressed: false }));
+    // 紧凑供应商条件同时限定账号类型和来源。
+    await selectProviderFilter("OpenRouter");
     await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "api", provider: "openrouter" })));
-    expect(screen.getByRole("button", { name: "账号来源筛选 OpenRouter", pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "账号来源筛选" })).toHaveAccessibleDescription("OpenRouter");
     expect(screen.queryByRole("button", { name: "编辑 Subscription source" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "编辑 Relay source" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "编辑 Relay source" }));
@@ -4372,52 +4419,154 @@ describe("AccountsScreen", () => {
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     expect(vi.mocked(updateRouteCredential).mock.calls[0][1].provider).toBe("custom");
-    // 再点已激活 chip 回到全部，官方 chip 同时带类型与来源。
-    await userEvent.click(screen.getByRole("button", { name: "账号来源筛选 OpenRouter", pressed: true }));
+    // 显式选择全部；官方供应商同时带类型与来源。
+    await selectProviderFilter("全部");
     await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: null, provider: null })));
-    await userEvent.click(screen.getByRole("button", { name: "账号来源筛选 Claude", pressed: false }));
+    await selectProviderFilter("Claude");
     await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "official", provider: "claude" })));
     await waitFor(() => expect(screen.queryByRole("button", { name: "编辑 Relay source" })).not.toBeInTheDocument());
   });
 
-  it("filters the server query through a collapsed provider and restores it after resize", async () => {
-    let width = 190;
-    const resizeCallbacks = new Set<ResizeObserverCallback>();
-    const originalRect = HTMLElement.prototype.getBoundingClientRect;
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-      let measured: number | undefined;
-      if (this.dataset.testid === "account-source-filter-row") measured = width;
-      else if (this.hasAttribute("data-source-filter-measure")) measured = 80;
-      else if (this.hasAttribute("data-source-filter-more-measure")) measured = 56;
-      if (measured === undefined) return originalRect.call(this);
-      return { x: 0, y: 0, width: measured, height: 28, top: 0, right: measured, bottom: 28, left: 0, toJSON: () => ({}) };
-    });
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(private callback: ResizeObserverCallback) {}
-      observe() { resizeCallbacks.add(this.callback); }
-      unobserve() {}
-      disconnect() { resizeCallbacks.delete(this.callback); }
-    });
-    try {
-      renderScreen();
-      await screen.findByText("Team Account");
-      expect(screen.queryByRole("button", { name: "账号来源筛选 OpenRouter" })).not.toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "更多账号来源" }));
-      await userEvent.click(screen.getByRole("menuitemradio", { name: "账号来源筛选 OpenRouter" }));
-      await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "api", provider: "openrouter", page: 1 })));
-      expect(screen.getByRole("button", { name: "更多账号来源" })).toHaveAttribute("aria-pressed", "true");
-      act(() => {
-        width = 1000;
-        for (const callback of resizeCallbacks) callback([], {} as ResizeObserver);
-      });
-      expect(screen.getByRole("button", { name: "账号来源筛选 OpenRouter", pressed: true })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "更多账号来源" })).not.toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "账号来源筛选 OpenRouter", pressed: true }));
-      await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: null, provider: null })));
-    } finally {
-      rect.mockRestore();
-      vi.unstubAllGlobals();
+  it.each([undefined, "image.generate", "video.generate", "audio.generate"])("keeps compact supplier conditions outside the scrolling list for %s", async (capability) => {
+    renderScreen("codex", "out_of_pool", false, createQueryClient(), capability);
+    await screen.findByText("Team Account");
+    const toolbar = screen.getByTestId("account-workspace-toolbar");
+    const conditions = within(toolbar).getByRole("group", { name: "账号筛选条件" });
+    expect(within(conditions).getByRole("combobox", { name: "账号来源筛选" })).toHaveAccessibleDescription("全部");
+    expect(within(conditions).getByRole("button", { name: "打开账号筛选" })).toHaveTextContent("批次：全部");
+    expect(within(screen.getByTestId("account-workspace-scroll-region")).queryByRole("group", { name: "账号筛选条件" })).not.toBeInTheDocument();
+    expect(within(toolbar).getByRole("group", { name: "账号列表操作" })).toContainElement(screen.getByRole("button", { name: "新增账号" }));
+    expect(toolbar).toHaveClass("flex-wrap");
+  });
+
+  it("supports batch filter selection, Escape focus restoration and clearing", async () => {
+    renderScreen();
+    await screen.findByText("Team Account");
+    const trigger = screen.getByRole("button", { name: "打开账号筛选" });
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "筛选 Codex Batch" }));
+    expect(trigger).toHaveTextContent("批次：Codex Batch");
+    expect(screen.getByRole("menuitemcheckbox", { name: "筛选 Codex Batch" })).toHaveAttribute("aria-checked", "true");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: "账号筛选" })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("menuitem", { name: "清空账号筛选" }));
+    expect(trigger).toHaveTextContent("批次：全部");
+    await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ filters: [], page: 1 })));
+    await userEvent.click(screen.getByRole("button", { name: "搜索账号" }));
+    expect(screen.queryByRole("menu", { name: "账号筛选" })).not.toBeInTheDocument();
+  });
+
+  it("searches all account pages by keyword and clears the query on Escape", async () => {
+    renderScreen();
+    await screen.findByText("Team Account");
+
+    await userEvent.click(screen.getByRole("button", { name: "搜索账号" }));
+    const search = screen.getByRole("searchbox", { name: "账号关键词" });
+    expect(search).toHaveFocus();
+    await userEvent.type(search, " team@example.com ");
+    await waitFor(() =>
+      expect(listRouteCredentialPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ keyword: "team@example.com", page: 1 }),
+      ),
+    );
+    expect(await screen.findByRole("button", { name: "编辑 Team Account" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑 API Account" })).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "unmatched-batch" } });
+    expect(await screen.findByText("没有匹配的账号")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "搜索账号" })).toHaveFocus();
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(listRouteCredentialPage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ keyword: null, page: 1 }),
+      ),
+    );
+  });
+
+  it.each(["image.generate", "video.generate", "audio.generate"])("edits request processing on a %s account without showing text settings", async capability => {
+    const api = { ...credentialsFixture[1], config_json: JSON.stringify({
+      base_url: "https://api.example.com/v1", interface_format: "openai", headers: { "User-Agent": "MediaBot" },
+      model_mappings: [{ from: "media-v1", to: "media-v1", capabilities: [capability] }],
+    }) };
+    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
+    poolStateByPlatform.set("codex", [api.id]);
+    renderScreen("codex", "in_pool", false, createQueryClient(), capability);
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+    await openFormTab("请求处理");
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Request" }));
+    await userEvent.click(screen.getByRole("button", { name: "Configure 请求头设置" }));
+    fireEvent.change(screen.getByLabelText("请求头设置 User-Agent"), { target: { value: "MediaBot/2" } });
+    await openFormTab("高级");
+    expect(screen.queryByLabelText(/Brotli|内容过滤兼容|强制回传推理内容|编辑 User-Agent/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const saved = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
+    expect(saved.pipeline.request.chain[0].config.user_agent).toBe("MediaBot/2");
+    expect(saved.headers).toBeUndefined();
+  });
+
+  it.each(["disable", "remove", "passthrough"])("does not restore recovery middleware on save after %s", async action => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
+    await openRecoveryPlugin("失败重试");
+    const lane = within(screen.getByRole("region", { name: "Failures & interruptions" }));
+    if (action === "disable") await userEvent.click(lane.getByRole("switch", { name: "Enable plugin 失败重试" }));
+    if (action === "remove") await userEvent.click(lane.getByRole("button", { name: "Remove plugin 失败重试" }));
+    if (action === "passthrough") await userEvent.click(lane.getByRole("button", { name: "Raw passthrough" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const saved = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
+    const retry = saved.pipeline.recovery.chain.find((item: { id: string }) => item.id === "builtin.recovery.retry");
+    if (action === "remove") expect(retry).toBeUndefined();
+    if (action === "disable") expect(retry).toMatchObject({ enabled: false, config: { retry_count: 2 } });
+    if (action === "passthrough") {
+      expect(saved.pipeline.recovery.mode).toBe("passthrough");
+      expect(retry.config.retry_count).toBe(2);
     }
+    expect(saved.failure_policy).toBeUndefined();
+  });
+
+  it("edits a request pipeline and persists the selected middleware with the account", async () => {
+    vi.mocked(listBuiltinPlugins).mockResolvedValue([{
+      id: "builtin.request.compression",
+      name: "请求压缩",
+      description: "压缩请求体",
+      lane: "request",
+      kind: "transform",
+      config_fields: [{ key: "mode", label: "模式", kind: "select" }],
+    }]);
+    vi.mocked(updateRouteCredential).mockResolvedValue(credentialsFixture[1]);
+    renderScreen();
+    await screen.findByText("Team Account");
+    await userEvent.click(screen.getByRole("button", { name: "编辑 Team Account" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "请求处理" }));
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Request" }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "添加中间件" }).some((button) => !button.hasAttribute("disabled"))).toBe(true));
+    await userEvent.click(screen.getAllByRole("button", { name: "添加中间件" }).find((button) => !button.hasAttribute("disabled"))!);
+    await userEvent.click(await screen.findByRole("button", { name: "添加 请求压缩" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const payload = vi.mocked(updateRouteCredential).mock.calls.at(-1)?.[1];
+    const config = JSON.parse(payload?.config_json ?? "{}");
+    expect(config.pipeline.request.chain.some((item: { id: string }) => item.id === "builtin.request.compression")).toBe(true);
+  });
+
+  it("keeps the compact provider condition available across window resizes", async () => {
+    renderScreen();
+    await screen.findByText("Team Account");
+    const provider = screen.getByRole("combobox", { name: "账号来源筛选" });
+    await selectProviderFilter("OpenRouter");
+    await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "api", provider: "openrouter", page: 1 })));
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    expect(provider).toHaveAccessibleDescription("OpenRouter");
+    await selectProviderFilter("全部");
+    await waitFor(() => expect(listRouteCredentialPage).toHaveBeenLastCalledWith(expect.objectContaining({ kind: null, provider: null, page: 1 })));
   });
 
   it("media create screens do not offer official subscription imports", async () => {
@@ -4574,8 +4723,13 @@ describe("AccountsScreen", () => {
     await userEvent.type(screen.getByLabelText("API Key"), "sk-ua");
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://api.upstream.test/v1");
-    await openFormTab("高级");
+    const tabs = within(screen.getByRole("tablist", { name: "新增账号分组" }));
+    expect(tabs.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["基础", "请求处理", "高级"]);
+    await openFormTab("请求处理");
+    expect(screen.getByText(/请求头设置插件：填写 User-Agent 后会自动添加到新账号/)).toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText("创建 User-Agent 预设"), "grok-workspace");
+    await openFormTab("高级");
+    expect(screen.queryByLabelText("创建 User-Agent")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
 
     await waitFor(() =>
@@ -4749,6 +4903,33 @@ describe("AccountsScreen", () => {
       }
     },
   );
+
+  it("applies enabled plugin presets only to matching text accounts and preserves a typed name", async () => {
+    const preset = {
+      id: "demo:primary", plugin_id: "demo", platform: "codex", label: "Demo Relay",
+      default_name: "Demo API", provider: "Demo", base_url: "https://demo.test/v1",
+      interface_format: "openai-responses", model_mappings: [{ from: "local", to: "hosted" }],
+    };
+    vi.mocked(listEnabledPluginPresets).mockResolvedValue([
+      preset, { ...preset, id: "demo:other", platform: "gemini", label: "Other relay" },
+    ]);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    const select = screen.getByLabelText("创建 账号预设");
+    expect(await within(select).findByRole("option", { name: "Demo Relay（插件）" })).toHaveValue("demo:primary");
+    expect(within(select).queryByRole("option", { name: /Other relay/ })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("API 账号名称"), "My relay");
+    await userEvent.selectOptions(select, "demo:primary");
+    expect(screen.getByLabelText("API 账号名称")).toHaveValue("My relay");
+    expect(screen.getByLabelText("Base URL")).toHaveValue(preset.base_url);
+    expect(screen.getByLabelText("接口格式")).toHaveValue(preset.interface_format);
+    expect(screen.getByLabelText("请求模型 1")).toHaveValue("local");
+    expect(screen.getByLabelText("上游模型 1")).toHaveValue("hosted");
+    await userEvent.type(screen.getByLabelText("API Key"), "test-only");
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalled());
+    expect(JSON.parse(vi.mocked(createApiRouteCredential).mock.calls[0][0].model_mappings_json)).toEqual(preset.model_mappings);
+  });
 
   it("applies the AgentRouter preset to the create form", async () => {
     renderScreen();
@@ -5022,6 +5203,7 @@ describe("AccountsScreen", () => {
       "agentrouter-claude",
     );
 
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     expect(screen.getByLabelText("Base URL")).toHaveValue("https://ps.air-outer.com");
     expect(screen.getByLabelText("API 账号名称")).toHaveValue("AgentRouter Claude");
     // All six role rows, including Subagent and the catch-all.
@@ -5042,6 +5224,7 @@ describe("AccountsScreen", () => {
       "gorouter-claude",
     );
 
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     expect(screen.getByLabelText("Base URL")).toHaveValue("https://gorouter.app");
     expect(screen.getByLabelText("API 账号名称")).toHaveValue("GoRouter");
     for (const row of [1, 2, 3, 4, 5, 6]) {
@@ -5146,6 +5329,221 @@ describe("AccountsScreen", () => {
     expect(screen.getByLabelText("API Key")).toHaveValue("sk-from-file-123456");
   });
 
+  it.each(["create", "edit"] as const)(
+    "shows generic-first mapping tabs for every protocol in the unified %s form",
+    async (mode) => {
+      renderScreen();
+      if (mode === "create") {
+        await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+      } else {
+        await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+      }
+
+      const formatLabel = mode === "create" ? "接口格式" : "编辑接口格式";
+      for (const protocol of ["openai", "openai-responses", "anthropic", "gemini"]) {
+        await userEvent.selectOptions(screen.getByLabelText(formatLabel), protocol);
+        const mappingTabs = screen.getAllByRole("tab").filter((tab) =>
+          ["通用映射", "ClaudeCode 专用映射"].includes(tab.textContent ?? ""),
+        );
+        expect(mappingTabs.map((tab) => tab.textContent)).toEqual([
+          "通用映射", "ClaudeCode 专用映射",
+        ]);
+        expect(mappingTabs[0]).toHaveAttribute("aria-selected", "true");
+        await userEvent.click(mappingTabs[1]);
+        expect(screen.getByLabelText("请求模型 1")).toHaveValue("claude-sonnet-alias");
+        expect(screen.getByLabelText("请求模型 6")).toHaveValue("claude-model");
+        await userEvent.click(mappingTabs[0]);
+      }
+    },
+  );
+
+  it.each(["openai", "openai-responses", "anthropic", "gemini"])(
+    "saves an edited anyrouter %s account without requiring empty Claude slots",
+    async (protocol) => {
+      const api = {
+        ...credentialsFixture[1],
+        display_name: "anyrouter",
+        config_json: JSON.stringify({
+          base_url: "https://anyrouter.top/v1",
+          interface_format: protocol,
+          responses_plaintext_reasoning_compat: "off",
+          model_mappings: [
+            ...["claude-sonnet-alias", "claude-opus-alias", "claude-fable-alias",
+              "claude-haiku-alias", "claude-subagent", "claude-model"].map((from) => ({ from, to: "" })),
+            { from: "gpt-5", to: "provider-gpt", context_window: 400_000 },
+          ],
+        }),
+      };
+      vi.mocked(listRouteCredentials).mockResolvedValue([api]);
+      vi.mocked(updateRouteCredential).mockResolvedValue(api);
+      renderScreen();
+
+      await userEvent.click(await screen.findByRole("button", { name: "编辑 anyrouter" }));
+      await userEvent.clear(screen.getByLabelText("上游模型 1"));
+      await userEvent.type(screen.getByLabelText("上游模型 1"), "updated-gpt");
+      await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+
+      await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+      const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
+      expect(config.model_mappings).toEqual([
+        { from: "gpt-5", to: "updated-gpt", context_window: 400_000 },
+      ]);
+      expect(config.interface_format).toBe(protocol);
+      expect(config.responses_plaintext_reasoning_compat).toBe("off");
+      expect(screen.queryByText("模型映射需要同时填写请求模型和上游模型。")).not.toBeInTheDocument();
+    },
+  );
+
+  it("drops stray 1M flags on generic Codex rows without dropping the Claude slot declaration", async () => {
+    const api = {
+      ...credentialsFixture[1],
+      config_json: JSON.stringify({
+        base_url: "https://models.test/v1", interface_format: "openai",
+        model_mappings: [
+          { from: "claude-sonnet-alias", to: "upstream", supports_1m: true },
+          { from: "custom", to: "standard", supports_1m: true },
+        ],
+      }),
+    };
+    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
+    vi.mocked(updateRouteCredential).mockResolvedValue(api);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
+    expect(config.model_mappings[0].supports_1m).toBe(true);
+    expect(config.model_mappings[1]).toEqual({ from: "custom", to: "standard" });
+  });
+
+  it("saves only configured Claude slots with their 1M flag from the unified create form", async () => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.type(screen.getByLabelText("API 账号名称"), "Optional Claude slots");
+    await userEvent.type(screen.getByLabelText("API Key"), "sk-test");
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
+    await userEvent.type(screen.getByLabelText("上游模型 1"), "provider-sonnet");
+    await userEvent.click(screen.getByLabelText("声明支持 1M 1"));
+    await userEvent.type(screen.getByLabelText("上游模型 2"), "   ");
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalled());
+    expect(JSON.parse(vi.mocked(createApiRouteCredential).mock.calls[0][0].model_mappings_json)).toEqual([
+      { from: "claude-sonnet-alias", to: "provider-sonnet", label: "Sonnet", supports_1m: true },
+    ]);
+  });
+
+  it.each([
+    ["custom-model", ""],
+    ["", "provider-model"],
+  ])("still rejects an incomplete generic mapping (%s -> %s)", async (from, to) => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.type(screen.getByLabelText("API 账号名称"), "Incomplete generic mapping");
+    await userEvent.type(screen.getByLabelText("API Key"), "sk-test");
+    await userEvent.click(screen.getByRole("button", { name: "新增映射" }));
+    if (from) await userEvent.type(screen.getByLabelText("请求模型 1"), from);
+    if (to) await userEvent.type(screen.getByLabelText("上游模型 1"), to);
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+
+    expect(await screen.findAllByText("模型映射需要同时填写请求模型和上游模型。")).not.toHaveLength(0);
+    expect(createApiRouteCredential).not.toHaveBeenCalled();
+  });
+
+  it("preserves configured Claude slots when one-click setup replaces generic mappings", async () => {
+    const api = {
+      ...credentialsFixture[1],
+      config_json: JSON.stringify({
+        base_url: "https://api.example.com/v1",
+        interface_format: "anthropic",
+        model_mappings: [
+          { from: "claude-sonnet-alias", to: "provider-sonnet", label: "Custom Sonnet", supports_1m: true },
+          { from: "old-generic", to: "old-upstream" },
+        ],
+      }),
+    };
+    vi.mocked(fetchRouteModels).mockResolvedValue([
+      { id: "gpt-4o" }, { id: "claude-sonnet-alias" }, { id: "gpt-5" },
+    ] as FetchedRouteModel[]);
+    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
+    vi.mocked(updateRouteCredential).mockResolvedValue(api);
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
+    await userEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+    await screen.findByText(/已获取 3 个模型/);
+    await userEvent.click(screen.getByRole("button", { name: "一键设置" }));
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
+    expect(screen.getByLabelText("上游模型 1")).toHaveValue("provider-sonnet");
+    expect(screen.getByLabelText("声明支持 1M 1")).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
+    expect(config.model_mappings).toEqual([
+      { from: "claude-sonnet-alias", to: "provider-sonnet", label: "Custom Sonnet", supports_1m: true },
+      { from: "gpt-4o", to: "gpt-4o" },
+      { from: "gpt-5", to: "gpt-5" },
+    ]);
+  });
+
+  it("shows both mapping tabs for Claude Code accounts on the OpenAI protocol and defaults to generic mappings", async () => {
+    renderScreen("claude");
+
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
+    await userEvent.selectOptions(screen.getByLabelText("接口格式"), "openai");
+
+    await userEvent.type(screen.getByLabelText("API 账号名称"), "OpenAI Claude API");
+    await userEvent.type(screen.getByLabelText("API Key"), "sk-openai-claude");
+
+    expect(screen.getByLabelText("接口格式")).toHaveValue("openai");
+    expect(screen.getByRole("tab", { name: "通用映射" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "ClaudeCode 专用映射" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "新增映射" }));
+    expect(screen.getByLabelText("请求模型 1").tagName).toBe("INPUT");
+    await userEvent.type(screen.getByLabelText("请求模型 1"), "local-model");
+    await userEvent.type(screen.getByLabelText("上游模型 1"), "provider-model");
+    await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
+
+    await waitFor(() => expect(createApiRouteCredential).toHaveBeenCalled());
+    const input = vi.mocked(createApiRouteCredential).mock.calls[0][0];
+    expect(input.model_mappings_json).toBe("[{\"from\":\"local-model\",\"to\":\"provider-model\"}]");
+  });
+
+  it("shows both mapping tabs for every protocol and keeps generic rows in the original editor", async () => {
+    renderScreen("claude");
+
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
+
+    await userEvent.type(screen.getByLabelText("API 账号名称"), "Generic Claude API");
+    await userEvent.type(screen.getByLabelText("API Key"), "sk-generic");
+
+    expect(screen.getByLabelText("接口格式")).toHaveValue("anthropic");
+    expect(screen.getByRole("tab", { name: "通用映射" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "ClaudeCode 专用映射" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("显示名称 1")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "新增映射" }));
+    expect(screen.getByLabelText("请求模型 1").tagName).toBe("INPUT");
+    await userEvent.type(screen.getByLabelText("请求模型 1"), "generic-model");
+    await userEvent.type(screen.getByLabelText("上游模型 1"), "provider-generic");
+
+    for (const protocol of ["openai", "openai-responses", "gemini", "anthropic"]) {
+      await userEvent.selectOptions(screen.getByLabelText("接口格式"), protocol);
+      expect(screen.getByRole("tab", { name: "通用映射" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: "ClaudeCode 专用映射" })).toBeInTheDocument();
+      expect(screen.getByLabelText("请求模型 1")).toHaveValue("generic-model");
+    }
+
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
+    expect(screen.getByLabelText("显示名称 1")).toHaveValue("Sonnet");
+    await userEvent.click(screen.getByRole("tab", { name: "通用映射" }));
+    expect(screen.getByLabelText("请求模型 1").tagName).toBe("INPUT");
+    expect(screen.getByLabelText("请求模型 1")).toHaveValue("generic-model");
+    expect(screen.queryByLabelText("显示名称 1")).not.toBeInTheDocument();
+  });
   it("shows Claude role templates without saving empty mappings", async () => {
     renderScreen("claude");
 
@@ -5156,6 +5554,7 @@ describe("AccountsScreen", () => {
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://api.anthropic.test");
     await userEvent.selectOptions(screen.getByLabelText("接口格式"), "anthropic");
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     expect(screen.getByLabelText("显示名称 1")).toHaveValue("Sonnet");
     expect(screen.getByLabelText("显示名称 2")).toHaveValue("Opus");
     expect(screen.getByLabelText("显示名称 3")).toHaveValue("Fable");
@@ -5189,6 +5588,7 @@ describe("AccountsScreen", () => {
     await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
     await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
 
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     // The four /model-menu roles keep positions 1-4.
     expect(screen.getByLabelText("显示名称 1")).toHaveValue("Sonnet");
     expect(screen.getByLabelText("显示名称 4")).toHaveValue("Haiku");
@@ -5198,7 +5598,7 @@ describe("AccountsScreen", () => {
     expect(screen.getByLabelText("显示名称 6")).toBeDisabled();
     expect(screen.getByLabelText("显示名称 5")).toHaveAttribute(
       "placeholder",
-      "不显示在 /model 菜单",
+      "设置子代理默认模型",
     );
     expect(screen.getByLabelText("请求模型 5")).toHaveValue("claude-subagent");
     expect(screen.getByLabelText("请求模型 6")).toHaveValue("claude-model");
@@ -5207,6 +5607,8 @@ describe("AccountsScreen", () => {
     // strips the [1m] suffix before resolving a mapping, so the declaration
     // only controls whether the beta marker is merged into the upstream call.
     expect(screen.getByLabelText("声明支持 1M 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("声明支持 1M 2")).toBeInTheDocument();
+    expect(screen.getByLabelText("声明支持 1M 3")).toBeInTheDocument();
     expect(screen.getByLabelText("声明支持 1M 4")).toBeInTheDocument();
     expect(screen.getByLabelText("声明支持 1M 5")).toBeInTheDocument();
     expect(screen.getByLabelText("声明支持 1M 6")).toBeInTheDocument();
@@ -5219,6 +5621,7 @@ describe("AccountsScreen", () => {
     await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
     await userEvent.type(screen.getByLabelText("API 账号名称"), "Claude API");
     await userEvent.type(screen.getByLabelText("API Key"), "sk-claude");
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://api.anthropic.test");
     await userEvent.selectOptions(screen.getByLabelText("接口格式"), "anthropic");
@@ -5227,6 +5630,7 @@ describe("AccountsScreen", () => {
     // Both rows can declare 1M — the suffix is stripped before mapping lookup,
     // and the beta marker the proxy sends is what actually enables the window.
     await userEvent.click(screen.getByLabelText("声明支持 1M 5"));
+    await userEvent.click(screen.getByLabelText("声明支持 1M 6"));
     await userEvent.click(screen.getByRole("button", { name: "保存账号" }));
 
     await waitFor(() =>
@@ -5234,7 +5638,7 @@ describe("AccountsScreen", () => {
         expect.objectContaining({
           // Appended after Haiku, with no label key on either row.
           model_mappings_json:
-            "[{\"from\":\"claude-subagent\",\"to\":\"provider-haiku\",\"supports_1m\":true},{\"from\":\"claude-model\",\"to\":\"provider-sonnet\"}]",
+            "[{\"from\":\"claude-subagent\",\"to\":\"provider-haiku\",\"supports_1m\":true},{\"from\":\"claude-model\",\"to\":\"provider-sonnet\",\"supports_1m\":true}]",
         }),
       ),
     );
@@ -5245,6 +5649,7 @@ describe("AccountsScreen", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
     await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     await userEvent.type(screen.getByLabelText("上游模型 1"), "provider-sonnet");
 
     // Touching one row pushes every synthesized row into state; the hint must
@@ -5457,6 +5862,7 @@ describe("AccountsScreen", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
     await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     // The Claude tab renders its six fixed role slots up front; no extra row is
     // needed to inspect which capability controls this editor exposes.
 
@@ -5522,6 +5928,7 @@ describe("AccountsScreen", () => {
             from: "glm-5.3-flash-free",
             to: "glm-5.3-flash-free",
             context_window: 400_000,
+            max_context_window: 1_000_000,
             reasoning_levels: ["low", "medium", "high", "max"],
           },
         ],
@@ -5542,6 +5949,9 @@ describe("AccountsScreen", () => {
     // The carried row keeps its declaration; the new row starts on the baseline.
     expect(await screen.findByLabelText("推理程度 max 1")).toBeChecked();
     expect(screen.getByLabelText("上下文长度 1")).toHaveValue("400000");
+    expect(screen.getByLabelText("完整窗口 1")).toHaveValue(1_000_000);
+    fireEvent.change(screen.getByLabelText("完整窗口 1"), { target: { value: "900000" } });
+    expect(screen.getByLabelText("完整窗口 2")).toHaveValue(null);
 
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
@@ -5558,6 +5968,7 @@ describe("AccountsScreen", () => {
       from: "glm-5.3-flash-free",
       reasoning_levels: ["low", "medium", "high", "max"],
       context_window: 400_000,
+      max_context_window: 900_000,
     });
     expect(mappings[1].from).toBe("brand-new-model");
     expect(mappings[1].reasoning_levels).toBeUndefined();
@@ -5640,6 +6051,7 @@ describe("AccountsScreen", () => {
     await userEvent.click(screen.getByRole("button", { name: "API 账号" }));
     await userEvent.type(screen.getByLabelText("API 账号名称"), "Claude 1M API");
     await userEvent.type(screen.getByLabelText("API Key"), "sk-claude");
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://api.anthropic.test");
     await userEvent.selectOptions(screen.getByLabelText("接口格式"), "anthropic");
@@ -5682,6 +6094,7 @@ describe("AccountsScreen", () => {
 
     renderScreen("claude");
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Claude Capability API" }));
+    await userEvent.click(screen.getByRole("tab", { name: "ClaudeCode 专用映射" }));
     // Toggle a field that triggers the template-row rebuild.
     await userEvent.click(screen.getByLabelText("声明支持 1M 1"));
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
@@ -5718,38 +6131,33 @@ describe("AccountsScreen", () => {
     );
   });
 
-  it("明文推理兼容自动匹配账号网站且手动关闭优先", async () => {
-    vi.mocked(listRouteCredentials).mockResolvedValue([{
-      ...credentialsFixture[1],config_json:JSON.stringify({base_url:"https://anyrouter.top/v1",interface_format:"openai-responses",model_mappings:[],unrelated:"keep"}),
-    }]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button",{name:"编辑 API Account"}));
-    await openFormTab("高级");
-    expect(screen.getByLabelText("Responses 明文推理兼容")).toHaveValue("auto");
-    expect(screen.getByText("自动：已开启，命中 anyrouter.top")).toBeInTheDocument();
-    expect(screen.getByLabelText("Responses 推理兼容清理")).not.toBeChecked();
-    await userEvent.selectOptions(screen.getByLabelText("Responses 明文推理兼容"),"off");
-    await userEvent.click(screen.getByRole("button",{name:"保存修改"}));
-    await waitFor(()=>expect(updateRouteCredential).toHaveBeenCalled());
-    const config=JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.responses_plaintext_reasoning_compat).toBe("off");
-    expect(config.responses_encrypted_content_cleanup).toBe(false);
-    expect(config.unrelated).toBe("keep");
+  it.each([
+    ["responses_plaintext_reasoning_compat", "plaintextReasoning", "推理历史格式兼容", "https://anyrouter.top/v1"],
+    ["responses_cross_resource_strip", "crossResourceStrip", "跨服务历史状态清理", "https://ps.air-outer.com/v1"],
+    ["request_brotli_compression", "compression", "请求体压缩", "https://ps.air-outer.com/v1"],
+  ])("edits auto-matched %s via the request pipeline without a flat override", async (key, id, name, base_url) => {
+    await editRequestPipeline({ base_url });
+    await userEvent.click(await screen.findByRole("button", { name: `Configure ${name}` }));
+    const mode = screen.getByLabelText(`${name} 模式`);
+    expect(mode).toHaveValue("auto");
+    await userEvent.selectOptions(mode, "off");
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin(id)?.config.mode).toBe("off");
+    expect(saved).not.toHaveProperty(key);
   });
 
-  it("明文推理兼容保留已有关闭配置并可恢复自动", async () => {
-    vi.mocked(listRouteCredentials).mockResolvedValue([{
-      ...credentialsFixture[1],config_json:JSON.stringify({base_url:"https://anyrouter.top/v1",interface_format:"openai-responses",model_mappings:[],responses_plaintext_reasoning_compat:"off"}),
-    }]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button",{name:"编辑 API Account"}));
-    await openFormTab("高级");
-    expect(screen.getByLabelText("Responses 明文推理兼容")).toHaveValue("off");
-    await userEvent.selectOptions(screen.getByLabelText("Responses 明文推理兼容"),"auto");
-    await userEvent.click(screen.getByRole("button",{name:"保存修改"}));
-    await waitFor(()=>expect(updateRouteCredential).toHaveBeenCalled());
-    const config=JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.responses_plaintext_reasoning_compat).toBeUndefined();
+  it.each([
+    ["responses_plaintext_reasoning_compat", "plaintextReasoning", "推理历史格式兼容", "https://anyrouter.top/v1"],
+    ["request_brotli_compression", "compression", "请求体压缩", "https://ps.air-outer.com/v1"],
+  ])("restores automatic %s via a new middleware instance", async (key, id, name, base_url) => {
+    await editRequestPipeline({ base_url, [key]: "off" });
+    expect(screen.queryByRole("button", { name: `Configure ${name}` })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "添加中间件" }));
+    await userEvent.click(screen.getByRole("button", { name: `添加 ${name}` }));
+    await userEvent.selectOptions(screen.getByLabelText(`${name} 模式`), "auto");
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin(id)?.config.mode).toBe("auto");
+    expect(saved[key]).toBe("off");
   });
 
   it("明文推理兼容可为其他网站强制开启，创建后重置且 Chat 不展示", async () => {
@@ -5775,23 +6183,6 @@ describe("AccountsScreen", () => {
     await userEvent.selectOptions(screen.getByLabelText("接口格式"),"openai");
     await openFormTab("高级");
     expect(screen.queryByLabelText("Responses 明文推理兼容")).not.toBeInTheDocument();
-  });
-
-  it("跨资源状态剥离自动匹配 agentrouter 备用域名且手动关闭优先", async () => {
-    vi.mocked(listRouteCredentials).mockResolvedValue([{
-      ...credentialsFixture[1],config_json:JSON.stringify({base_url:"https://ps.air-outer.com/v1",interface_format:"openai-responses",model_mappings:[],unrelated:"keep"}),
-    }]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button",{name:"编辑 API Account"}));
-    await openFormTab("高级");
-    expect(screen.getByLabelText("跨资源状态剥离")).toHaveValue("auto");
-    expect(screen.getByText(/自动：已开启，命中 ps\.air-outer\.com/)).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText("跨资源状态剥离"),"off");
-    await userEvent.click(screen.getByRole("button",{name:"保存修改"}));
-    await waitFor(()=>expect(updateRouteCredential).toHaveBeenCalled());
-    const config=JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.responses_cross_resource_strip).toBe("off");
-    expect(config.unrelated).toBe("keep");
   });
 
   it("跨资源状态剥离可为其他网站强制开启，创建后重置且 Chat 不展示", async () => {
@@ -5842,65 +6233,14 @@ describe("AccountsScreen", () => {
     expect(screen.getByRole("combobox", { name: /Brotli/ })).toHaveValue("auto");
   });
 
-  it("loads and disables Brotli request compression even for a whitelisted account", async () => {
-    vi.mocked(listRouteCredentials).mockResolvedValue([{
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://ps.air-outer.com/v1", interface_format: "openai-responses",
-        model_mappings: [], request_brotli_compression: "on", unrelated: "keep",
-      }),
-    }]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    const compression = screen.getByRole("combobox", { name: /Brotli/ });
-    expect(compression).toHaveValue("on");
-    await userEvent.selectOptions(compression, "off");
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.request_brotli_compression).toBe("off");
-    expect(config.unrelated).toBe("keep");
-  });
-
-  it("restores automatic Brotli request compression by clearing the explicit override", async () => {
-    vi.mocked(listRouteCredentials).mockResolvedValue([{
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://ps.air-outer.com/v1", interface_format: "anthropic",
-        model_mappings: [], request_brotli_compression: "off", unrelated: "keep",
-      }),
-    }]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    const compression = screen.getByRole("combobox", { name: /Brotli/ });
-    expect(compression).toHaveValue("off");
-    await userEvent.selectOptions(compression, "auto");
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.request_brotli_compression).toBeUndefined();
-    expect(config.unrelated).toBe("keep");
-  });
-
-  it("keeps legacy API accounts on automatic Brotli request compression", async () => {
-    vi.mocked(listRouteCredentials).mockResolvedValue([{
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://ps.air-outer.com/v1", interface_format: "openai",
-        model_mappings: [], unrelated: "keep",
-      }),
-    }]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    expect(screen.getByRole("combobox", { name: /Brotli/ })).toHaveValue("auto");
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.request_brotli_compression).toBeUndefined();
-    expect(config.unrelated).toBe("keep");
+  it("disables a migrated manual Brotli mode only in the processing chain", async () => {
+    await editRequestPipeline({ request_brotli_compression: "on" });
+    await userEvent.click(await screen.findByRole("button", { name: "Configure 请求体压缩" }));
+    expect(screen.getByLabelText("请求体压缩 模式")).toHaveValue("on");
+    await userEvent.selectOptions(screen.getByLabelText("请求体压缩 模式"), "off");
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(saved.request_brotli_compression).toBe("on");
+    expect(plugin("compression")?.config.mode).toBe("off");
   });
 
   it("creates API account with Responses encrypted content cleanup enabled and resets it", async () => {
@@ -5974,71 +6314,20 @@ describe("AccountsScreen", () => {
     expect(screen.getByLabelText("激进剥离推理密文")).not.toBeChecked();
   });
 
-  it("drops the aggressive reasoning strip when the cleanup switch is turned off", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1", interface_format: "openai-responses",
-        model_mappings: [], responses_encrypted_content_cleanup: true,
-        responses_encrypted_content_aggressive_strip: true,
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    expect(screen.getByLabelText("激进剥离推理密文")).toBeChecked();
-
-    await userEvent.click(screen.getByLabelText("Responses 推理兼容清理"));
-    expect(screen.queryByLabelText("激进剥离推理密文")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.responses_encrypted_content_cleanup).toBe(false);
-    expect(config.responses_encrypted_content_aggressive_strip).toBe(false);
-  });
-
-  it("loads and disables Responses encrypted content cleanup independently of other settings", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1", interface_format: "openai-responses",
-        model_mappings: [], responses_encrypted_content_cleanup: true,
-        responses_custom_tool_compat: true, unrelated: "keep",
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    const checkbox = screen.getByLabelText("Responses 推理兼容清理");
-    expect(checkbox).toBeChecked();
-    await userEvent.click(checkbox);
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.responses_encrypted_content_cleanup).toBe(false);
-    expect(config.responses_custom_tool_compat).toBe(true);
-    expect(config.unrelated).toBe("keep");
-  });
-
-  it("keeps Responses encrypted content cleanup off for existing accounts and hides it for Chat", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1", interface_format: "openai-responses", model_mappings: [],
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    expect(screen.getByLabelText("Responses 推理兼容清理")).not.toBeChecked();
-    await openFormTab("基础");
-    await userEvent.selectOptions(screen.getByLabelText("接口格式"), "openai");
-    await openFormTab("高级");
-    expect(screen.queryByLabelText("Responses 推理兼容清理")).not.toBeInTheDocument();
+  it.each([false, true])("migrates cleanup independently of aggressive strip (%s) and other plugins", async aggressive => {
+    await editRequestPipeline({
+      responses_encrypted_content_cleanup: true,
+      responses_encrypted_content_aggressive_strip: aggressive,
+      responses_custom_tool_compat: true,
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Configure 请求加密内容清理" }));
+    expect(screen.getByLabelText("请求加密内容清理 移除全部加密内容")).toHaveProperty("checked", aggressive);
+    await userEvent.click(screen.getByRole("button", { name: "Remove plugin 请求加密内容清理" }));
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin("encryptedContentCleanup")).toBeUndefined();
+    expect(plugin("customToolCompat")?.enabled).toBe(true);
+    expect(saved.responses_encrypted_content_aggressive_strip).toBe(aggressive);
+    expect(saved.responses_encrypted_content_cleanup).toBe(true);
   });
 
   it("creates API account with responses custom tool compat enabled when checked", async () => {
@@ -6062,6 +6351,47 @@ describe("AccountsScreen", () => {
         }),
       ),
     );
+  });
+
+  it.each(["close", "cancel", "backdrop"])("clears API secrets but retains the URL adjustment on %s", async (dismiss) => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "draft-key" } });
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://fixture.test/v1" } });
+    await userEvent.selectOptions(screen.getByLabelText("接口格式"), "anthropic");
+    await openFormTab("高级");
+    await userEvent.click(screen.getByLabelText("创建 余额查询 new-api"));
+    fireEvent.change(screen.getByLabelText("创建 余额查询面板访问令牌"), { target: { value: "draft-token" } });
+    fireEvent.change(screen.getByLabelText("创建 余额查询面板用户 ID"), { target: { value: "7" } });
+    fireEvent.change(screen.getByLabelText("预览 JSON"), { target: { value: '{"draft":"private"}' } });
+    const dialog = screen.getByRole("dialog", { name: "新增账号" });
+    if (dismiss === "backdrop") fireEvent.mouseDown(dialog.parentElement!);
+    else await userEvent.click(within(dialog).getByRole("button", { name: dismiss === "close" ? "关闭新增账号" : "取消" }));
+    await userEvent.click(screen.getByRole("button", { name: "新增账号" }));
+    expect(screen.getByLabelText("Base URL")).toHaveValue("https://fixture.test");
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    await userEvent.selectOptions(screen.getByLabelText("接口格式"), "openai");
+    expect(screen.getByLabelText("Base URL")).toHaveValue("https://fixture.test/v1");
+    await openFormTab("高级");
+    expect(screen.getByLabelText("预览 JSON")).toHaveValue("");
+    expect(screen.getByLabelText("创建 余额查询 new-api")).not.toBeChecked();
+    await userEvent.click(screen.getByLabelText("创建 余额查询 new-api"));
+    expect(screen.getByLabelText("创建 余额查询面板访问令牌")).toHaveValue("");
+    expect(screen.getByLabelText("创建 余额查询面板用户 ID")).toHaveValue("");
+  });
+
+  it("ignores late OCR results belonging to a dismissed API draft", async () => {
+    let finish!: (key: string) => void;
+    vi.mocked(recognizeApiKeysFromImageBlob).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await userEvent.upload(screen.getByLabelText("选择图片识别 API Key"), new File(["fake"], "fixture.png", { type: "image/png" }));
+    await waitFor(() => expect(recognizeApiKeysFromImageBlob).toHaveBeenCalled());
+    await userEvent.click(screen.getByLabelText("关闭新增账号"));
+    await userEvent.click(screen.getByRole("button", { name: "新增账号" }));
+    await act(async () => { finish("sk-dismissed"); });
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "OCR识别 API Key" })).toBeEnabled();
   });
 
   it("clears the create form after a save when the reset box stays checked", async () => {
@@ -6108,119 +6438,16 @@ describe("AccountsScreen", () => {
     expect(screen.getByLabelText("Base URL")).toHaveValue("https://api.kept.test/v1");
   });
 
-  it("loads and saves responses custom tool compat from API account config", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1",
-        interface_format: "openai-responses",
-        model_mappings: [],
-        responses_custom_tool_compat: true,
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue({
-      ...api,
-      display_name: "API Account Updated",
-    });
-
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    const checkbox = await screen.findByLabelText("兼容 custom 工具（Responses 中转）");
-    expect(checkbox).toBeChecked();
-    await userEvent.click(checkbox);
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
-    const config = JSON.parse(payload.config_json);
-    expect(config.responses_custom_tool_compat).toBe(false);
-  });
-
-  it("turns the per-turn reminder on with a custom text and writes both keys", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1",
-        interface_format: "openai",
-        model_mappings: [],
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue(api);
-
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-
-    // The text field only exists once the box is ticked.
-    expect(screen.queryByLabelText("纠偏提醒内容")).not.toBeInTheDocument();
-    await userEvent.click(await screen.findByLabelText("每轮追加纠偏提醒"));
-    await userEvent.type(screen.getByLabelText("纠偏提醒内容"), "Answer in Japanese.");
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.turn_reminder).toBe(true);
-    expect(config.turn_reminder_text).toBe("Answer in Japanese.");
-  });
-
-  it("hydrates the per-turn reminder and clears both keys when switched off", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1",
-        interface_format: "openai",
-        model_mappings: [],
-        turn_reminder: true,
-        turn_reminder_text: "请用简体中文回复。",
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue(api);
-
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-
-    const checkbox = await screen.findByLabelText("每轮追加纠偏提醒");
-    expect(checkbox).toBeChecked();
-    expect(screen.getByLabelText("纠偏提醒内容")).toHaveValue("请用简体中文回复。");
-
-    await userEvent.click(checkbox);
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    // Removed, not written as false: an account that opted out carries no trace.
-    expect(config).not.toHaveProperty("turn_reminder");
-    expect(config).not.toHaveProperty("turn_reminder_text");
-  });
-
-  it("leaves the reminder out of an empty-text save so the default applies", async () => {
-    const api = {
-      ...credentialsFixture[1],
-      config_json: JSON.stringify({
-        base_url: "https://api.example.com/v1",
-        interface_format: "openai",
-        model_mappings: [],
-      }),
-    };
-    vi.mocked(listRouteCredentials).mockResolvedValue([api]);
-    vi.mocked(updateRouteCredential).mockResolvedValue(api);
-
-    renderScreen();
-    await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("高级");
-    await userEvent.click(await screen.findByLabelText("每轮追加纠偏提醒"));
-    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
-
-    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
-    const config = JSON.parse(vi.mocked(updateRouteCredential).mock.calls[0][1].config_json);
-    expect(config.turn_reminder).toBe(true);
-    // No text key at all — the proxy falls back to its own default.
-    expect(config).not.toHaveProperty("turn_reminder_text");
+  it.each(["Answer in Japanese.", ""])("edits the per-turn reminder only in the pipeline (%s)", async text => {
+    await editRequestPipeline({ turn_reminder: true, turn_reminder_text: "Old reminder" });
+    await userEvent.click(await screen.findByRole("button", { name: "Configure 每轮纠偏提醒" }));
+    const reminder = screen.getByLabelText("每轮纠偏提醒 提醒内容");
+    expect(reminder).toHaveValue("Old reminder");
+    fireEvent.change(reminder, { target: { value: text } });
+    const { saved, plugin } = await saveRequestPipeline();
+    expect(plugin("turnReminder")?.config.text).toBe(text);
+    expect(saved.turn_reminder_text).toBe("Old reminder");
+    expect(saved).not.toHaveProperty("responses_custom_tool_compat");
   });
 
   it("hydrates and saves User-Agent when editing an API account", async () => {
@@ -6231,7 +6458,7 @@ describe("AccountsScreen", () => {
           base_url: "https://api.example.com/v1",
           interface_format: "openai",
           model_mappings: [],
-          headers: { "User-Agent": "OldBot/1.0" },
+          headers: { "User-Agent": "OldBot/1.0", "X-Example": "keep" },
         }),
       },
     ]);
@@ -6240,16 +6467,25 @@ describe("AccountsScreen", () => {
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
     await openFormTab("高级");
+    expect(screen.queryByLabelText("编辑 User-Agent")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "前往请求头设置" }));
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Request" }));
+    await userEvent.click(screen.getByRole("button", { name: "Configure 请求头设置" }));
 
-    expect(screen.getByLabelText("编辑 User-Agent")).toHaveValue("OldBot/1.0");
-    await userEvent.clear(screen.getByLabelText("编辑 User-Agent"));
-    await userEvent.type(screen.getByLabelText("编辑 User-Agent"), "NewBot/2.0");
+    expect(screen.getByLabelText("请求头设置 User-Agent")).toHaveValue("OldBot/1.0");
+    await userEvent.clear(screen.getByLabelText("请求头设置 User-Agent"));
+    await userEvent.type(screen.getByLabelText("请求头设置 User-Agent"), "NewBot/2.0");
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
     const config = JSON.parse(payload.config_json);
-    expect(config.headers["User-Agent"]).toBe("NewBot/2.0");
+    expect(config.headers).toBeUndefined();
+    expect(config.pipeline.request.chain).toContainEqual(expect.objectContaining({
+      id: "builtin.request.requestHeaders", enabled: true,
+      config: { user_agent: "NewBot/2.0", headers: [{ name: "X-Example", operation: "fill", value: "keep" }] },
+    }));
   });
 
   it("hydrates and saves a per-account proxy", async () => {
@@ -6528,15 +6764,21 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-
-    expect(screen.getByLabelText("额外重试次数")).toHaveValue(2);
-    expect(screen.getByLabelText("重试间隔（毫秒）")).toHaveValue(200);
-    expect(screen.getByLabelText("异常触发次数")).toHaveValue(10);
-    expect(screen.getByLabelText("失败冷却（秒）")).toHaveValue(10);
-    expect(screen.getByText(/网络连接失败、请求超时、响应读取失败/)).toBeInTheDocument();
-    expect(screen.getByText(/相同且连续达到设定次数后/)).toBeInTheDocument();
-    expect(screen.getByText(/HTTP 401 \/ 403/)).toBeInTheDocument();
+    const tabs = within(screen.getByRole("tablist", { name: "编辑账号分组" }));
+    expect(tabs.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["基础", "高级", "代理", "请求处理", "其他"]);
+    await openFormTab("请求处理");
+    expect(screen.getByRole("button", { name: "Basic" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(screen.getByRole("tab", { name: "Responses & errors" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText("模型状态")).toBeInTheDocument();
+    expect(screen.getByLabelText("自动恢复模式")).toBeInTheDocument();
+    await openRecoveryPlugin("失败重试");
+    expect(screen.getByLabelText("失败重试 额外重试次数")).toHaveValue(2);
+    expect(screen.getByLabelText("失败重试 重试间隔（毫秒）")).toHaveValue(200);
+    expect(screen.getAllByText(/遇到 HTTP 408/).length).toBeGreaterThan(0);
+    await openRecoveryPlugin("账号故障处理");
+    expect(screen.getByLabelText("账号故障处理 连续失败阈值")).toHaveValue(10);
+    expect(screen.getByLabelText("账号故障处理 冷却秒数")).toHaveValue(10);
   });
 
   it("hydrates custom failure policy and preserves other account config when saving", async () => {
@@ -6561,14 +6803,15 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("故障处理");
-    expect(screen.getByLabelText("额外重试次数")).toHaveValue(4);
-    expect(screen.getByLabelText("重试间隔（毫秒）")).toHaveValue(750);
-    expect(screen.getByLabelText("异常触发次数")).toHaveValue(18);
+    await openRecoveryPlugin("失败重试");
+    expect(screen.getByLabelText("失败重试 额外重试次数")).toHaveValue(4);
+    expect(screen.getByLabelText("失败重试 重试间隔（毫秒）")).toHaveValue(750);
 
-    fireEvent.change(screen.getByLabelText("额外重试次数"), { target: { value: "6" } });
-    fireEvent.change(screen.getByLabelText("重试间隔（毫秒）"), { target: { value: "900" } });
-    fireEvent.change(screen.getByLabelText("异常触发次数"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("失败重试 额外重试次数"), { target: { value: "6" } });
+    fireEvent.change(screen.getByLabelText("失败重试 重试间隔（毫秒）"), { target: { value: "900" } });
+    await openRecoveryPlugin("账号故障处理");
+    expect(screen.getByLabelText("账号故障处理 连续失败阈值")).toHaveValue(18);
+    fireEvent.change(screen.getByLabelText("账号故障处理 连续失败阈值"), { target: { value: "25" } });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
@@ -6577,13 +6820,16 @@ describe("AccountsScreen", () => {
       base_url: "https://api.example.com/v1",
       interface_format: "openai",
       model_mappings: [{ from: "gpt-5", to: "existing-upstream" }],
-      headers: { "User-Agent": "ExistingBot/1.0" },
-      custom_option: "keep-me",
-      failure_policy: {
-        retry_count: 6,
-        retry_interval_ms: 900,
-        semantic_error_threshold: 25,
+      pipeline: {
+        request: { chain: [expect.objectContaining({ id: "builtin.request.requestHeaders", config: expect.objectContaining({ user_agent: "ExistingBot/1.0" }) })] },
+        recovery: { chain: expect.arrayContaining([
+          expect.objectContaining({ id: "builtin.recovery.retry", config: expect.objectContaining({ retry_count: 6, retry_interval_ms: 900 }) }),
+          expect.objectContaining({ id: "builtin.recovery.accountHealth", config: expect.objectContaining({ semantic_error_threshold: 25 }) }),
+        ]) },
       },
+      custom_option: "keep-me",
+      // Like OT, retain the historical source without mirroring edits into it.
+      failure_policy: { retry_count: 4, retry_interval_ms: 750, semantic_error_threshold: 18 },
     });
   });
 
@@ -6591,37 +6837,41 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    fireEvent.change(screen.getByLabelText("额外重试次数"), { target: { value: "11" } });
+    await openRecoveryPlugin("失败重试");
+    fireEvent.change(screen.getByLabelText("失败重试 额外重试次数"), { target: { value: "11" } });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     expect(
       await screen.findAllByText("额外重试次数必须是 0-10 的整数"),
-    ).toHaveLength(2);
+    ).not.toHaveLength(0);
     expect(updateRouteCredential).not.toHaveBeenCalled();
   });
 
-  it("offers per-error-class retry budgets and a one-click 100-retry capacity preset", async () => {
+  it("edits per-error-class retry budgets only through the recovery plugin", async () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
+    await openRecoveryPlugin("失败重试");
 
-    expect(screen.getByLabelText("重试总时长上限（秒）")).toHaveValue(0);
-    expect(screen.getByLabelText("容量类重试间隔（毫秒）")).toHaveValue(0);
-    expect(screen.getByLabelText("容量不足 / 高负载的额外重试次数")).toHaveValue(null);
-    expect(screen.getByLabelText("网络连接 / 超时的额外重试次数")).toHaveValue(null);
+    expect(screen.getByLabelText("失败重试 总时限（秒，0 为不限）")).toHaveValue(0);
+    expect(screen.getByLabelText("失败重试 容量不足间隔（毫秒，0 沿用普通间隔）")).toHaveValue(0);
+    expect(screen.getByLabelText("失败重试 容量不足重试次数")).toHaveValue(null);
+    expect(screen.getByLabelText("失败重试 连接错误重试次数")).toHaveValue(null);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "一键设为容量类重试100次、间隔500毫秒" }),
-    );
-    expect(screen.getByLabelText("容量不足 / 高负载的额外重试次数")).toHaveValue(100);
-    expect(screen.getByLabelText("容量类重试间隔（毫秒）")).toHaveValue(500);
+    expect(screen.queryByRole("button", { name: /一键设为容量类/ })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("失败重试 容量不足重试次数"), { target: { value: "100" } });
+    fireEvent.change(screen.getByLabelText("失败重试 容量不足间隔（毫秒，0 沿用普通间隔）"), {
+      target: { value: "500" },
+    });
+    expect(screen.getByLabelText("失败重试 容量不足重试次数")).toHaveValue(100);
+    expect(screen.getByLabelText("失败重试 容量不足间隔（毫秒，0 沿用普通间隔）")).toHaveValue(500);
 
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
-    expect(JSON.parse(payload.config_json).failure_policy).toMatchObject({
+    const saved = JSON.parse(payload.config_json);
+    expect(saved.failure_policy).toBeUndefined();
+    expect(saved.pipeline.recovery.chain.find((item: { id: string }) => item.id === "builtin.recovery.retry").config).toMatchObject({
       retry_class_limits: {
         transport: null,
         server_error: null,
@@ -6655,21 +6905,21 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("故障处理");
+    await openRecoveryPlugin("失败重试");
 
-    expect(screen.getByLabelText("容量不足 / 高负载的额外重试次数")).toHaveValue(100);
-    expect(screen.getByLabelText("限流 429的额外重试次数")).toHaveValue(0);
-    expect(screen.getByLabelText("网络连接 / 超时的额外重试次数")).toHaveValue(null);
-    expect(screen.getByLabelText("容量类重试间隔（毫秒）")).toHaveValue(3000);
-    expect(screen.getByLabelText("重试总时长上限（秒）")).toHaveValue(900);
+    expect(screen.getByLabelText("失败重试 容量不足重试次数")).toHaveValue(100);
+    expect(screen.getByLabelText("失败重试 限流重试次数")).toHaveValue(0);
+    expect(screen.getByLabelText("失败重试 连接错误重试次数")).toHaveValue(null);
+    expect(screen.getByLabelText("失败重试 容量不足间隔（毫秒，0 沿用普通间隔）")).toHaveValue(3000);
+    expect(screen.getByLabelText("失败重试 总时限（秒，0 为不限）")).toHaveValue(900);
   });
 
   it("rejects a per-class retry limit above the safe ceiling", async () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    fireEvent.change(screen.getByLabelText("容量不足 / 高负载的额外重试次数"), {
+    await openRecoveryPlugin("失败重试");
+    fireEvent.change(screen.getByLabelText("失败重试 容量不足重试次数"), {
       target: { value: "1001" },
     });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
@@ -6686,8 +6936,8 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    fireEvent.change(screen.getByLabelText("容量类重试间隔（毫秒）"), {
+    await openRecoveryPlugin("失败重试");
+    fireEvent.change(screen.getByLabelText("失败重试 容量不足间隔（毫秒，0 沿用普通间隔）"), {
       target: { value: "60001" },
     });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
@@ -6697,10 +6947,10 @@ describe("AccountsScreen", () => {
     ).not.toHaveLength(0);
     expect(updateRouteCredential).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("容量类重试间隔（毫秒）"), {
+    fireEvent.change(screen.getByLabelText("失败重试 容量不足间隔（毫秒，0 沿用普通间隔）"), {
       target: { value: "5000" },
     });
-    fireEvent.change(screen.getByLabelText("重试总时长上限（秒）"), {
+    fireEvent.change(screen.getByLabelText("失败重试 总时限（秒，0 为不限）"), {
       target: { value: "86401" },
     });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
@@ -6715,17 +6965,19 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    expect(screen.getByLabelText("建流等待窗口（毫秒）")).toHaveValue(60_000);
+    await openRecoveryPlugin("失败重试");
+    expect(screen.getByLabelText("失败重试 首段正文前等待（毫秒，0 不等待）")).toHaveValue(60_000);
 
-    fireEvent.change(screen.getByLabelText("建流等待窗口（毫秒）"), {
+    fireEvent.change(screen.getByLabelText("失败重试 首段正文前等待（毫秒，0 不等待）"), {
       target: { value: "120000" },
     });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
-    expect(JSON.parse(payload.config_json).failure_policy).toMatchObject({
+    const saved = JSON.parse(payload.config_json);
+    expect(saved.failure_policy).toBeUndefined();
+    expect(saved.pipeline.recovery.chain.find((item: { id: string }) => item.id === "builtin.recovery.retry").config).toMatchObject({
       stream_prelude_wait_ms: 120_000,
     });
   });
@@ -6745,10 +6997,10 @@ describe("AccountsScreen", () => {
 
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("故障处理");
-    expect(screen.getByLabelText("建流等待窗口（毫秒）")).toHaveValue(0);
+    await openRecoveryPlugin("失败重试");
+    expect(screen.getByLabelText("失败重试 首段正文前等待（毫秒，0 不等待）")).toHaveValue(0);
 
-    fireEvent.change(screen.getByLabelText("建流等待窗口（毫秒）"), {
+    fireEvent.change(screen.getByLabelText("失败重试 首段正文前等待（毫秒，0 不等待）"), {
       target: { value: "600001" },
     });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
@@ -6762,19 +7014,19 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    const toggle = screen.getByLabelText("流内失败时自动救回") as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
-
-    await userEvent.click(toggle);
-    expect(toggle.checked).toBe(true);
+    await openFormTab("请求处理");
+    expect(screen.queryByRole("button", { name: "Configure 流式恢复" })).not.toBeInTheDocument();
+    await openRecoveryPlugin("流式恢复");
+    expect(screen.getByLabelText("流式恢复 流内明确报错时续接")).toBeChecked();
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
-    expect(JSON.parse(payload.config_json).failure_policy).toMatchObject({
-      stream_salvage_enabled: true,
-    });
+    const saved = JSON.parse(payload.config_json);
+    expect(saved.failure_policy).toBeUndefined();
+    expect(saved.pipeline.recovery.chain).toContainEqual(expect.objectContaining({
+      id: "builtin.recovery.stream", enabled: true, config: expect.objectContaining({ stream_salvage_enabled: true }),
+    }));
   });
 
   it("hydrates a stored in-stream salvage opt-in", async () => {
@@ -6791,8 +7043,8 @@ describe("AccountsScreen", () => {
 
     renderScreen();
     await userEvent.click(await screen.findByRole("button", { name: "编辑 API Account" }));
-    await openFormTab("故障处理");
-    expect((screen.getByLabelText("流内失败时自动救回") as HTMLInputElement).checked).toBe(true);
+    await openRecoveryPlugin("流式恢复");
+    expect((screen.getByLabelText("流式恢复 流内明确报错时续接") as HTMLInputElement).checked).toBe(true);
   });
 
 
@@ -6837,7 +7089,7 @@ describe("AccountsScreen", () => {
         route_priority: 3,
         max_concurrency: 1,
         secret_payload_json: "{\n  \"access_token\": \"at\",\n  \"refresh_token\": \"rt\"\n}",
-        config_json: expect.stringContaining('"failure_policy"'),
+        config_json: expect.stringContaining('"pipeline"'),
         preview_json: "{\n  \"auth_json\": {}\n}",
       }),
     );
@@ -6960,6 +7212,18 @@ describe("AccountsScreen", () => {
 
     await userEvent.click(screen.getByLabelText("编辑 余额查询 new-api"));
     expect(await screen.findByText(/刚改的这些要先保存/)).toBeInTheDocument();
+  });
+
+  it("clears a panel credential when the account Base URL changes before saving", async () => {
+    renderScreen();
+    await userEvent.click(await screen.findByRole("button", { name: "新增账号" }));
+    await openFormTab("高级");
+    await userEvent.click(screen.getByLabelText("创建 余额查询 new-api"));
+    fireEvent.change(screen.getByLabelText("创建 余额查询面板访问令牌"), { target: { value: "fixture-panel" } });
+    await openFormTab("基础");
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://second.example.test/v1" } });
+    await openFormTab("高级");
+    expect(screen.getByLabelText("创建 余额查询面板访问令牌")).toHaveValue("");
   });
 
   it("sends the panel access token when creating a new-api relay account", async () => {
@@ -7181,7 +7445,7 @@ describe("AccountsScreen", () => {
       }),
     ).toBe(badge);
 
-    await userEvent.click(screen.getByLabelText("打开刷新菜单"));
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     await userEvent.click(screen.getByLabelText("显示API Key 用户组名"));
     expect(badge).toHaveTextContent(/^\$37\.70 · Claude Max · vip$/);
     expect(badge).toHaveAttribute("title", expect.stringContaining("API Key 用户组 vip"));
@@ -7323,9 +7587,15 @@ describe("AccountsScreen", () => {
     const badge = await screen.findByTestId(`credential-relay-balance-${relayAccount.id}`);
     expect(badge).toHaveTextContent(/^\$37\.70$/);
 
-    await userEvent.click(screen.getByRole("button", { name: "打开刷新菜单" }));
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "查询中转站余额" }));
     await waitFor(() => expect(refreshRouteCredentialsRelayBalance).toHaveBeenCalled());
+
+    const notice = await screen.findByText("中转站账号 1 个 · 失败 1");
+    expect(screen.getByTestId("floating-operation-notices")).toContainElement(notice);
+    expect(screen.getByTestId("account-workspace")).not.toContainElement(notice);
+    await userEvent.click(screen.getByRole("button", { name: "关闭余额查询提示" }));
+    expect(notice).not.toBeInTheDocument();
 
     // Still there, and the failure is reachable through the badge's title.
     expect(
@@ -7383,7 +7653,7 @@ describe("AccountsScreen", () => {
     );
     expect(icon).toHaveClass("hidden");
 
-    await userEvent.click(screen.getByRole("button", { name: "打开刷新菜单" }));
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "查询中转站余额" }));
     await waitFor(() => expect(refreshRouteCredentialsRelayBalance).toHaveBeenCalled());
 
@@ -7391,13 +7661,56 @@ describe("AccountsScreen", () => {
     expect(icon).toHaveClass("animate-spin");
     expect(icon).not.toHaveClass("hidden");
     // 菜单里那个入口自己也在转，钱包暂时让位给转圈的刷新图标。
-    await userEvent.click(screen.getByRole("button", { name: "打开刷新菜单" }));
+    await userEvent.click(screen.getByRole("button", { name: "更多操作" }));
     expect(screen.getByTestId("relay-balance-platform-icon")).toHaveClass("animate-spin");
 
     await act(async () => {
       finishBatch?.();
     });
     await waitFor(() => expect(icon).not.toHaveClass("animate-spin"));
+  });
+
+  it("keeps B's drawer and save independent when A's balance invalidation finishes late", async () => {
+    const account = (name: string, remaining: number) => ({
+      ...credentialsFixture[1], id: name, display_name: `Relay ${name}`,
+      config_json: JSON.stringify({
+        base_url: "https://panel.example.test/v1", interface_format: "openai", model_mappings: [],
+        relay_balance: { provider: "new_api" },
+        relay_balance_snapshot: { provider: "new_api", remaining, unit: "USD",
+          source_url: "https://panel.example.test/api/usage/token/", checked_at: "2026-09-02T12:00:00Z" },
+      }),
+    });
+    const a = account("A", 5), b = account("B", 17);
+    vi.mocked(listRouteCredentials).mockResolvedValue([a, b]);
+    vi.mocked(refreshRouteCredentialRelayBalance).mockResolvedValue({
+      credential: account("A", 93), updated: true, source: "new_api", message: null,
+    });
+    vi.mocked(updateRouteCredential).mockResolvedValue(b);
+    const client = createQueryClient();
+    renderScreen("codex", "out_of_pool", false, client);
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 Relay A" }));
+    await openFormTab("高级");
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const invalidate = vi.spyOn(client, "invalidateQueries").mockReturnValueOnce(pending);
+    await userEvent.click(screen.getByRole("button", { name: "立即查询" }));
+    await waitFor(() => expect(invalidate).toHaveBeenCalled());
+    await userEvent.click(screen.getByLabelText("关闭编辑账号"));
+    await userEvent.click(await screen.findByRole("button", { name: "编辑 Relay B" }));
+    await openFormTab("高级");
+    const drawer = within(screen.getByRole("dialog"));
+    expect(drawer.getByText(/\$17\.00/)).toBeVisible();
+    await act(async () => { finish(); await pending; });
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(drawer.queryByText(/\$93\.00/)).toBeNull();
+    expect(drawer.getByText(/\$17\.00/)).toBeVisible();
+    await openFormTab("基础");
+    fireEvent.change(screen.getByLabelText("编辑账号名称"), { target: { value: "Renamed B" } });
+    await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
+    await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
+    const [id, input] = vi.mocked(updateRouteCredential).mock.calls.at(-1)!;
+    expect(id).toBe(b.id);
+    expect(JSON.parse(input.config_json).relay_balance_snapshot.remaining).toBe(17);
   });
 
   it("spins the drawer's 立即查询 icon while that account's balance query runs", async () => {
@@ -7530,7 +7843,7 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
     await userEvent.selectOptions(screen.getByLabelText("自动恢复模式"), "scheduled");
     fireEvent.change(screen.getByLabelText("恢复时间 1"), { target: { value: "03:30" } });
     await userEvent.click(screen.getByLabelText("添加恢复时间"));
@@ -7546,37 +7859,39 @@ describe("AccountsScreen", () => {
     );
   });
 
-  it("saves the failure cooldown and error status toggles into the failure policy", async () => {
+  it("saves the failure cooldown and error status toggles only in the health plugin", async () => {
     vi.mocked(updateRouteCredential).mockResolvedValue(credentialsFixture[0]);
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
+    await openRecoveryPlugin("账号故障处理");
 
-    const cooldownToggle = screen.getByLabelText("启用失败冷却");
-    const errorStatusToggle = screen.getByLabelText("启用异常状态标记");
+    const cooldownToggle = screen.getByLabelText("账号故障处理 启用短暂冷却");
+    const errorStatusToggle = screen.getByLabelText("账号故障处理 标记账号异常");
     expect(cooldownToggle).not.toBeChecked();
     expect(errorStatusToggle).toBeChecked();
 
     await userEvent.click(cooldownToggle);
     await userEvent.click(errorStatusToggle);
-    fireEvent.change(screen.getByLabelText("失败冷却（秒）"), { target: { value: "25" } });
+    fireEvent.change(screen.getByLabelText("账号故障处理 冷却秒数"), { target: { value: "25" } });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
     const config = JSON.parse(payload.config_json);
-    expect(config.failure_policy.cooldown_enabled).toBe(true);
-    expect(config.failure_policy.cooldown_seconds).toBe(25);
-    expect(config.failure_policy.error_status_enabled).toBe(false);
+    expect(config.failure_policy).toBeUndefined();
+    expect(config.pipeline.recovery.chain).toContainEqual(expect.objectContaining({
+      id: "builtin.recovery.accountHealth", enabled: true,
+      config: expect.objectContaining({ cooldown_enabled: true, cooldown_seconds: 25, error_status_enabled: false }),
+    }));
   });
 
   it("rejects a failure cooldown outside the supported range", async () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    fireEvent.change(screen.getByLabelText("失败冷却（秒）"), { target: { value: "0" } });
+    await openRecoveryPlugin("账号故障处理");
+    fireEvent.change(screen.getByLabelText("账号故障处理 冷却秒数"), { target: { value: "0" } });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     expect(
@@ -7585,30 +7900,28 @@ describe("AccountsScreen", () => {
     expect(updateRouteCredential).not.toHaveBeenCalled();
   });
 
-  it("saves the stream continuation and failover switches into the failure policy", async () => {
+  it("saves the stream continuation and failover switches only in their plugins", async () => {
     vi.mocked(updateRouteCredential).mockResolvedValue(credentialsFixture[0]);
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-
-    const continueToggle = screen.getByLabelText("断流后自动续写");
-    const failoverToggle = screen.getByLabelText("失败后切换到池内其它账号");
-    expect(continueToggle).not.toBeChecked();
+    await openRecoveryPlugin("失败重试");
+    const failoverToggle = screen.getByLabelText("失败重试 失败后允许换账号");
     expect(failoverToggle).toBeChecked();
-    expect(screen.getByLabelText("最多续写轮次")).toHaveValue(10);
-
-    await userEvent.click(continueToggle);
-    fireEvent.change(screen.getByLabelText("最多续写轮次"), { target: { value: "3" } });
     await userEvent.click(failoverToggle);
+    await openRecoveryPlugin("流式恢复");
+    expect(screen.getByLabelText("流式恢复 连接提前断开时续接")).toBeChecked();
+    fireEvent.change(screen.getByLabelText("流式恢复 断流续接最多轮数"), { target: { value: "3" } });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
     const config = JSON.parse(payload.config_json);
-    expect(config.failure_policy.stream_continue_enabled).toBe(true);
-    expect(config.failure_policy.stream_continue_max).toBe(3);
-    expect(config.failure_policy.failover_enabled).toBe(false);
+    expect(config.failure_policy).toBeUndefined();
+    expect(config.pipeline.recovery.chain).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "builtin.recovery.stream", config: expect.objectContaining({ stream_continue_enabled: true, stream_continue_max: 3 }) }),
+      expect.objectContaining({ id: "builtin.recovery.retry", config: expect.objectContaining({ failover_enabled: false }) }),
+    ]));
   });
 
   it("leaves continuation off for an account without the new keys", async () => {
@@ -7616,23 +7929,25 @@ describe("AccountsScreen", () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
     const config = JSON.parse(payload.config_json);
-    expect(config.failure_policy.stream_continue_enabled).toBe(false);
-    expect(config.failure_policy.stream_continue_max).toBe(10);
-    expect(config.failure_policy.failover_enabled).toBe(true);
+    expect(config.failure_policy).toBeUndefined();
+    expect(config.pipeline.recovery.chain).not.toContainEqual(expect.objectContaining({ id: "builtin.recovery.stream" }));
+    expect(config.pipeline.recovery.chain).toContainEqual(expect.objectContaining({
+      id: "builtin.recovery.retry", config: expect.objectContaining({ failover_enabled: true }),
+    }));
   });
 
   it("rejects a continuation budget above the per-account ceiling", async () => {
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("故障处理");
-    fireEvent.change(screen.getByLabelText("最多续写轮次"), { target: { value: "11" } });
+    await openRecoveryPlugin("流式恢复");
+    fireEvent.change(screen.getByLabelText("流式恢复 断流续接最多轮数"), { target: { value: "11" } });
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     expect(
@@ -7672,237 +7987,42 @@ describe("AccountsScreen", () => {
     expect(within(row).queryByText("错误 2 次")).not.toBeInTheDocument();
   });
 
-  it("saves official account User-Agent into config headers", async () => {
+  it("saves official account User-Agent through request header middleware", async () => {
     vi.mocked(updateRouteCredential).mockResolvedValue(credentialsFixture[0]);
     renderScreen();
 
     await userEvent.click(await screen.findByRole("button", { name: "编辑 Team Account" }));
-    await openFormTab("高级");
-    await userEvent.selectOptions(screen.getByLabelText("编辑 User-Agent 预设"), "browser");
+    await openFormTab("请求处理");
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Request" }));
+    await userEvent.click(screen.getByRole("button", { name: "添加中间件" }));
+    await userEvent.click(screen.getByRole("button", { name: "添加 请求头设置" }));
+    await userEvent.selectOptions(screen.getByLabelText("请求头设置 User-Agent 预设"), "browser");
     await userEvent.click(screen.getByRole("button", { name: "保存修改" }));
 
     await waitFor(() => expect(updateRouteCredential).toHaveBeenCalled());
     const payload = vi.mocked(updateRouteCredential).mock.calls[0][1];
     const config = JSON.parse(payload.config_json);
-    expect(config.headers["User-Agent"]).toContain("Mozilla/5.0");
+    expect(config.headers).toBeUndefined();
+    expect(config.pipeline.request.chain[0].config.user_agent).toContain("Mozilla/5.0");
   });
 
-  it("tests the credential pool route through the internal model connectivity check", async () => {
-    vi.mocked(routePoolTestModel).mockResolvedValue(
-      modelTestOutcomeFixture({
-        via_route_proxy: true,
-        route_proxy_entry_url: "http://127.0.0.1:43111/v1/chat/completions",
-        route_proxy_entry_path: "/v1/chat/completions",
-        route_proxy_trace_id: "trace-1234",
-      }),
-    );
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    renderScreen("codex", "in_pool");
-
-    expect(await screen.findByText("算力池路由：已关闭")).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText("真实生成测试算力池路由")).toBeEnabled());
-    await userEvent.click(screen.getByLabelText("真实生成测试算力池路由"));
-    expect(await screen.findByLabelText("真实生成测试弹窗")).toBeInTheDocument();
+  it("tests tool calls for a specific account and keeps its request details", async () => {
+    renderScreen();
+    await userEvent.click(await screen.findByLabelText("测试 API Account"));
+    await userEvent.click(screen.getByLabelText("测试模块工具调用能力"));
     await userEvent.click(screen.getByLabelText("开始真实生成测试"));
-
-    await waitFor(() =>
-      expect(routePoolTestModel).toHaveBeenCalledWith({
-        platform: "codex",
-        model: null,
-        interface_format: "openai-responses",
-      }),
-    );
-    expect(startRouteProxy).not.toHaveBeenCalled();
-    expect(writeRouteProxyConfigs).not.toHaveBeenCalled();
+    await waitFor(() => expect(routePoolTestModel).toHaveBeenCalledWith({
+      platform: "codex", account_id: "cred-api-1", model: null, interface_format: "openai-responses", test_tool_call: true,
+    }));
     expect(await screen.findByText("真实生成测试：通过")).toBeInTheDocument();
     expect(screen.getByText("模型输出")).toBeInTheDocument();
     expect(screen.getByText("ai-switch-ok")).toBeInTheDocument();
     expect(screen.getByText("HTTP 200 · 321 ms")).toBeInTheDocument();
-    expect(screen.getAllByText(/https:\/\/api\.example\.com\/v1\/chat\/completions/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Reply with exactly: ai-switch-ok/)).toBeInTheDocument();
     expect(screen.getByText(/choices/)).toBeInTheDocument();
-    expect(screen.getByText("最近路由到：Team Account")).toBeInTheDocument();
-    expect(screen.getByLabelText("算力池请求链路")).toBeInTheDocument();
-    expect(screen.getByText("算力池入口")).toBeInTheDocument();
-    expect(screen.getByText("http://127.0.0.1:43111/v1/chat/completions")).toBeInTheDocument();
-    expect(screen.getByText("命中账号")).toBeInTheDocument();
-    expect(screen.getByText(/Team Account · cred-official-1/)).toBeInTheDocument();
-    expect(screen.getByText("上游接口")).toBeInTheDocument();
-    expect(screen.queryByText("用量总览")).not.toBeInTheDocument();
-
-    const proxyStatus = screen.getByText("算力池路由：已关闭");
-    const recentRouteStatus = screen.getByText("最近路由到：Team Account");
-    expect(proxyStatus.className).not.toContain("bg-white");
-    expect(recentRouteStatus.className).not.toContain("bg-white");
-  });
-
-  it("optionally includes module tool call testing in the real test request", async () => {
-    vi.mocked(routePoolTestModel).mockResolvedValue(modelTestOutcomeFixture());
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    renderScreen("codex", "in_pool");
-
-    await waitFor(() => expect(screen.getByLabelText("真实生成测试算力池路由")).toBeEnabled());
-    await userEvent.click(screen.getByLabelText("真实生成测试算力池路由"));
-
-    const toolCallCheckbox = await screen.findByLabelText("测试模块工具调用能力");
-    expect(toolCallCheckbox).not.toBeChecked();
-    expect(screen.getByText("部分中转站反代的网页接口等模型只能聊天，不具备工具调用能力；启用后会额外验证工具调用。"))
-      .toBeInTheDocument();
-
-    await userEvent.click(toolCallCheckbox);
-    await userEvent.click(screen.getByLabelText("开始真实生成测试"));
-
-    await waitFor(() =>
-      expect(routePoolTestModel).toHaveBeenCalledWith({
-        platform: "codex",
-        model: null,
-        interface_format: "openai-responses",
-        test_tool_call: true,
-      }),
-    );
-  });
-  it("keeps pool testing available outside the pool list and copies a curl command", async () => {
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: true,
-      route_access_enabled: true,
-      bind_host: "127.0.0.1",
-      port: 43111,
-      base_url: "https://127.0.0.1:43111",
-    });
-    renderScreen("codex", "out_of_pool");
-
-    const sendTest = await screen.findByLabelText("真实生成测试算力池路由");
-    await waitFor(() => expect(sendTest).toBeEnabled());
-
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    expect(screen.getByRole("menu", { name: "算力池测试菜单" })).toBeInTheDocument();
-    await userEvent.click(screen.getByLabelText("复制 curl 执行语句"));
-
-    await waitFor(() =>
-      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-        // Plain `curl` in Bash; on Windows shells it is an Invoke-WebRequest alias.
-        expect.stringContaining("curl 'https://127.0.0.1:43111/responses'"),
-      ),
-    );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining("--ssl-no-revoke"),
-    );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining("--data-raw '{\"model\""),
-    );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining('x-ai-switch-platform: codex'),
-    );
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
-      expect.stringContaining('Authorization: Bearer sk-ai-switch-codex-key'),
-    );
-
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByLabelText("复制 CMD curl 执行语句"));
-    await waitFor(() =>
-      expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
-        expect.stringContaining('--data-raw "{""model""'),
-      ),
-    );
-
-    // PowerShell 5.1 strips quotes out of native-command arguments, so neither of
-    // the two forms above survives it — the body has to reach curl over stdin.
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    await userEvent.click(screen.getByLabelText("复制 PowerShell curl 执行语句"));
-    await waitFor(() => {
-      const command = vi.mocked(navigator.clipboard.writeText).mock.lastCall?.[0] ?? "";
-      expect(command).toContain("$body = '{\"model\"");
-      expect(command).toContain("$body | curl.exe 'https://127.0.0.1:43111/responses'");
-      expect(command).toContain("--data-binary '@-'");
-      // The 5.1 default pipe encoding turns non-ASCII bodies into `?`.
-      expect(command).toContain("$OutputEncoding = [System.Text.UTF8Encoding]::new($false);");
-      // --data-raw would put the JSON back into argument parsing, undoing the fix.
-      expect(command).not.toContain("--data-raw");
-    });
-  });
-
-  it("keeps pool endpoint parameters out of the test menu and hands the write entry over", async () => {
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: true,
-      route_access_enabled: true,
-      bind_host: "127.0.0.1",
-      port: 43111,
-      base_url: "http://127.0.0.1:43111",
-      https_port: 43112,
-      https_base_url: "https://127.0.0.1:43112",
-      https_error: null,
-    });
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    const onOpenClientSetup = vi.fn();
-    renderScreen("codex", "out_of_pool", false, createQueryClient(), undefined, onOpenClientSetup);
-
-    // The endpoint now belongs with the client write, not the test menu.
-    await waitFor(() => expect(screen.getByLabelText("真实生成测试算力池路由")).toBeEnabled());
-    await userEvent.click(screen.getByLabelText("打开算力池测试菜单"));
-    expect(screen.queryByLabelText("复制 Base URL")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("复制 sk")).not.toBeInTheDocument();
-
-    await userEvent.click(screen.getByLabelText("写入路由配置文件"));
-    expect(onOpenClientSetup).toHaveBeenCalledWith("codex");
-  });
-
-  /// 生图**没有自己的平台**：它是这个池里账号的一个能力，端点参数现在由
-  /// 客户端接入页摊出（见 ClientSetupScreen 测试）；账号页只负责递入口。
-  it("hands the write entry over for the image endpoint pool", async () => {
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: true,
-      route_access_enabled: true,
-      bind_host: "127.0.0.1",
-      port: 43111,
-      base_url: "http://127.0.0.1:43111",
-      https_port: null,
-      https_base_url: null,
-      https_error: null,
-    });
-    poolStateByPlatform.set("codex", ["cred-image-1"]);
-    vi.mocked(listRouteCredentials).mockResolvedValue([
-      {
-        ...credentialsFixture[1],
-        id: "cred-image-1",
-        display_name: "Image Account",
-        config_json: JSON.stringify({
-          base_url: "https://api.example.com/v1",
-          interface_format: "openai",
-          model_mappings: [
-            { from: "gpt-5", to: "gpt-5" },
-            {
-              from: "gpt-image-1",
-              to: "gpt-image-1",
-              capabilities: ["image.generate"],
-            },
-          ],
-        }),
-      },
-    ]);
-    const onOpenClientSetup = vi.fn();
-    renderScreen("codex", "in_pool", false, createQueryClient(), undefined, onOpenClientSetup);
-
-    await waitFor(() => expect(screen.getByLabelText("真实生成测试算力池路由")).toBeEnabled());
-    await userEvent.click(screen.getByLabelText("写入路由配置文件"));
-    expect(onOpenClientSetup).toHaveBeenCalledWith("codex");
-  });
-
-  it("tests the credential pool route with a user-specified model", async () => {
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    renderScreen("codex", "in_pool");
-
-    await userEvent.click(await screen.findByLabelText("真实生成测试算力池路由"));
-    await userEvent.type(await screen.findByLabelText("弹窗测试模型"), "gpt-4o");
-    await userEvent.click(screen.getByLabelText("开始真实生成测试"));
-
-    await waitFor(() =>
-      expect(routePoolTestModel).toHaveBeenCalledWith({
-        platform: "codex",
-        model: "gpt-4o",
-        interface_format: "openai-responses",
-      }),
-    );
+    expect(startRouteProxy).not.toHaveBeenCalled();
+    expect(writeRouteProxyConfigs).not.toHaveBeenCalled();
   });
 
   it("tests a single credential from the account row action", async () => {
@@ -7957,23 +8077,9 @@ describe("AccountsScreen", () => {
       }),
     );
     first.unmount();
-
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    renderScreen("codex", "in_pool");
-    await waitFor(() => expect(screen.getByLabelText("真实生成测试算力池路由")).toBeEnabled());
-    await userEvent.click(screen.getByLabelText("真实生成测试算力池路由"));
-    expect(screen.getByLabelText("测试接口 /chat/completions")).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await userEvent.click(screen.getByLabelText("开始真实生成测试"));
-    await waitFor(() =>
-      expect(routePoolTestModel).toHaveBeenLastCalledWith({
-        platform: "codex",
-        model: null,
-        interface_format: "openai",
-      }),
-    );
+    renderScreen();
+    await userEvent.click(await screen.findByLabelText("测试 API Account"));
+    expect(screen.getByLabelText("测试接口 /chat/completions")).toHaveAttribute("aria-pressed", "true");
   });
 
   it("does not show the endpoint selector for Claude", async () => {
@@ -8055,19 +8161,10 @@ describe("AccountsScreen", () => {
         "pool:codex": { model: "gpt-5", platform: "codex" },
       }),
     );
-    // The pool test button stays disabled while the pool has no eligible member.
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen("codex", "out_of_pool");
-
     await userEvent.click(await screen.findByLabelText("测试 API Account"));
     expect(await screen.findByLabelText("弹窗测试模型")).toHaveValue("gpt-4o");
-    await userEvent.click(screen.getByLabelText("关闭真实生成测试弹窗"));
-
-    await waitFor(() =>
-      expect(screen.getByLabelText("真实生成测试算力池路由")).toBeEnabled(),
-    );
-    await userEvent.click(screen.getByLabelText("真实生成测试算力池路由"));
-    expect(await screen.findByLabelText("弹窗测试模型")).toHaveValue("gpt-5");
+    expect(screen.queryByLabelText("真实生成测试算力池路由")).not.toBeInTheDocument();
   });
 
   it("drops the cached model when the field is cleared and the test starts", async () => {
@@ -8171,6 +8268,8 @@ describe("AccountsScreen", () => {
     expect(options).toEqual([
       "gpt-5",
       "gpt-6-astra",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
       "gpt-5.6-sol",
       "gpt-5.6-terra",
       "gpt-5.6-luna",
@@ -8213,7 +8312,7 @@ describe("AccountsScreen", () => {
     poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen("codex", "in_pool");
 
-    await userEvent.click(await screen.findByLabelText("真实生成测试算力池路由"));
+    await userEvent.click(await screen.findByLabelText("测试 Team Account"));
     await userEvent.click(await screen.findByLabelText("开始真实生成测试"));
     expect(await screen.findByLabelText("真实生成测试结果")).toBeInTheDocument();
 
@@ -8228,7 +8327,7 @@ describe("AccountsScreen", () => {
     poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen("codex", "in_pool");
 
-    await userEvent.click(await screen.findByLabelText("真实生成测试算力池路由"));
+    await userEvent.click(await screen.findByLabelText("测试 Team Account"));
 
     // Swap in fake timers before the request resolves, so the countdown interval
     // the result arms is a fake one this test can drive.
@@ -8258,7 +8357,7 @@ describe("AccountsScreen", () => {
     poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen("codex", "in_pool");
 
-    await userEvent.click(await screen.findByLabelText("真实生成测试算力池路由"));
+    await userEvent.click(await screen.findByLabelText("测试 Team Account"));
 
     vi.useFakeTimers();
     fireEvent.click(screen.getByLabelText("开始真实生成测试"));
@@ -8298,7 +8397,7 @@ describe("AccountsScreen", () => {
     poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen("codex", "in_pool");
 
-    await userEvent.click(await screen.findByLabelText("真实生成测试算力池路由"));
+    await userEvent.click(await screen.findByLabelText("测试 Team Account"));
 
     vi.useFakeTimers();
     fireEvent.click(screen.getByLabelText("开始真实生成测试"));
@@ -8323,7 +8422,7 @@ describe("AccountsScreen", () => {
       }),
     );
 
-    fireEvent.click(screen.getByLabelText("真实生成测试算力池路由"));
+    fireEvent.click(screen.getByLabelText("测试 Team Account"));
     fireEvent.click(screen.getByLabelText("开始真实生成测试"));
     await flushModelTest();
 
@@ -8359,103 +8458,13 @@ describe("AccountsScreen", () => {
     poolStateByPlatform.set("codex", ["cred-official-1"]);
     renderScreen("codex", "in_pool");
 
-    await userEvent.click(await screen.findByLabelText("真实生成测试算力池路由"));
+    await userEvent.click(await screen.findByLabelText("测试 Team Account"));
     await userEvent.click(await screen.findByLabelText("开始真实生成测试"));
 
     expect(await screen.findByText("真实生成测试：失败")).toBeInTheDocument();
     expect(screen.getByText("HTTP 401 · 88 ms")).toBeInTheDocument();
     expect(screen.getByText(/bad key/)).toBeInTheDocument();
     expect(screen.getByText("Team Account")).toBeInTheDocument();
-  });
-
-  it("nudges to re-write config when pending edits would change the file", async () => {
-    vi.mocked(routeConfigWriteIsStale).mockResolvedValue(true);
-    renderScreen();
-
-    await screen.findByText("算力池路由：已关闭");
-    await userEvent.click(screen.getByLabelText("启用算力池路由接入"));
-    expect(await screen.findByText("算力池路由：http://127.0.0.1:43111")).toBeInTheDocument();
-
-    expect(await screen.findByText("配置已变更，需重新写入")).toBeInTheDocument();
-    expect(screen.getByLabelText("写入路由配置文件")).toHaveAttribute(
-      "title",
-      "配置已变更，需重新写入才会生效",
-    );
-  });
-
-  it("lets the browser disable route access without stopping the process-owned listener", async () => {
-    vi.mocked(isDesktop).mockReturnValue(false);
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: true,
-      route_access_enabled: true,
-      shared_listener: true,
-      bind_host: "127.0.0.1",
-      port: 19527,
-      base_url: "http://127.0.0.1:19527",
-    });
-    vi.mocked(stopRouteProxy).mockResolvedValue({
-      running: true,
-      route_access_enabled: false,
-      shared_listener: true,
-      bind_host: "127.0.0.1",
-      port: 19527,
-      base_url: "http://127.0.0.1:19527",
-    });
-    renderScreen("codex", "in_pool");
-
-    await userEvent.click(await screen.findByLabelText("关闭算力池路由接入"));
-    await waitFor(() => expect(stopRouteProxy).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("算力池路由已关闭（AI 服务运行中）")).toBeInTheDocument();
-  });
-
-  it("shows a start button when route access is enabled but the shared port is stopped", async () => {
-    vi.mocked(getRouteProxyStatus).mockResolvedValue({
-      running: false,
-      route_access_enabled: true,
-      shared_listener: false,
-      bind_host: "127.0.0.1",
-      port: null,
-      base_url: null,
-    });
-    renderScreen("codex", "in_pool");
-
-    const startButton = await screen.findByLabelText("启动算力池路由");
-    expect(screen.getByText("AI 服务未启动")).toBeInTheDocument();
-    expect(startButton).toHaveClass("bg-emerald-600");
-    expect(screen.queryByLabelText("关闭算力池路由接入")).not.toBeInTheDocument();
-
-    await userEvent.click(startButton);
-    await waitFor(() => expect(startRouteProxy).toHaveBeenCalledTimes(1));
-  });
-
-  it("refreshes Web service status when pool controls start or stop the shared listener", async () => {
-    const client = createQueryClient();
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    renderScreen("codex", "in_pool", false, client);
-    await userEvent.click(await screen.findByLabelText("启用算力池路由接入"));
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["web-server-status"] }));
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["tailscale-funnel-status"] });
-    invalidate.mockClear();
-    await userEvent.click(await screen.findByLabelText("关闭算力池路由接入"));
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["web-server-status"] }));
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["tailscale-funnel-status"] });
-  });
-
-  it("uses distinct service start, stop, and send-test controls", async () => {
-    poolStateByPlatform.set("codex", ["cred-official-1"]);
-    renderScreen("codex", "in_pool");
-
-    const startButton = await screen.findByLabelText("启用算力池路由接入");
-    expect(startButton).toHaveClass("bg-emerald-600");
-    expect(screen.getByLabelText("真实生成测试算力池路由")).toHaveClass("bg-transparent");
-
-    await userEvent.click(startButton);
-    const stopButton = await screen.findByLabelText("关闭算力池路由接入");
-    expect(stopButton).toHaveClass("bg-red-600");
-    expect(screen.queryByLabelText("启用算力池路由接入")).not.toBeInTheDocument();
-
-    await userEvent.click(stopButton);
-    await waitFor(() => expect(stopRouteProxy).toHaveBeenCalledTimes(1));
   });
 
   // Per-model cooldown: the row badge, its hover detail and the drawer section.
@@ -8555,7 +8564,7 @@ describe("AccountsScreen", () => {
     vi.mocked(setRouteCredentialModelStatus).mockResolvedValue(credentialsWithModelStates()[1]);
     renderPoolWithModelStates();
     await userEvent.click(await screen.findByLabelText("编辑 API Account"));
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
 
     const section = await screen.findByLabelText("模型状态");
     // Healthy models are listed too, so a model can be paused before it fails.
@@ -8573,7 +8582,7 @@ describe("AccountsScreen", () => {
     vi.mocked(setRouteCredentialModelStatus).mockResolvedValue(credentialsWithModelStates()[1]);
     renderPoolWithModelStates();
     await userEvent.click(await screen.findByLabelText("编辑 API Account"));
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
 
     await userEvent.click(await screen.findByLabelText("恢复模型 upstream-held"));
     expect(setRouteCredentialModelStatus).toHaveBeenCalledWith(
@@ -8594,7 +8603,7 @@ describe("AccountsScreen", () => {
     await userEvent.clear(screen.getByLabelText("编辑账号名称"));
     await userEvent.type(screen.getByLabelText("编辑账号名称"), "Renamed But Unsaved");
 
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
     await userEvent.click(await screen.findByLabelText("暂停模型 upstream-glm"));
     await waitFor(() => expect(setRouteCredentialModelStatus).toHaveBeenCalled());
 
@@ -8606,7 +8615,7 @@ describe("AccountsScreen", () => {
     vi.mocked(clearRouteCredentialModelState).mockResolvedValue(credentialsWithModelStates()[1]);
     renderPoolWithModelStates();
     await userEvent.click(await screen.findByLabelText("编辑 API Account"));
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
 
     await userEvent.click(await screen.findByLabelText("解除模型 upstream-sol"));
     expect(clearRouteCredentialModelState).toHaveBeenCalledWith("cred-api-1", "upstream-sol");
@@ -8616,7 +8625,7 @@ describe("AccountsScreen", () => {
     vi.mocked(clearRouteCredentialModelState).mockResolvedValue(credentialsWithModelStates()[1]);
     renderPoolWithModelStates();
     await userEvent.click(await screen.findByLabelText("编辑 API Account"));
-    await openFormTab("故障处理");
+    await openFormTab("请求处理");
 
     await userEvent.click(await screen.findByLabelText("解除全部模型冷却"));
     // Only the cooling model: a paused one is the user's own decision, and a

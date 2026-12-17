@@ -57,6 +57,18 @@ describe("traffic state", () => {
     expect(model.total_attempts).toBe(3);
   });
 
+  it("groups active attempts by upstream model and keeps unknown models separate", () => {
+    const model = buildTrafficModel(catalog, [
+      { ...attempt("m1", "zcode", "0"), upstream_model: "model-a" },
+      { ...attempt("m2", "workbuddy", "0"), upstream_model: "model-a" },
+      { ...attempt("m3", "workbuddy", "0"), upstream_model: null },
+    ]);
+    expect(model.accounts[0].active_models).toEqual([
+      { model: "model-a", count: 2 },
+      { model: null, count: 1 },
+    ]);
+  });
+
   it("retains unknown-source and active non-pool accounts without fake client attribution", () => {
     const model = buildTrafficModel(catalog, [attempt("external", "unknown", "outside")]);
     expect(model.clients.find((row) => row.client_key === "unknown")?.active_count).toBe(1);

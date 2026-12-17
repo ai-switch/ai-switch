@@ -1,0 +1,71 @@
+{
+  "schema_version": 2,
+  "id": "aliyun-model-studio",
+  "name": "阿里云百炼",
+  "version": "1.0.0",
+  "description": "北京、新加坡的兼容地址与模型映射；不查询云账单。",
+  "author": "AI Switch examples",
+  "license": "MIT",
+  "contributes": {
+    "providers": [
+      {
+        "id": "main",
+        "label": "阿里云百炼",
+        "template_version": 1,
+        "hosts": [
+          {
+            "hostname": "dashscope.aliyuncs.com"
+          },
+          {
+            "hostname": "dashscope-intl.aliyuncs.com"
+          },
+          {
+            "hostname": "cn-beijing.maas.aliyuncs.com",
+            "include_subdomains": true
+          },
+          {
+            "hostname": "ap-southeast-1.maas.aliyuncs.com",
+            "include_subdomains": true
+          }
+        ],
+        "presets": [
+          "beijing",
+          "singapore"
+        ],
+        "features": []
+      }
+    ],
+    "provider_presets": [
+      {
+        "id": "beijing",
+        "platform": "codex",
+        "label": "百炼 · 北京",
+        "provider": "百炼 · 北京",
+        "default_name": "百炼 · 北京",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "interface_format": "openai",
+        "model_mappings": [
+          {
+            "from": "qwen-plus",
+            "to": "qwen-plus"
+          }
+        ]
+      },
+      {
+        "id": "singapore",
+        "platform": "codex",
+        "label": "百炼 · 新加坡",
+        "provider": "百炼 · 新加坡",
+        "default_name": "百炼 · 新加坡",
+        "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "interface_format": "openai",
+        "model_mappings": [
+          {
+            "from": "qwen-plus",
+            "to": "qwen-plus"
+          }
+        ]
+      }
+    ]
+  }
+}

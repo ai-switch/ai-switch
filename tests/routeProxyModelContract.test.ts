@@ -16,3 +16,19 @@ it("uses the same explicit default model in write and stale-preview contracts", 
     expect(host.call).toHaveBeenCalledWith(command, { baseUrl: null, platform: "codex", clientKeys: ["codex", "zcode"], codexDefaultModel: "account/gpt-real" });
   }
 });
+it("omits the default-model field from write and stale-preview payloads when there is no override", async () => {
+  host.call.mockResolvedValue([]);
+  await writeRouteProxyConfigs(null, "codex", ["codex"], null);
+  await routeConfigWriteIsStale(null, "codex", ["codex"], null);
+
+  expect(host.call).toHaveBeenNthCalledWith(1, "write_route_proxy_configs", {
+    baseUrl: null,
+    platform: "codex",
+    clientKeys: ["codex"],
+  });
+  expect(host.call).toHaveBeenNthCalledWith(2, "route_config_write_is_stale", {
+    baseUrl: null,
+    platform: "codex",
+    clientKeys: ["codex"],
+  });
+});

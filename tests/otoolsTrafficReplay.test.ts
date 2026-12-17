@@ -7,20 +7,28 @@ import {
 } from "../src/lib/trafficReplay";
 import type { TrafficReplayEvent, TrafficReplayPage } from "../src/lib/api/types";
 
-const event = (id: string, occurredAt: string, priceSource = "upstream"): TrafficReplayEvent => ({
+const event = (id: string, createdAt: string, priceSource = "upstream"): TrafficReplayEvent => ({
   id,
-  occurred_at: occurredAt,
-  credential_id: "cred-1",
-  model: "m",
-  amount_micros: 1000,
-  currency: "usd",
+  created_at: createdAt,
+  platform: "codex",
+  client_key: "zcode",
+  account_id: "cred-1",
+  account_name: "Account 1",
+  success: null,
+  attempt: null,
+  duration_ms: null,
+  requested_model: null,
+  upstream_model: "m",
+  price_usd_micros: 1000,
+  price_cny_micros: null,
+  price_currency: "usd",
   price_source: priceSource,
 });
 
 describe("traffic replay helpers", () => {
   it("pages with a stable cursor and stops on cancellation", async () => {
     const pages: TrafficReplayPage[] = [
-      { events: [event("a", "2026-01-01T00:00:00Z")], next_cursor: { occurred_at: "2026-01-01T00:00:00Z", id: "a" }, has_more: true },
+      { events: [event("a", "2026-01-01T00:00:00Z")], next_cursor: { created_at: "2026-01-01T00:00:00Z", id: "a" }, has_more: true },
       { events: [event("b", "2026-01-01T00:00:00Z")], next_cursor: null, has_more: false },
     ];
     const loader = vi.fn(async () => pages.shift()!);
@@ -40,8 +48,8 @@ describe("traffic replay helpers", () => {
   });
 
   it("rejects a repeated cursor rather than looping forever", async () => {
-    const cursor = { occurred_at: "2026-01-01T00:00:00Z", id: "a" };
-    const loader = vi.fn(async () => ({ events: [event("a", cursor.occurred_at)], next_cursor: cursor, has_more: true }));
+    const cursor = { created_at: "2026-01-01T00:00:00Z", id: "a" };
+    const loader = vi.fn(async () => ({ events: [event("a", cursor.created_at)], next_cursor: cursor, has_more: true }));
     await expect(loadTrafficReplayEvents(loader, "s", "u")).rejects.toThrow("repeated pagination cursor");
   });
 

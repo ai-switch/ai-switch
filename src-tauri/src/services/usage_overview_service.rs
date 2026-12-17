@@ -1083,6 +1083,7 @@ fn integrity_of(
 pub async fn build_usage_overview(
     pool: &SqlitePool,
     since: Option<&str>,
+    until: Option<&str>,
     page: i64,
     page_size: i64,
     window: TimeWindow,
@@ -1091,7 +1092,7 @@ pub async fn build_usage_overview(
     client_key: Option<&str>,
     account_key: Option<&str>,
 ) -> Result<UsageOverview, AppError> {
-    let proxy_rows = RoutePoolRepository::list_request_events(pool, since).await?;
+    let proxy_rows = RoutePoolRepository::list_request_events_in_window(pool, since, until).await?;
 
     let (session_entries, scanned_file_count, truncated) =
         tokio::task::spawn_blocking(move || session_usage_service::collect_session_entries(window))

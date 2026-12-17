@@ -47,6 +47,7 @@ pub async fn reload_model_price_overrides() -> Result<usize, ApiError> {
 pub async fn get_usage_overview(
     state: State<'_, AppState>,
     since: Option<String>,
+    until: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
     utc_offset_minutes: Option<i32>,
@@ -57,6 +58,7 @@ pub async fn get_usage_overview(
     get_usage_overview_core(
         &state.pool,
         since,
+        until,
         page,
         page_size,
         utc_offset_minutes,

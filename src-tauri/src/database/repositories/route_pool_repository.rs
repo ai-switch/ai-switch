@@ -53,7 +53,7 @@ impl RoutePoolRepository {
                     recoverable: false,
                 })?;
         sqlx::query(
-            "CREATE TABLE IF NOT EXISTS route_pool_group_migrations(version INTEGER PRIMARY KEY)",
+            super::route_group_migration::CREATE_LEDGER,
         )
         .execute(&mut *tx)
         .await
@@ -181,167 +181,9 @@ impl RoutePoolRepository {
         Ok(())
     }
 
-    /// 统一账号池（G-P8 P4a）的启动收敛：迁移 202611040002 把池身份统一为
-    /// `codex` 后，这里删除无 SaaS 引用的旧平台组并把其成员并入 codex 同类视图组。
-    /// SaaS 引用组的成员原地保留（销售分组的计费候选必须有成员）。
-    ///
-    /// 不放在迁移 SQL 里做的原因：判断「组是否被 SaaS 引用」需要查 SaaS 表，而
-    /// SaaS 表由独立的 SaaS 迁移链创建、可能在核心迁移执行时尚不存在（全新库）。
-    /// 本函数与 `migrate_legacy_pool_views` 同批在 run_migrations 后执行，幂等。
+    /// Converge the historical pool groups and repair a duplicate Claude default on upgrade.
     pub async fn converge_legacy_pool_groups(pool: &SqlitePool) -> Result<(), AppError> {
-        // 绝大多数启动（已收敛过的库）无事可做：先只读检查，避免为空转拿写锁
-        // 与并发连接（备份/恢复、双开）抢锁。
-        let pending: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM route_pool_groups WHERE legacy_group = 1")
-                .fetch_one(pool)
-                .await
-                .map_err(|error| {
-                    super::route_credential_repository::database_error(
-                        "database.legacy_pool_converge",
-                        "Could not count legacy pool groups",
-                        error,
-                    )
-                })?;
-        if pending == 0 {
-            return Ok(());
-        }
-        let mut tx = pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .map_err(|err| AppError::Database {
-                code: "database.legacy_pool_converge_tx",
-                message: "Could not start legacy pool group convergence".to_string(),
-                details: Some(err.to_string()),
-                recoverable: false,
-            })?;
-        let pending: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM route_pool_groups WHERE legacy_group = 1")
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|error| {
-                    super::route_credential_repository::database_error(
-                        "database.legacy_pool_converge",
-                        "Could not count legacy pool groups",
-                        error,
-                    )
-                })?;
-        if pending > 0 {
-            // SaaS 表由独立迁移链创建：只查询已存在的表，并保护所有父组引用。
-            // 模型/同步记录即使没有销售配置也会存在，历史与预留同样不能丢失。
-            let mut referenced = HashSet::new();
-            for table in [
-                "saas_api_keys",
-                "saas_group_settings",
-                "saas_group_models",
-                "saas_group_model_sync",
-                "saas_billing_reservations",
-                "saas_usage_hourly",
-            ] {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
-                )
-                .bind(table)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|error| {
-                    super::route_credential_repository::database_error(
-                        "database.legacy_pool_converge",
-                        "Could not check SaaS table availability",
-                        error,
-                    )
-                })?;
-                if !exists {
-                    continue;
-                }
-                let groups: Vec<String> =
-                    sqlx::query_scalar(&format!("SELECT DISTINCT group_id FROM {table}"))
-                        .fetch_all(&mut *tx)
-                        .await
-                        .map_err(|error| {
-                            super::route_credential_repository::database_error(
-                                "database.legacy_pool_converge",
-                                "Could not list SaaS-referenced groups",
-                                error,
-                            )
-                        })?;
-                referenced.extend(groups);
-            }
-            let now = crate::saas::repository::now();
-
-            // 无 SaaS 引用的旧平台组：成员并入 codex 同类视图组（out/archived 保持
-            // 不下线状态），然后删组。引用组的成员原地保留。
-            let mut move_members =
-                sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                    "UPDATE route_pool_members SET group_id = CASE                        WHEN group_id LIKE '%-out' THEN 'codex-out'                        WHEN group_id LIKE '%-archived' THEN 'codex-archived'                        ELSE 'codex-default' END, updated_at = ",
-                );
-                move_members.push_bind(&now);
-                move_members.push(
-                    " WHERE group_id IN (SELECT id FROM route_pool_groups WHERE legacy_group = 1)",
-                );
-                if referenced.is_empty() {
-                    move_members.push(" AND true");
-                } else {
-                    move_members.push(" AND group_id NOT IN (");
-                    let mut separated = move_members.separated(", ");
-                    for group_id in &referenced {
-                        separated.push_bind(group_id);
-                    }
-                    separated.push_unseparated(")");
-                }
-            move_members
-                .build()
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    super::route_credential_repository::database_error(
-                        "database.legacy_pool_converge",
-                        "Could not move legacy pool group memberships",
-                        error,
-                    )
-                })?;
-            let mut delete_groups =
-                sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                    "DELETE FROM route_pool_groups WHERE legacy_group = 1",
-                );
-                if referenced.is_empty() {
-                    delete_groups.push(" AND true");
-                } else {
-                    delete_groups.push(" AND id NOT IN (");
-                    let mut separated = delete_groups.separated(", ");
-                    for group_id in &referenced {
-                        separated.push_bind(group_id);
-                    }
-                    separated.push_unseparated(")");
-                }
-            delete_groups
-                .build()
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    super::route_credential_repository::database_error(
-                        "database.legacy_pool_converge",
-                        "Could not delete legacy pool groups",
-                        error,
-                    )
-                })?;
-            sqlx::query("UPDATE route_pool_groups SET legacy_group = 0")
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    super::route_credential_repository::database_error(
-                        "database.legacy_pool_converge",
-                        "Could not clear legacy pool group markers",
-                        error,
-                    )
-                })?;
-        }
-        tx.commit().await.map_err(|err| AppError::Database {
-            code: "database.legacy_pool_converge_commit",
-            message: "Could not commit legacy pool group convergence".to_string(),
-            details: Some(err.to_string()),
-            recoverable: false,
-        })?;
-        Ok(())
+        super::route_group_migration::converge(pool).await
     }
 
     pub async fn list_groups(
@@ -1628,6 +1470,8 @@ mod tests {
         crate::database::run_migrations(&pool).await.unwrap();
         let defaults = vec![
             "gpt-6-astra".to_string(),
+            "gpt-6.2-astra".to_string(),
+            "gpt-6.2-sol".to_string(),
             "gpt-5.6-sol".to_string(),
             "gpt-5.6-terra".to_string(),
             "gpt-5.6-luna".to_string(),

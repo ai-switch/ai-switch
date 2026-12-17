@@ -353,8 +353,18 @@ impl AccountProvider {
     }
 }
 
+/// Safe balance metadata derived from a saved relay balance snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RouteProxyAccountBalance {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account_level: bool,
+    pub remaining: Option<f64>,
+    pub unit: String,
+    pub unlimited: bool,
+}
+
 /// Display-only account data; never includes credential payloads or settings.
-#[derive(Debug, Clone, Serialize, Deserialize, FromRow, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RouteProxyAccountSummary {
     pub id: String,
     pub platform: String,
@@ -364,6 +374,8 @@ pub struct RouteProxyAccountSummary {
     pub status: String,
     pub max_concurrency: i64,
     pub active_request_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub balance: Option<RouteProxyAccountBalance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, PartialEq)]
@@ -426,6 +438,9 @@ pub struct RouteCredential {
     /// Average duration in milliseconds of the most recent 10 successful requests.
     #[sqlx(default)]
     pub avg_recent_duration_ms: Option<f64>,
+    /// Output tokens/s over the most recent 10 successful requests (×1000).
+    #[sqlx(default)]
+    pub recent_tps_milli: Option<f64>,
     // Legacy single-window fields kept for existing DBs/migrations.
     pub quota_remaining: Option<i64>,
     pub quota_limit: Option<i64>,
@@ -619,6 +634,9 @@ pub struct RouteCredentialPageRequest {
     pub pool_scope: RouteCredentialPoolScope,
     #[serde(default)]
     pub group_id: Option<String>,
+    /// Search display name, email, supplier and batch name before pagination.
+    #[serde(default)]
+    pub keyword: Option<String>,
     /// 只读多组合并视图：成员属于**任一**列出分组即命中。备份分组用——
     /// 与 `group_id` 互斥，显式空列表会被拒绝（不能静默退回全池）。
     /// 计数、条目与翻页边界共用同一谓词，分页语义与单组查询完全一致。
@@ -686,6 +704,8 @@ pub struct ReorderRouteCredentialInput {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
+    #[serde(default)]
+    pub keyword: Option<String>,
     pub platform: String,
     pub moved_account_id: String,
     pub previous_account_id: Option<String>,
@@ -720,6 +740,9 @@ pub struct ModelMapping {
     /// through `supports_1m` instead, so the two never apply to one platform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
+    /// Full upstream window, independent of the auto-compaction threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_context_window: Option<u32>,
     /// Codex-only: the reasoning efforts advertised for this alias. `None` means
     /// "use the baseline profile for this model id", which is what every mapping
     /// written before this field existed relies on.

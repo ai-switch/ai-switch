@@ -164,6 +164,25 @@ fn validate(rules: &[FailureRule]) -> Result<(), String> {
     Ok(())
 }
 
+/// The policy editor allows different actions for each recovery stage.
+pub(crate) fn validate_for_editor(editor: &str, value: &Value) -> Result<(), String> {
+    let rules: Vec<FailureRule> = serde_json::from_value(value.clone())
+        .map_err(|error| format!("错误规则格式无效：{error}"))?;
+    validate(&rules)?;
+    let allowed: &[&str] = match editor {
+        "health" => &["record", "ignore"],
+        "stream" => &["retry", "return"],
+        _ => &["retry", "return", "next_account"],
+    };
+    if rules
+        .iter()
+        .any(|rule| !allowed.contains(&rule.action.as_str()))
+    {
+        return Err("此插件不支持所选规则动作".into());
+    }
+    Ok(())
+}
+
 /// Called only after the host's JSON byte limits have been checked.
 pub(crate) fn match_json(rules_json: &str, event_json: &str) -> Option<String> {
     let rules: Vec<FailureRule> = serde_json::from_str(rules_json).ok()?;

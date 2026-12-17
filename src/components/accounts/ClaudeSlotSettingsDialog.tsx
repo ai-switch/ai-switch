@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import type {
   ClaudeAggregateRow,
   ClaudeSlotAccount,
@@ -14,8 +14,8 @@ import {
 } from "../../lib/claude-roles";
 
 /**
- * Claude Code cannot discover models from the pool: its `/model` menu is four
- * fixed env slots plus a subagent and a fallback key.
+ * Claude Code receives the unified pool model list through `modelPicker`.
+ * This dialog only configures its default role env slots, subagent and fallback.
  *
  * - Aggregate mode: the bare aliases fan out across the pool. There is nothing
  *   to set here — the dialog only shows where each role currently lands.
@@ -91,6 +91,14 @@ function parseOverrides(raw: string | null | undefined): SlotOverrides {
 function accountPrefixes(account: ClaudeSlotAccount | undefined): string[] {
   if (!account) return [];
   return account.model_prefixes?.length ? account.model_prefixes : [account.display_name];
+}
+
+/** Suggestions are upstream targets, never the pool's prefixed routing ids. */
+function upstreamModelChoices(account: ClaudeSlotAccount | undefined): string[] {
+  return Array.from(new Set([
+    ...(account?.upstream_models ?? []),
+    ...(account?.mappings.map((mapping) => mapping.model) ?? []),
+  ].map((model) => model.trim()).filter(Boolean)));
 }
 
 /** Model id the proxy accepts for one role of an account in precise mode. */
@@ -188,6 +196,7 @@ export function ClaudeSlotSettingsDialog({
   const routingMode = plan?.model_mode === "precise";
   const accounts = plan?.accounts ?? [];
   const availableModels = plan?.available_models ?? [];
+  const modelChoicesId = useId();
   const [rows, setRows] = useState<SlotRow[]>([]);
   const [initialized, setInitialized] = useState(false);
   const [clientConfigDraft, setClientConfigDraft] = useState(clientConfigJson ?? "");
@@ -350,7 +359,7 @@ export function ClaudeSlotSettingsDialog({
               设置 Claude Code 模型槽位映射
             </h2>
             <p className="mt-0.5 text-[11px] leading-5 text-stone-500">
-              Claude Code 只有固定的 /model 槽位，不能像其他 Agent 那样自由扩展模型清单。
+              写入配置时会自动把统一池的可用模型加入 /model 列表；下方仅设置默认角色槽位。扩展列表需要 Claude Code v2.1.242+。
             </p>
           </div>
           <button
@@ -431,11 +440,16 @@ export function ClaudeSlotSettingsDialog({
                         <input
                           aria-label={`${row.label} 上游模型`}
                           className="h-8 w-full rounded-md border border-stone-200 bg-white px-2 font-mono text-[11px] text-stone-800 outline-none focus:border-blue-400"
-                          list="claude-slot-model-choices"
+                          disabled={!row.accountId}
+                          list={`${modelChoicesId}-${row.alias}`}
                           onChange={(event) => update(row.alias, { upstreamModel: event.target.value })}
                           placeholder="留空表示该角色不配置"
                           value={row.upstreamModel}
                         />
+                        <datalist id={`${modelChoicesId}-${row.alias}`}>
+                          {upstreamModelChoices(accounts.find((account) => account.id === row.accountId))
+                            .map((model) => <option key={model} value={model} />)}
+                        </datalist>
                       </label>
 
                       {row.editableLabel ? (
@@ -471,9 +485,6 @@ export function ClaudeSlotSettingsDialog({
                   </div>
                 ))}
               </div>
-              <datalist id="claude-slot-model-choices">
-                {availableModels.map((model) => <option key={model} value={model} />)}
-              </datalist>
             </>
           ) : (
             <AggregateView rows={plan?.aggregate_rows ?? []} />

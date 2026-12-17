@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub(super) enum Location {
     File { path: PathBuf },
     Keychain { service: String, account: String },
+    NoAuth,
 }
 
 impl Location {
@@ -14,9 +15,16 @@ impl Location {
         Self::File { path }
     }
 
+    pub(super) fn no_auth() -> Self {
+        Self::NoAuth
+    }
+
     pub(super) fn auth(home: &Path, client: &str) -> Result<Self, AppError> {
-        if client == "codex" {
-            return Ok(Self::file(home.join(".codex/auth.json")));
+        match client {
+            "codex" => return Ok(Self::file(home.join(".codex/auth.json"))),
+            "gemini_cli" => return Ok(Self::file(home.join(".gemini/oauth_creds.json"))),
+            "grok" => return Ok(Self::file(home.join(".grok/auth.json"))),
+            _ => {}
         }
         #[cfg(all(target_os = "macos", not(test)))]
         {
@@ -47,6 +55,12 @@ impl Location {
     pub(super) async fn read(&self) -> Result<FileState, AppError> {
         match self {
             Self::File { path } => ConfigWriter::inspect(path).await,
+            Self::NoAuth => Ok(FileState {
+                existed: false,
+                hash: None,
+                bytes: None,
+                permissions: None,
+            }),
             Self::Keychain { .. } => {
                 let bytes = self.keychain_get().await?;
                 Ok(FileState {
@@ -65,6 +79,8 @@ impl Location {
         before: &FileState,
     ) -> Result<(), AppError> {
         match self {
+            Self::NoAuth if replacement.is_none() && !before.existed => Ok(()),
+            Self::NoAuth => Err(conflict()),
             Self::File { path } => match replacement {
                 Some(bytes) => {
                     let private = before.clone();
@@ -226,7 +242,10 @@ where
         }
     }
     if rollback_failed {
-        Err(failure("direct_mode.rollback_conflict","切换失败，部分配置因外部修改或认证存储不可用而未能恢复。已保留受限权限备份；请退出客户端后检查配置。"))
+        Err(failure(
+            "direct_mode.rollback_conflict",
+            "切换失败，部分配置因外部修改或认证存储不可用而未能恢复。已保留受限权限备份；请退出客户端后检查配置。",
+        ))
     } else {
         Err(e)
     }

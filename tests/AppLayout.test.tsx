@@ -158,6 +158,7 @@ describe("AppLayout", () => {
     await userEvent.click(screen.getByRole("button", { name: /智能体/ }));
     await userEvent.click(screen.getByRole("button", { name: /网关/ }));
     await userEvent.click(screen.getByRole("button", { name: "统计" }));
+    await userEvent.click(screen.getByRole("button", { name: "插件" }));
     await userEvent.click(screen.getByRole("button", { name: "其它" }));
     await userEvent.click(screen.getByRole("button", { name: /MCP/ }));
     await userEvent.click(screen.getByRole("button", { name: /技能/ }));
@@ -168,6 +169,7 @@ describe("AppLayout", () => {
     expect(onNavigate).toHaveBeenCalledWith("ClientSetup");
     expect(onNavigate).toHaveBeenCalledWith("Gateway");
     expect(onNavigate).toHaveBeenCalledWith("Stats");
+    expect(onNavigate).toHaveBeenCalledWith("Plugins");
     expect(onNavigate).toHaveBeenCalledWith("MCP");
     expect(onNavigate).toHaveBeenCalledWith("Skills");
     expect(onNavigate).toHaveBeenCalledWith("About");

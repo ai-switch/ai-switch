@@ -137,6 +137,7 @@ async fn fixture_pool(
 ) -> (tempfile::TempDir, Arc<AppState>) {
     let temp = tempfile::tempdir().unwrap();
     let state = Arc::new(AppState {
+        provider_tasks: Default::default(),
         paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
         pool,
         config_writes: ConfigWriteRuntimeState::default(),

@@ -98,6 +98,42 @@ describe("command contract", () => {
     expect(sentKeys, "Tauri must receive the required credential identifier").toContain(requiredKey);
   });
 
+  it("wires plugin center actions through desktop and Web with identical argument names", () => {
+    const client = readSource("src/lib/api/client.ts");
+    const desktop = readSource("src-tauri/src/commands/plugin_commands.rs");
+    const web = readSource("src-tauri/src/web/handlers/mod.rs");
+    const sensitive = web.slice(web.indexOf("pub fn is_sensitive_command"), web.indexOf("\n}", web.indexOf("pub fn is_sensitive_command")));
+    for (const command of ["plugin_account_usage", "set_builtin_account_plugin", "plugin_registry_read"]) {
+      expect(desktopOnlyCommands).not.toContain(command);
+      expect(client).toContain(`invoke("${command}"`);
+      expect(desktop).toContain(`fn ${command}(`);
+      expect(web).toContain(`"${command}" =>`);
+      if (command !== "plugin_account_usage") expect(sensitive).toContain(`"${command}"`);
+    }
+    expect(client).toContain('invoke("set_builtin_account_plugin", { input })');
+    expect(client).toContain('invoke("plugin_registry_read", { repository })');
+    expect(client).toContain('advisoryHash: advisoryHash ?? null');
+    expect(desktop).toMatch(/#\[tauri::command\]\s*pub async fn install_plugin_pack_url\(/);
+    expect(web).toContain('optional_string_arg(&args, "advisoryHash")');
+  });
+
+  it("routes reviewed account provider actions on desktop and authenticated Web", () => {
+    const client = readSource("src/lib/api/client.ts");
+    const desktop = readSource("src-tauri/src/commands/plugin_commands.rs");
+    const web = readSource("src-tauri/src/web/handlers/mod.rs");
+    const sensitive = web.slice(web.indexOf("pub fn is_sensitive_command"), web.indexOf("\n}", web.indexOf("pub fn is_sensitive_command")));
+    for (const action of ["catalog", "match", "preview", "apply", "consent", "grant", "revoke", "run", "cancel"]) {
+      const command = `account_provider_${action}`;
+      expect(client).toContain(`invoke("${command}"`);
+      expect(desktop).toContain(`fn ${command}(`);
+      expect(readSource("src-tauri/src/desktop.rs")).toContain(`plugin_commands::${command}`);
+      expect(web).toContain(`"${command}"`);
+      if (!["catalog","match"].includes(action)) expect(sensitive).toContain(`"${command}"`);
+    }
+    expect(client).toContain("{ input, providerDraft }");
+    expect(client).toContain("{ id, input, providerDraft }");
+  });
+
   it("keeps Codex OAuth login desktop-only", () => {
     for (const command of ["start_codex_oauth", "get_codex_oauth_status", "cancel_codex_oauth"]) {
       expect(desktopOnlyCommands).toContain(command);
@@ -113,6 +149,9 @@ describe("command contract", () => {
     for (const command of extractMatches(readSource("src/saas/api.ts"), /\.call(?:<[^>]+>)?\(\s*"([a-z0-9_]+)"/g)) {
       clientCommands.add(command);
     }
+    for (const command of extractMatches(readSource("src/lib/routeProxyModels.ts"), /\bcall\(\s*"([a-z0-9_]+)"/g)) {
+      clientCommands.add(command);
+    }
     for (const command of extractMatches(readSource("src/imagegen/api.ts"), /\bcall(?:<[^>]+>)?\(\s*"([a-z0-9_]+)"/g)) {
       clientCommands.add(command);
     }
@@ -120,10 +159,11 @@ describe("command contract", () => {
     const tauriBlock = tauriSource.match(/tauri::generate_handler!\[([\s\S]*?)\]\)/)?.[1];
     expect(tauriBlock).toBeTruthy();
     const tauriCommands = extractMatches(tauriBlock ?? "", /\b([a-z][a-z0-9_]*)\b/g);
-    const webCommands = extractMatches(
-      readSource("src-tauri/src/web/handlers/mod.rs"),
-      /^\s*"([a-z0-9_]+)"\s*=>/gm,
-    );
+    // Rust match arms can group command aliases with `|`.
+    const webCommands = new Set<string>();
+    for (const arm of readSource("src-tauri/src/web/handlers/mod.rs").matchAll(/^\s*("[a-z0-9_]+"(?:\s*\|\s*"[a-z0-9_]+")*)\s*=>/gm)) {
+      for (const command of extractMatches(arm[1], /"([a-z0-9_]+)"/g)) webCommands.add(command);
+    }
 
     expect([...clientCommands].filter((command) => !tauriCommands.has(command))).toEqual([]);
     expect(

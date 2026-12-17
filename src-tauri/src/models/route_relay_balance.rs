@@ -49,6 +49,10 @@ pub enum RelayBalanceProvider {
 }
 
 impl RelayBalanceProvider {
+    pub fn parse(id: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(id.to_owned())).ok()
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NewApi => "new_api",
@@ -152,8 +156,15 @@ impl RelayBalanceConfig {
         let Some(raw) = config.get(RELAY_BALANCE_CONFIG_KEY) else {
             return Ok(None);
         };
-        if raw.is_null() {
+        if raw.is_null()
+            || raw
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("none"))
+        {
             return Ok(None);
+        }
+        if raw.get("driver_id").is_some() {
+            return Err("专属余额驱动不能按面板协议读取。".to_string());
         }
         // The UI drops the key when the user turns querying off, but an
         // explicit "none" arrives from hand-edited config JSON and imports.
@@ -250,6 +261,102 @@ pub struct RelayBalanceSnapshot {
     pub notes: Vec<String>,
 }
 
+/// Plugin readings use the same display semantics, but keep the actual driver
+/// identity instead of inventing a legacy `RelayBalanceProvider` variant.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderBalance {
+    pub driver_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
+    pub remaining: Option<f64>,
+    pub used: Option<f64>,
+    pub limit: Option<f64>,
+    pub unit: String,
+    pub unlimited: bool,
+    pub account_level: bool,
+    pub expires_at: Option<String>,
+    pub source_url: String,
+    pub checked_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BalanceReading {
+    Builtin(RelayBalanceSnapshot),
+    Plugin(ProviderBalance),
+}
+
+pub fn read_balance_snapshot(config: &Value) -> Option<BalanceReading> {
+    let raw = config.get(RELAY_BALANCE_SNAPSHOT_KEY)?;
+    if raw.get("driver_id").and_then(Value::as_str).is_some() {
+        serde_json::from_value(raw.clone())
+            .ok()
+            .map(BalanceReading::Plugin)
+    } else {
+        serde_json::from_value(raw.clone())
+            .ok()
+            .map(BalanceReading::Builtin)
+    }
+}
+
+impl BalanceReading {
+    pub fn remaining(&self) -> Option<f64> {
+        match self {
+            Self::Builtin(v) => v.remaining,
+            Self::Plugin(v) => v.remaining,
+        }
+    }
+    pub fn unit(&self) -> &str {
+        match self {
+            Self::Builtin(v) => &v.unit,
+            Self::Plugin(v) => &v.unit,
+        }
+    }
+    pub fn unlimited(&self) -> bool {
+        match self {
+            Self::Builtin(v) => v.unlimited,
+            Self::Plugin(v) => v.unlimited,
+        }
+    }
+    pub fn account_level(&self) -> bool {
+        match self {
+            Self::Builtin(v) => v.account_level,
+            Self::Plugin(v) => v.account_level,
+        }
+    }
+    pub fn driver_id(&self) -> String {
+        match self {
+            Self::Builtin(v) => v.provider.as_str().to_owned(),
+            Self::Plugin(v) => v.driver_id.clone(),
+        }
+    }
+    pub fn same_amounts(&self, other: &Self) -> bool {
+        if self.unit() != other.unit() || self.account_level() != other.account_level() {
+            return false;
+        }
+        match (self, other) {
+            (Self::Builtin(a), Self::Builtin(b)) => {
+                a.remaining == b.remaining
+                    && a.used == b.used
+                    && a.limit == b.limit
+                    && a.unlimited == b.unlimited
+            }
+            (Self::Plugin(a), Self::Plugin(b)) => {
+                a.driver_id == b.driver_id
+                    && a.remaining == b.remaining
+                    && a.used == b.used
+                    && a.limit == b.limit
+                    && a.unlimited == b.unlimited
+            }
+            _ => false,
+        }
+    }
+}
+
 impl RelayBalanceSnapshot {
     pub fn from_config_json(config_json: &str) -> Option<Self> {
         let config = serde_json::from_str::<Value>(config_json).ok()?;
@@ -267,6 +374,32 @@ impl RelayBalanceSnapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_reading_keeps_builtin_and_plugin_snapshots_distinct() {
+        let builtin = serde_json::json!({
+            "relay_balance_snapshot": {"provider":"new_api","remaining":0.0,"unit":"USD",
+                "unlimited":false,"account_level":false,"source_url":"https://panel.test",
+                "checked_at":"2026-12-14T00:00:00Z"}
+        });
+        let plugin = serde_json::json!({
+            "relay_balance_snapshot": {"driver_id":"demo:main:wallet","remaining":0.0,
+                "unit":"CREDITS","unlimited":false,"account_level":true,
+                "source_url":"https://api.demo.test","checked_at":"2026-12-14T00:00:00Z"}
+        });
+        assert!(
+            matches!(read_balance_snapshot(&builtin), Some(BalanceReading::Builtin(snapshot))
+            if snapshot.provider == RelayBalanceProvider::NewApi && snapshot.remaining == Some(0.0))
+        );
+        assert!(
+            matches!(read_balance_snapshot(&plugin), Some(BalanceReading::Plugin(snapshot))
+            if snapshot.driver_id == "demo:main:wallet" && snapshot.remaining == Some(0.0)
+                && snapshot.account_level && snapshot.unit == "CREDITS")
+        );
+        assert!(read_balance_snapshot(&serde_json::json!({
+            "relay_balance_snapshot":{"driver_id":"demo:main:wallet","remaining":"0","unit":"CREDITS"}
+        })).is_none());
+    }
 
     #[test]
     fn missing_block_means_querying_is_off() {

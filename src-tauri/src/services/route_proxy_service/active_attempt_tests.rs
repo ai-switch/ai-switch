@@ -594,28 +594,79 @@ mod privacy_completion {
     include!("privacy_completion_tests.rs");
 }
 
-
 #[tokio::test]
 async fn live_charge_never_infers_currency_from_ambiguous_generic_micros() {
     for (usage, expected) in [
         (json!({"cost_micros":125000}), Value::Null),
         (json!({"cost_micros":125000,"currency":"eur"}), Value::Null),
-        (json!({"cost_usd":0.125}), json!({"amount_micros":125000,"currency":"usd"})),
-        (json!({"cost_cny":0.125}), json!({"amount_micros":125000,"currency":"cny"})),
+        (
+            json!({"cost_usd":0.125}),
+            json!({"amount_micros":125000,"currency":"usd"}),
+        ),
+        (
+            json!({"cost_cny":0.125}),
+            json!({"amount_micros":125000,"currency":"cny"}),
+        ),
     ] {
-        for stream in [false,true] {
-            let payload=json!({"id":"explicit-charge","object":"response","status":"completed","output":[],"usage":usage});
-            let body=if stream {format!("data: {}\n\ndata: [DONE]\n\n",json!({"type":"response.completed","response":payload}))}else{payload.to_string()};
-            let app=Router::new().fallback(move || {let body=body.clone();async move {([("content-type",if stream{"text/event-stream"}else{"application/json"})],body)}});
-            let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();let url=format!("http://{}",listener.local_addr().unwrap());
-            let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
-            let (state,runtime,_)=fixture(&url,json!({"interface_format":"openai-responses"})).await;
-            let events=Arc::new(WebEventBroadcaster::new());let mut receiver=events.subscribe();runtime.active_attempts().set_emitter(EventEmitter::Web(events));
-            let (headers,body)=request("sk-activity-fixture.zcode",stream);
-            let response=forward_request(&state,Method::POST,headers,"/v1/responses".parse().unwrap(),body).await.unwrap();
-            axum::body::to_bytes(response.into_body(),1024*1024).await.unwrap();server.abort();
-            let events=drain_events(&mut receiver);let finish=events.iter().find(|e|e["payload"]["action"]=="finished").unwrap();
-            assert_eq!(finish["payload"]["charge"],expected,"currency must be explicit: {usage}");
+        for stream in [false, true] {
+            let payload = json!({"id":"explicit-charge","object":"response","status":"completed","output":[],"usage":usage});
+            let body = if stream {
+                format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"type":"response.completed","response":payload})
+                )
+            } else {
+                payload.to_string()
+            };
+            let app = Router::new().fallback(move || {
+                let body = body.clone();
+                async move {
+                    (
+                        [(
+                            "content-type",
+                            if stream {
+                                "text/event-stream"
+                            } else {
+                                "application/json"
+                            },
+                        )],
+                        body,
+                    )
+                }
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (state, runtime, _) =
+                fixture(&url, json!({"interface_format":"openai-responses"})).await;
+            let events = Arc::new(WebEventBroadcaster::new());
+            let mut receiver = events.subscribe();
+            runtime
+                .active_attempts()
+                .set_emitter(EventEmitter::Web(events));
+            let (headers, body) = request("sk-activity-fixture.zcode", stream);
+            let response = forward_request(
+                &state,
+                Method::POST,
+                headers,
+                "/v1/responses".parse().unwrap(),
+                body,
+            )
+            .await
+            .unwrap();
+            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            server.abort();
+            let events = drain_events(&mut receiver);
+            let finish = events
+                .iter()
+                .find(|e| e["payload"]["action"] == "finished")
+                .unwrap();
+            assert_eq!(
+                finish["payload"]["charge"], expected,
+                "currency must be explicit: {usage}"
+            );
         }
     }
 }

@@ -12,6 +12,7 @@ pub enum PluginLane {
     Request,
     Response,
     Recovery,
+    Both,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,27 +263,45 @@ pub fn embedded_script(id: &str) -> Option<&'static str> {
 
 pub fn validate(pipeline: &PipelineConfig) -> Result<(), AppError> {
     crate::models::pipeline::validate_pipeline(pipeline)?;
-    let unknown = pipeline
-        .request
-        .chain
-        .iter()
-        .chain(pipeline.response.chain.iter())
-        .chain(
-            pipeline
-                .recovery
-                .iter()
-                .flat_map(|stage| stage.chain.iter()),
-        )
-        .find(|item| item.id.starts_with("builtin.") && !is_known_builtin(&item.id));
-    match unknown {
-        Some(item) => Err(AppError::Validation {
-            code: "validation.plugin_unknown_builtin",
-            message: format!("Unknown builtin plugin: {}", item.id),
-            details: None,
-            recoverable: true,
-        }),
-        None => Ok(()),
+    let directions = [
+        (PluginLane::Request, Some(&pipeline.request)),
+        (PluginLane::Response, Some(&pipeline.response)),
+        (PluginLane::Recovery, pipeline.recovery.as_ref()),
+    ];
+    for (lane, direction) in directions {
+        let Some(direction) = direction else { continue };
+        for item in &direction.chain {
+            let invalid = |code, message| AppError::Validation {
+                code,
+                message,
+                details: Some(item.id.clone()),
+                recoverable: true,
+            };
+            if let Some(id) = item.id.strip_prefix("pack:") {
+                crate::models::plugin::validate_pack_id(id)?;
+                if item.config.contains_key("script") {
+                    return Err(invalid("validation.pipeline.config", "账号不能替换插件包脚本。".into()));
+                }
+            }
+            let Some(descriptor) = super::plugin_middleware::descriptor(&item.id) else {
+                // Preserve dormant references when a package is disabled or removed.
+                if item.id.starts_with("pack:") { continue; }
+                return Err(invalid("validation.pipeline.unknown_plugin", format!("未知插件 {}。", item.id)));
+            };
+            if descriptor.lane != lane && !(descriptor.lane == PluginLane::Both && lane != PluginLane::Recovery) {
+                return Err(invalid("validation.pipeline.unknown_plugin", format!("插件 {} 不属于 {lane:?} 方向。", item.id)));
+            }
+            super::plugin_contract::validate_config(&descriptor, &item.config)
+                .map_err(|message| invalid("validation.pipeline.config", message))?;
+            if let (Some(editor), Some(rules)) =
+                (descriptor.rule_editor.as_deref(), item.config.get("rules"))
+            {
+                super::failure_rules::ot::validate_for_editor(editor, rules)
+                    .map_err(|message| invalid("validation.pipeline.rules", message))?;
+            }
+        }
     }
+    Ok(())
 }
 
 /// V2 policy is owned by enabled script plugins, not stale legacy flags.

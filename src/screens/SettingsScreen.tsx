@@ -13,9 +13,11 @@ import {
   ScrollText,
   Settings2,
   ShieldCheck,
+  RefreshCw,
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { useState } from "react";
+import type React from "react";
 import {
   getRoutePool,
   getSettings,
@@ -41,7 +43,9 @@ import { OperationLogScreen } from "./OperationLogScreen";
 import { PrivacyMaskSettings } from "../components/settings/PrivacyMaskSettings";
 
 
-const tabs: Array<{ key: SettingsTab; labelKey: TranslationKey; icon: ComponentType<{ className?: string }> }> = [
+type SettingsPageTab = SettingsTab | "updates";
+
+const coreTabs: Array<{ key: SettingsTab; labelKey: TranslationKey; icon: ComponentType<{ className?: string }> }> = [
   { key: "general", labelKey: "settings.tabs.general", icon: Settings2 },
   { key: "agents", labelKey: "settings.tabs.agents", icon: Bot },
   { key: "privacy", labelKey: "settings.tabs.privacy", icon: ShieldCheck },
@@ -66,6 +70,7 @@ export type SettingsScreenProps = {
   onOpenFeature?: (screen: string) => void;
   contributions?: readonly SettingsContribution[];
   onImageGenerationEnabledChange?: (enabled: boolean) => void;
+  updatesContent?: React.ReactNode;
   modalityVisibility?: ModalityVisibility;
   onModalityVisibilityChange?: (modality: AccountModality, visible: boolean) => void;
 };
@@ -76,11 +81,15 @@ export function SettingsScreen({
   onModalityVisibilityChange,
   contributions = [],
   onImageGenerationEnabledChange,
+  updatesContent,
 }: SettingsScreenProps) {
   const queryClient = useQueryClient();
   const { language, setLanguage, t } = useI18n();
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [activeTab, setActiveTab] = useState<SettingsPageTab>("general");
   const [localModalityVisibility, setLocalModalityVisibility] = useState(createDefaultModalityVisibility);
+  const tabs: Array<{ key: SettingsPageTab; labelKey: TranslationKey; icon: ComponentType<{ className?: string }> }> = updatesContent
+    ? [...coreTabs, { key: "updates" as const, labelKey: "settings.tabs.updates" as const, icon: RefreshCw }]
+    : coreTabs;
   // Drafts overlay loaded settings so edits feel immediate and reset cleanly
   // when settings reload underneath. Hooks stay above the loading early-returns.
   const [proxyEnabledDraft, setProxyEnabledDraft] = useState<boolean | null>(null);
@@ -179,7 +188,11 @@ export function SettingsScreen({
     }
   };
 
-  const contributionContext = { settings, onOpenFeature: onOpenFeature ?? (() => {}), onOpenTab: setActiveTab };
+  const contributionContext = {
+    settings,
+    onOpenFeature: onOpenFeature ?? (() => {}),
+    onOpenTab: (tab: SettingsTab) => setActiveTab(tab),
+  };
   const renderContributions = (slot: import("../app/contributions").SettingsSlot) => <SettingsContributions slot={slot} contributions={contributions} context={contributionContext} />;
 
   const cardClass = "space-y-3 rounded-2xl border border-stone-200 bg-white/82 p-4 shadow-sm";
@@ -517,7 +530,19 @@ export function SettingsScreen({
           )}
 
           {activeTab === "logs" && <OperationLogScreen />}
-          {activeTab === "plugins" && <div className="space-y-3"><PluginsSettings />{renderContributions("plugins.cards")}</div>}
+          {activeTab === "plugins" && (
+            <div className="space-y-3">
+              {onOpenFeature ? (
+                <div className="space-y-3 rounded-xl bg-white p-4 text-xs text-stone-600">
+                  <p>{t("plugins.subtitle")}</p>
+                  <button type="button" className="rounded-lg bg-stone-900 px-3 py-2 font-semibold text-white"
+                    onClick={() => onOpenFeature("Plugins")}>{t("plugins.open")}</button>
+                </div>
+              ) : <PluginsSettings />}
+              {renderContributions("plugins.cards")}
+            </div>
+          )}
+          {activeTab === "updates" && updatesContent}
         </motion.div>
       </MotionPresence>
 

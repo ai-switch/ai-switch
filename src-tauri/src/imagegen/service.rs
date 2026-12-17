@@ -308,6 +308,7 @@ mod tests {
         RoutePoolRepository::replace_members(&pool, "codex", &[credential.id]).await.unwrap();
         let temp = tempfile::tempdir().unwrap();
         let state = AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().to_path_buf()),
             pool,
             saas: Default::default(),
@@ -359,6 +360,7 @@ mod tests {
         RoutePoolRepository::replace_members(&pool, "codex", &[credential.id]).await.unwrap();
         let temp = tempfile::tempdir().unwrap();
         let state = AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().to_path_buf()),
             pool,
             saas: Default::default(),

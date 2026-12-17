@@ -241,6 +241,7 @@ export type ModelMapping = {
   label?: string | null;
   supports_1m?: boolean | null;
   context_window?: number | null;
+  max_context_window?: number | null;
   reasoning_levels?: string[] | null;
 };
 
@@ -258,6 +259,8 @@ export type FetchedRouteModelReasoningLevel = {
 
 export type FetchedRouteModel = {
   id: string;
+  /** Only the local management catalog returns the merged upstream targets. */
+  upstream_models?: string[];
   owned_by?: string | null;
   supports_1m?: boolean | null;
   supported_reasoning_levels?: FetchedRouteModelReasoningLevel[];
@@ -326,6 +329,8 @@ export type RouteCredential = {
   last_duration_ms?: number | null;
   /** Average duration in milliseconds of the most recent 10 successful requests. */
   avg_recent_duration_ms?: number | null;
+  /** Output tokens/s over the most recent 10 successful requests, ×1000. */
+  recent_tps_milli?: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -340,7 +345,7 @@ export type QuotaRefreshOutcome = {
 /** Which relay panel dialect an account's balance is read with. */
 export type RelayBalanceProvider = "new_api" | "sub2api" | "ai-switch-saas" | "custom";
 
-/** Mirrors `config_json.relay_balance`; an absent block means querying is off. */
+/** Mirrors a built-in `config_json.relay_balance` block. */
 export type RelayBalanceConfig = {
   provider: RelayBalanceProvider;
   endpoint?: string;
@@ -352,9 +357,20 @@ export type RelayBalanceConfig = {
   divisor?: number | null;
 };
 
+/** A provider-owned driver is deliberately opaque to the generic form. */
+export type ProviderBalanceConfig = {
+  driver_id: string;
+  settings?: Record<string, unknown>;
+};
+
+export type RelayBalanceSelectionConfig = RelayBalanceConfig | ProviderBalanceConfig;
+
 /** Mirrors `config_json.relay_balance_snapshot`. Money is a float, not a quota int. */
 export type RelayBalanceSnapshot = {
-  provider: RelayBalanceProvider;
+  /** Present for the built-in relay dialects. */
+  provider?: RelayBalanceProvider;
+  /** Present for a provider-owned balance driver. */
+  driver_id?: string;
   plan_name?: string | null;
   group_name?: string | null;
   remaining?: number | null;
@@ -645,6 +661,8 @@ export type RouteCredentialPageRequest = {
   filters: string[];
   pool_scope: RouteCredentialPoolScope;
   group_id?: string | null;
+  /** 搜索账号名称、邮箱、供应商和批次名；在分页前由服务端执行。 */
+  keyword?: string | null;
   /** 只读多组合并视图（备份分组）：成员属于任一列出分组即命中；与 group_id 互斥。 */
   group_ids?: string[] | null;
   /// 只列声明了该能力的账号（`model_mappings[*].capabilities`）。codex 页的
@@ -656,6 +674,7 @@ export type ReorderRouteCredentialInput = {
   provider?: string | null;
   kind?: RouteCredentialKind | null;
   group_id?: string | null;
+  keyword?: string | null;
   platform: string;
   moved_account_id: string;
   previous_account_id?: string | null;
@@ -951,18 +970,26 @@ export type StagedOAuthStatus = {
 };
 
 export type TrafficReplayCursor = {
-  occurred_at: string;
+  created_at: string;
   id: string;
 };
 
 export type TrafficReplayEvent = {
-  currency?: string | null;
   id: string;
-  occurred_at: string;
-  credential_id?: string | null;
-  model: string;
-  amount_micros: number;
-  price_source?: string | null;
+  created_at: string;
+  platform: string;
+  client_key: string | null;
+  account_id: string | null;
+  account_name: string | null;
+  success: number | null;
+  attempt: number | null;
+  duration_ms: number | null;
+  requested_model: string | null;
+  upstream_model: string | null;
+  price_usd_micros: number | null;
+  price_cny_micros: number | null;
+  price_currency: string | null;
+  price_source: string | null;
 };
 
 export type TrafficReplayPage = {
@@ -971,7 +998,141 @@ export type TrafficReplayPage = {
   has_more: boolean;
 };
 
+export type ProviderHost = { hostname: string; include_subdomains: boolean };
+export type PipelineTarget = {
+  lane: "request" | "response" | "recovery";
+  plugin_id: string;
+  fields: string[];
+};
+export type ProviderScript = { file: "provider.js"; api_version: 1 };
+export type ProviderRequestTemplate = {
+  id: string;
+  method: "GET" | "POST";
+  origin: string;
+  path: string;
+  auth: "none" | "api_key";
+  params: Record<string, string[]>;
+  response_fields: string[];
+};
+export type ProviderTaskInput = { credential_id: string; feature_id: string; request_id: string };
+export type UsageReading = {
+  metric: "tokens" | "requests" | "cost" | "billing" | "quota";
+  value: number; unit: string; scope: "account" | "key" | "workspace" | "plan";
+  start: string; end: string;
+};
+export type ProviderTaskResult = {
+  request_id: string;
+  status: "completed" | "failed" | "cancelled" | "stale" | "unknown";
+  error_code?: string | null;
+  result?: { kind: "models"; value: FetchedRouteModel[] }
+    | { kind: "balance"; value: RelayBalanceSnapshot }
+    | { kind: "usage"; value: UsageReading }
+    | { kind: "action"; value: { status: "completed" | "already_done" | "rejected" } };
+};
+export type ProviderConsent = {
+  feature_id: string; kind: "balance" | "models" | "usage" | "action";
+  granted: boolean; revision: string; origins: string[]; requests: ProviderRequestTemplate[];
+  last?: (Pick<ProviderTaskResult, "status" | "error_code"> & { checked_at: string }) | null;
+};
+type ProviderCallback = { handler: string; requests: ProviderRequestTemplate[] };
+export type ProviderFeature = {
+  id: string;
+  label?: string | null;
+  help?: string;
+  enabled_by_default: boolean;
+} & (
+  | ({ kind: "balance"; setting_choices?: Record<string, string[]>; drivers: string[]; recommended?: string | null } & (ProviderCallback | { handler?: never; requests?: never }))
+  | ({ kind: "models" | "usage" | "action" } & ProviderCallback)
+  | { kind: "pipeline"; targets: PipelineTarget[] }
+);
+export type ProviderDeclaration = {
+  id: string;
+  label: string;
+  template_version: number;
+  hosts: ProviderHost[];
+  presets: string[];
+  features: ProviderFeature[];
+};
+export type RegisteredProvider = ProviderDeclaration & {
+  kind: "api";
+  pack_id: string | null;
+  available: boolean;
+};
+export type ProviderFeatureChange = {
+  id: string;
+  enabled: boolean;
+  driver?: string;
+  /** Built-in settings or opaque settings owned by the selected provider driver. */
+  settings?: Record<string, unknown>;
+};
+export type ProviderDraftInput = {
+  provider: string;
+  base_url: string;
+  selection: "auto" | "manual";
+  template_version: number;
+  credential_id?: string;
+  changes: ProviderFeatureChange[];
+};
+export type ProviderPreview = {
+  revision: string;
+  base_revision: string;
+  template_version: number;
+  changes: Array<{ id: string; before: string | null; after: string }>;
+  conflicts: string[];
+};
+export type ProviderDraft = ProviderDraftInput & Pick<ProviderPreview, "revision" | "base_revision"> & { pipeline_materialized?: boolean };
+export type ProviderMatchInput = { base_url: string; manual?: string | null };
+export type ProviderMatch = {
+  revision: string;
+  status: "manual" | "unique" | "ambiguous" | "none" | "unavailable" | "invalid";
+  candidates: string[];
+  selected: string | null;
+  reason: string;
+};
+export type ProviderCatalog = {
+  revision: string;
+  providers: RegisteredProvider[];
+  warnings: string[];
+  stored_ids: string[];
+};
+
+export type PluginAccountUsage = {
+  id: string;
+  name: string;
+  provider: string;
+  revision: string;
+  editable: boolean;
+  enabled: string[];
+  disabled: string[];
+  bypassed: string[];
+};
+
+export type BuiltinAccountToggle = {
+  id: string;
+  plugin_id: string;
+  revision: string;
+  enabled: boolean;
+};
+
+export type PluginRegistryEntry = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  repository: string;
+  tags: string[];
+  downloads: number | null;
+  downloads_7d: number | null;
+};
+
+export type PluginRegistryIndex = {
+  schema_version: number;
+  generated_at: string;
+  plugins: PluginRegistryEntry[];
+};
+
 export type PluginPackSummary = {
+  schema_version?: number;
   id: string;
   name: string;
   version: string;
@@ -986,23 +1147,28 @@ export type PluginPackSummary = {
   middleware_descriptor?: BuiltinPluginDescriptor | null;
 };
 
-export type PluginPreset = {
+export type PluginPresetDetail = {
   id: string;
-  pack_id: string;
+  platform: string;
   label: string;
-  platform?: string | null;
+  provider: string;
+  default_name: string;
+  base_url: string;
+  interface_format: string;
+  model_mappings: Array<{ from: string; to: string }>;
 };
 
-/** Aliases used by the upstream plugin's pack detail tests. */
+export type PluginPreset = PluginPresetDetail & { plugin_id: string };
+
 export type PluginSummary = PluginPackSummary;
 export type PluginDetail = {
   manifest: Record<string, unknown> & {
     name?: string;
     author?: string;
     license?: string;
-    // The standalone serializer uses presets and allows null contributions.
     contributes?: {
-      presets?: PluginPresetDetail[];
+      provider_script?: ProviderScript;
+      providers?: ProviderDeclaration[];
       provider_presets?: PluginPresetDetail[];
       middleware?: unknown;
     } | null;
@@ -1012,18 +1178,6 @@ export type PluginDetail = {
   enabled?: boolean;
   source?: string;
   path?: string;
-};
-
-/** Provider preset detail rendered by the upstream plugin's pack detail view. */
-export type PluginPresetDetail = {
-  id: string;
-  label: string;
-  platform?: string | null;
-  provider?: string;
-  default_name?: string;
-  base_url?: string;
-  interface_format?: string | null;
-  model_mappings?: unknown[];
 };
 
 export type PluginConfigField = {
@@ -1091,10 +1245,18 @@ export type PiiDownloadState =
   | "ready";
 
 export type PiiModelStatusView = {
+  supported: boolean;
+  file_state: "missing" | "partial" | "ready";
+  downloaded_bytes: number;
+  total_bytes: number;
+  model_size: number;
+  ort_size: number;
+  device: string;
+  last_error: string | null;
   installed: boolean;
   runtime_available: boolean;
-  runtime_state?: "stopped" | "loading" | "ready" | "degraded";
-  load_ms?: number;
+  runtime_state: "stopped" | "loading" | "ready" | "degraded";
+  load_ms: number;
   download: PiiDownloadState;
   message: string;
 };
@@ -1248,6 +1410,7 @@ export type ActiveProxyAttemptEvent = {
 };
 
 export type RouteProxyAccountBalance = {
+  account_level?: boolean;
   remaining: number | null;
   unit: string;
   unlimited: boolean;
@@ -1268,6 +1431,7 @@ export type RouteProxyAccountSummary = {
   status: string;
   max_concurrency: number;
   active_request_count: number;
+  active_models?: Array<{ model: string | null; count: number }>;
 };
 
 export type RoutePoolRouteRequest = {
@@ -1534,6 +1698,8 @@ export type ClaudeSlotAccount = {
   display_name: string;
   /** Prefixes the proxy accepts for `<prefix>/<alias>` ids of this account. */
   model_prefixes: string[];
+  /** This account's actual upstream ids from saved mappings and fetched models. */
+  upstream_models?: string[];
   mappings: ClaudeAccountSlotMapping[];
 };
 

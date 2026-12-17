@@ -135,6 +135,15 @@ pub fn is_sensitive_command(command: &str) -> bool {
             | "install_plugin_pack_url"
             | "uninstall_plugin_pack"
             | "set_plugin_pack_enabled"
+            | "plugin_registry_read"
+            | "account_provider_preview"
+            | "account_provider_apply"
+            | "account_provider_grant"
+            | "account_provider_consent"
+            | "account_provider_revoke"
+            | "account_provider_run"
+            | "account_provider_cancel"
+            | "set_builtin_account_plugin"
             | "start_subscription_oauth"
             | "get_subscription_oauth_status"
             | "cancel_subscription_oauth"
@@ -623,6 +632,7 @@ pub async fn dispatch_command(
         }
         "get_usage_overview" => {
             let since = optional_string_arg(&args, "since")?;
+            let until = optional_string_arg(&args, "until")?;
             let page = optional_i64_arg(&args, "page")?;
             let page_size = optional_i64_arg(&args, "page_size")?;
             // The browser's own offset, so a phone in another timezone gets its
@@ -645,6 +655,7 @@ pub async fn dispatch_command(
                 get_usage_overview_core(
                     &state.pool,
                     since,
+                    until,
                     page,
                     page_size,
                     utc_offset_minutes,
@@ -690,29 +701,78 @@ pub async fn dispatch_command(
             let bytes = crate::services::plugin_service::download_pack_bytes(&url)
                 .await
                 .map_err(to_error)?;
-            let temp = tempfile::NamedTempFile::new().map_err(|error| command_error(
-                "filesystem.plugin_pack_download",
-                error.to_string(),
-            ))?;
-            std::fs::write(temp.path(), &bytes).map_err(|error| command_error(
-                "filesystem.plugin_pack_download",
-                error.to_string(),
-            ))?;
-            to_value(PluginService::install_zip(&state.paths, temp.path(), advisory_hash.as_deref()).map_err(to_error)?)
+            to_value(PluginService::install_download(&state.paths, &bytes, advisory_hash.as_deref()).await.map_err(to_error)?)
         }
         "uninstall_plugin_pack" => {
             let id = required_string_arg(&args, "id")?;
-            to_value(PluginService::uninstall(&state.paths, &id).map_err(to_error)?)
+            PluginService::uninstall(&state.paths, &id).await.map_err(to_error)?;
+            state.provider_tasks.cancel_matching(|pack,_,_|pack==id);
+            to_value(())
         }
         "set_plugin_pack_enabled" => {
             let id = required_string_arg(&args, "id")?;
             let enabled = args.get("enabled").and_then(Value::as_bool).ok_or_else(|| missing_argument("enabled"))?;
-            to_value(PluginService::set_enabled(&state.paths, &id, enabled).map_err(to_error)?)
+            PluginService::set_enabled(&state.paths, &id,enabled).await.map_err(to_error)?;
+            if !enabled {state.provider_tasks.cancel_matching(|pack,_,_|pack==id);}
+            to_value(())
         }
         "list_enabled_plugin_presets" => {
             to_value(PluginService::list_enabled_presets(&state.paths).map_err(to_error)?)
         }
         "list_builtin_plugins" => to_value(builtin_plugins::list()),
+        "account_provider_run" => {
+            let input = parse_arg(&args, "input")?;
+            to_value(crate::services::provider_tasks::run_account_provider_feature(
+                &state.paths, &state.pool, &state.provider_tasks, input,
+            ).await)
+        }
+        "account_provider_cancel" => {
+            let id = required_string_arg(&args, "requestId")?;
+            to_value(state.provider_tasks.cancel(&id))
+        }
+        "account_provider_consent" | "account_provider_grant" | "account_provider_revoke" => {
+            use crate::services::provider_tasks::{feature_consent, set_grant};
+            let account = required_string_arg(&args, "credentialId")?;
+            let feature = required_string_arg(&args, "featureId")?;
+            if command == "account_provider_consent" {
+                return to_value(feature_consent(&state.paths, &state.pool, &account, &feature).await.map_err(to_error)?);
+            }
+            let reviewed = if command == "account_provider_grant" {
+                Some(required_string_arg(&args, "revision")?)
+            } else { None };
+            set_grant(&state.paths, &state.pool, &account, &feature, reviewed.as_deref()).await.map_err(to_error)?;
+            if reviewed.is_none() {
+                state.provider_tasks.cancel_matching(|_, id, name| id == account && name == feature);
+            }
+            to_value(true)
+        }
+        "account_provider_apply" => {
+            let draft=parse_arg(&args,"providerDraft")?;
+            to_value(crate::services::provider_account::apply(&state.paths,&state.pool,&draft).await.map_err(to_error)?)
+        }
+        "account_provider_preview" => {
+            let input=parse_arg(&args,"input")?;
+            to_value(crate::services::provider_account::preview(&state.paths,&state.pool,&input).await.map_err(to_error)?)
+        }
+        "account_provider_catalog" => to_value(crate::services::provider_account::account_catalog(&state.paths,&state.pool).await.map_err(to_error)?),
+        "account_provider_match" => {
+            use crate::services::provider_registry::{match_provider, ProviderMatchInput};
+            let input: ProviderMatchInput = parse_arg(&args, "input")?;
+            let catalog = crate::services::plugin_service::PluginService::provider_catalog(&state.paths)
+                .await.map_err(to_error)?;
+            to_value(match_provider(&catalog, &input.base_url, input.manual.as_deref()))
+        }
+        "plugin_account_usage" => to_value(
+            crate::services::plugin_center::usage(&state.pool).await.map_err(to_error)?,
+        ),
+        "set_builtin_account_plugin" => {
+            let input = parse_arg(&args, "input")?;
+            to_value(crate::services::plugin_center::toggle(&state.pool, input).await.map_err(to_error)?)
+        }
+        "plugin_registry_read" => {
+            let repository = required_string_arg(&args, "repository")?;
+            to_value(crate::services::plugin_registry::read(&repository).await.map_err(to_error)?)
+        }
         "get_traffic_replay_events" => {
             let since = required_string_arg(&args, "since")?;
             let until = required_string_arg(&args, "until")?;
@@ -926,8 +986,11 @@ pub async fn dispatch_command(
         }
         "create_api_route_credential" => {
             let input: CreateApiRouteCredentialInput = parse_arg(&args, "input")?;
+            let provider_draft=args.get("providerDraft").filter(|v|!v.is_null()).map(|_|parse_arg(&args,"providerDraft")).transpose()?;
+            let _guard=crate::services::plugin_actions::LIFECYCLE.read().await;
+            let catalog=PluginService::catalog_under_lock(&state.paths).await.map_err(to_error)?;
             to_value(
-                RouteCredentialService::create_api(&state.pool, input)
+                RouteCredentialService::create_api_with_catalog(&state.pool, input, &catalog, provider_draft)
                     .await
                     .map_err(to_error)?,
             )
@@ -951,8 +1014,11 @@ pub async fn dispatch_command(
         "update_route_credential" => {
             let id = required_string_arg(&args, "id")?;
             let input: UpdateRouteCredentialInput = parse_arg(&args, "input")?;
+            let provider_draft=args.get("providerDraft").filter(|v|!v.is_null()).map(|_|parse_arg(&args,"providerDraft")).transpose()?;
+            let _guard=crate::services::plugin_actions::LIFECYCLE.read().await;
+            let catalog=PluginService::catalog_under_lock(&state.paths).await.map_err(to_error)?;
             to_value(
-                RouteCredentialService::update(&state.pool, id, input)
+                RouteCredentialService::update_with_catalog(&state.pool, id, input, &catalog, provider_draft)
                     .await
                     .map_err(to_error)?,
             )
@@ -1080,7 +1146,8 @@ pub async fn dispatch_command(
         "refresh_route_credential_relay_balance" => {
             let id = required_string_arg(&args, "id")?;
             to_value(
-                RouteRelayBalanceService::refresh_one(&state.pool, id)
+                RouteRelayBalanceService::refresh_one_with_catalog_and_tasks(&state.pool, id,
+        &crate::services::plugin_service::PluginService::provider_catalog(&state.paths).await?, &state.paths, &state.provider_tasks)
                     .await
                     .map_err(to_error)?,
             )
@@ -1088,7 +1155,8 @@ pub async fn dispatch_command(
         "refresh_route_credentials_relay_balance" => {
             let platform = required_string_arg(&args, "platform")?;
             to_value(
-                RouteRelayBalanceService::refresh_platform(&state.pool, platform)
+                RouteRelayBalanceService::refresh_platform_with_catalog_and_tasks(&state.pool, platform,
+        &crate::services::plugin_service::PluginService::provider_catalog(&state.paths).await?, &state.paths, &state.provider_tasks)
                     .await
                     .map_err(to_error)?,
             )
@@ -1316,6 +1384,10 @@ pub async fn dispatch_command(
         ),
         "get_route_proxy_active_attempts" => {
             to_value(state.route_proxy.active_attempts().snapshot())
+        }
+        "list_route_proxy_catalog" => {
+            let platform = required_string_arg(&args, "platform")?;
+            to_value(RouteProxyService::list_catalog(&state.pool, &platform).await.map_err(to_error)?)
         }
         "list_route_proxy_models" => {
             let platform = optional_string_arg(&args, "platform")?.unwrap_or_else(|| "codex".into());
@@ -1756,6 +1828,8 @@ mod tests {
         state: Arc<AppState>,
     }
 
+    mod provider_tests { include!("provider_tests.rs"); }
+
     async fn test_state() -> TestState {
         let temp = tempdir().expect("temp dir");
         let pool = create_memory_pool().await.expect("pool");
@@ -1763,6 +1837,7 @@ mod tests {
 
         TestState {
             state: Arc::new(AppState {
+                provider_tasks: Default::default(),
                 paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
                 pool,
                 config_writes: ConfigWriteRuntimeState::default(),
@@ -1938,6 +2013,131 @@ mod tests {
 
         assert_eq!(disabled["route_access_enabled"], false);
         assert_eq!(disabled["running"], true);
+    }
+
+    #[tokio::test]
+    async fn plugin_center_projects_usage_and_guards_single_account_edits() {
+        let fixture = test_state().await;
+        let state = fixture.state;
+        let created = dispatch_command(state.clone(), "create_api_route_credential", json!({"input": {
+            "platform":"codex", "display_name":"Test relay", "api_key":"fixture-private-key",
+            "base_url":"https://example.invalid/v1", "interface_format":"openai", "model_mappings_json":"[]"
+        }})).await.unwrap();
+        let id = created["id"].as_str().unwrap();
+        let cfg = json!({
+            "unrelated":"fixture-private-value",
+            "pipeline":{"version":2,"catalog_revision":1,
+                "request":{"mode":"process","chain":[
+                    {"id":"pack:fixture","enabled":true,"config":{"local":7}},
+                    {"id":"builtin.request.compression","enabled":false,"config":{"mode":"manual"}}
+                ]},
+                "response":{"mode":"passthrough","chain":[]},
+                "recovery":{"mode":"process","chain":[]}}
+        });
+        sqlx::query("UPDATE route_credentials SET config_json=? WHERE id=?")
+            .bind(cfg.to_string()).bind(id).execute(&state.pool).await.unwrap();
+        let usage = dispatch_command(state.clone(), "plugin_account_usage", json!({})).await.unwrap();
+        let row = &usage[0];
+        assert_eq!(row["name"], "Test relay");
+        assert_eq!(row["enabled"], json!(["pack:fixture"]));
+        assert_eq!(row["disabled"], json!(["builtin.request.compression"]));
+        assert_eq!(row["bypassed"], json!(["response"]));
+        assert!(!usage.to_string().contains("fixture-private"));
+        let input = json!({"input":{"id":id,"revision":row["revision"],"plugin_id":"builtin.request.compression","enabled":true}});
+        let saved = dispatch_command(state.clone(), "set_builtin_account_plugin", input.clone()).await.unwrap();
+        assert_ne!(saved["revision"], row["revision"]);
+        assert_eq!(saved["enabled"], json!(["builtin.request.compression", "pack:fixture"]));
+        let stale = dispatch_command(state.clone(), "set_builtin_account_plugin", input).await.unwrap_err();
+        assert_eq!(stale.code, "plugin.account_stale");
+        let raw: String = sqlx::query_scalar("SELECT config_json FROM route_credentials WHERE id=?")
+            .bind(id).fetch_one(&state.pool).await.unwrap();
+        let mut expected = cfg;
+        expected["pipeline"]["request"]["chain"][1]["enabled"] = json!(true);
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), expected);
+        let invalid = dispatch_command(state.clone(), "set_builtin_account_plugin", json!({"input":{
+            "id":id,"revision":saved["revision"],"plugin_id":"pack:fixture","enabled":false
+        }})).await.unwrap_err();
+        assert_eq!(invalid.code, "plugin.not_builtin");
+        assert!(is_sensitive_command("set_builtin_account_plugin"));
+    }
+
+    #[tokio::test]
+    async fn plugin_center_migrates_legacy_values_without_back_writes_and_rejects_future_or_bypassed_lanes() {
+        let fixture = test_state().await;
+        let state = fixture.state;
+        let created = dispatch_command(state.clone(), "create_api_route_credential", json!({"input": {
+            "platform":"codex", "display_name":"Legacy", "api_key":"fixture-private-key",
+            "base_url":"https://example.invalid/v1", "interface_format":"openai", "model_mappings_json":"[]"
+        }})).await.unwrap();
+        let id = created["id"].as_str().unwrap();
+        for (cfg, expected_error) in [
+            (json!({"pipeline":{"version":77}}), Some("plugin.pipeline_invalid")),
+            (json!({"pipeline":{"version":2,"catalog_revision":1,"request":{"mode":"passthrough","chain":[]},"response":{"mode":"process","chain":[]}}}), Some("plugin.lane_bypassed")),
+            (json!({"headers":{"User-Agent":"fixture-private-value"},"failure_policy":{"retry_count":4},"inline_remote_images":true}), None),
+        ] {
+            sqlx::query("UPDATE route_credentials SET config_json=? WHERE id=?")
+                .bind(cfg.to_string()).bind(id).execute(&state.pool).await.unwrap();
+            let usage = dispatch_command(state.clone(), "plugin_account_usage", json!({})).await.unwrap();
+            assert!(!usage.to_string().contains("fixture-private"));
+            let result = dispatch_command(state.clone(), "set_builtin_account_plugin", json!({"input":{
+                "id":id,"revision":usage[0]["revision"],"plugin_id":"builtin.request.compression","enabled":true
+            }})).await;
+            let raw: String = sqlx::query_scalar("SELECT config_json FROM route_credentials WHERE id=?")
+                .bind(id).fetch_one(&state.pool).await.unwrap();
+            let after: Value = serde_json::from_str(&raw).unwrap();
+            if let Some(code) = expected_error {
+                assert_eq!(result.unwrap_err().code, code);
+                assert_eq!(after, cfg);
+            } else {
+                let saved = result.unwrap();
+                assert!(saved["enabled"].as_array().unwrap().contains(&json!("builtin.request.requestHeaders")));
+                assert!(saved["enabled"].as_array().unwrap().contains(&json!("builtin.request.imageProcessing")));
+                assert!(after.get("headers").is_none());
+                assert_eq!(after["failure_policy"], cfg["failure_policy"]);
+                assert_eq!(after["pipeline"]["recovery"]["chain"][0]["config"]["retry_count"], 4);
+                assert_eq!(after["pipeline"]["version"], 2);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_center_rejects_non_repository_input_before_network() {
+        let fixture = test_state().await;
+        let err = dispatch_command(fixture.state, "plugin_registry_read", json!({"repository":"invalid"})).await.unwrap_err();
+        assert_eq!(err.code, "plugin.registry_invalid");
+        assert!(is_sensitive_command("plugin_registry_read"));
+    }
+
+    #[tokio::test]
+    async fn management_catalog_reads_models_with_metadata_without_a_listener_or_key() {
+        let fixture = test_state().await;
+        let credential = dispatch_command(fixture.state.clone(), "create_api_route_credential", json!({"input": {
+            "platform": "codex", "display_name": "Catalog-fixture", "api_key": "fixture-key",
+            "base_url": "https://example.invalid/v1", "interface_format": "openai",
+            "model_mappings_json": "[{\"from\":\"catalog-fixture\",\"to\":\"gpt-5.5\",\"context_window\":400000,\"reasoning_levels\":[\"xhigh\",\"max\"]}]"
+        }})).await.unwrap();
+        dispatch_command(fixture.state.clone(), "set_route_pool_members", json!({"input": {
+            "platform": "codex", "account_ids": [credential["id"]]
+        }})).await.unwrap();
+        for (mode, id) in [("aggregate", "catalog-fixture"), ("precise", "Catalog-fixture/catalog-fixture")] {
+            dispatch_command(fixture.state.clone(), "set_route_pool_model_mode", json!({"input": {
+                "platform": "codex", "mode": mode
+            }})).await.unwrap();
+            let models = dispatch_command(fixture.state.clone(), "list_route_proxy_catalog", json!({"platform":"codex"}))
+                .await.expect("management catalog");
+            let model = models.as_array().unwrap().iter().find(|model| model["id"] == id)
+                .unwrap_or_else(|| panic!("{mode} model ID {id} is missing: {models}"));
+            assert_eq!(model["context_window"], 400000);
+            assert_eq!(model["upstream_models"], json!(["gpt-5.5"]));
+            assert_eq!(model["default_reasoning_level"], "max");
+            assert_eq!(model["supported_reasoning_levels"][0]["effort"], "xhigh");
+            assert!(!model.to_string().contains("fixture-key"));
+        }
+        assert!(!RouteProxyService::status(&fixture.state.route_proxy).await.running);
+        assert!(crate::database::repositories::route_proxy_key_repository::RouteProxyKeyRepository::list_all(&fixture.state.pool).await.unwrap().is_empty());
+        let invalid = dispatch_command(fixture.state, "list_route_proxy_catalog", json!({"platform":"invalid-pool"}))
+            .await.unwrap_err();
+        assert_eq!(invalid.code, "platform.unknown");
     }
 
     #[test]

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "retry-on-custom-error-example",
+  "version": "1.0.0",
+  "name": "自定义错误重试示例",
+  "description": "只在正文输出前匹配 TEMP_BUSY 时提出一次容量类重试建议。",
+  "author": "AI Switch",
+  "license": "MIT",
+  "contributes": {
+    "middleware": {
+      "file": "middleware.js",
+      "descriptor": {
+        "id": "retry-on-custom-error-example",
+        "name": "自定义错误重试示例",
+        "description": "演示失败规则、重试动作和策略预算的配合。",
+        "lane": "recovery",
+        "kind": "schedule",
+        "stage": "policy",
+        "api_version": 1,
+        "policy_domain": "retry",
+        "rule_editor": "retry",
+        "class_limits_editor": false,
+        "defaults": {
+          "retry_count": 1,
+          "retry_interval_ms": 0,
+          "failover_enabled": false,
+          "rules": [
+            {
+              "id": "temporary-overload",
+              "name": "临时繁忙",
+              "enabled": true,
+              "groups": [[{"field": "code", "op": "equals", "value": "TEMP_BUSY"}]],
+              "exclude": [],
+              "action": "retry",
+              "class": "capacity"
+            }
+          ]
+        },
+        "config_fields": [
+          {"key": "retry_count", "label": "额外重试次数", "kind": "number", "default": 1, "min": 0, "max": 10},
+          {"key": "retry_interval_ms", "label": "重试间隔（毫秒）", "kind": "number", "default": 0, "min": 0, "max": 60000},
+          {"key": "failover_enabled", "label": "允许失败后换账号", "kind": "bool", "default": false}
+        ],
+        "hooks": ["policy", "onFailure"],
+        "capabilities": ["policy.configure", "retry.request"]
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import {
@@ -59,10 +59,13 @@ vi.mock("../src/components/terminal/XtermPane", () => ({
 // this screen, so the mock has to reproduce its explicit "not available"
 // notice instead of an account list.
 vi.mock("../src/screens/AccountsScreen", () => ({
-  AccountsScreen: ({ modality }: { modality?: string }) => (
-    modality === "vector"
-      ? <div>Vector (embedding) channels are not available yet.</div>
-      : <div>Agent accounts placeholder</div>
+  AccountsScreen: ({ modality, toolbarLeading }: { modality?: string; toolbarLeading?: ReactNode }) => (
+    <>
+      {toolbarLeading}
+      {modality === "vector"
+        ? <div>Vector (embedding) channels are not available yet.</div>
+        : <div>Agent accounts placeholder</div>}
+    </>
   ),
 }));
 
@@ -378,7 +381,7 @@ describe("VibeScreen", () => {
     expect(createTerminalSession).not.toHaveBeenCalled();
   });
 
-  it("uses one unified suppliers entry with modality tabs instead of per-modality sidebar routes", async () => {
+  it("uses one unified suppliers entry with a compact modality filter", async () => {
     window.localStorage.setItem("ai-switch.agent-visibility", JSON.stringify({ codex: false }));
     render(<App />);
     // 与 OT 插件一致：侧栏只有统一的“供应商”入口，不再逐模态列出。
@@ -387,22 +390,12 @@ describe("VibeScreen", () => {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
     expect(screen.queryByRole("button", { name: "Modality display options" })).not.toBeInTheDocument();
-    // 模态切换保留在供应商页的分段器内。
-    const tabs = screen.getByRole("tablist", { name: "Channel type" });
-    expect(within(tabs).getByRole("tab", { name: "General" })).toBeInTheDocument();
-    await userEvent.click(within(tabs).getByRole("tab", { name: "Video" }));
-    expect(within(tabs).getByRole("tab", { name: "Video" })).toHaveAttribute("aria-selected", "true");
-  });
-
-  it("opens Vibe from the app navigation", async () => {
-    render(<App />);
-
-    await userEvent.click(screen.getByRole("button", { name: "Switch to Vibe mode" }));
-
-    expect(
-      await screen.findByRole("heading", { name: "Terminal workspace · Vibe mode" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Agent accounts placeholder")).not.toBeInTheDocument();
+    // 模态收敛到供应商页工具栏，不再使用旧分段 tabs。
+    const typeFilter = screen.getByRole("combobox", { name: "Channel type" });
+    expect(typeFilter).toHaveAccessibleDescription("General");
+    await userEvent.click(typeFilter);
+    await userEvent.click(screen.getByRole("option", { name: "Video" }));
+    expect(screen.getByRole("combobox", { name: "Channel type" })).toHaveAccessibleDescription("Video");
   });
 
   it("loads image generation setting and exposes it under the Other nav group", async () => {
@@ -417,27 +410,6 @@ describe("VibeScreen", () => {
     // 生图入口与 OT 插件一致，归入“其它”折叠组（中文界面为“其它”）。
     await userEvent.click(screen.getByRole("button", { name: "Other" }));
     expect(screen.getByRole("button", { name: "Image Studio" })).toBeInTheDocument();
-  });
-
-  it("keeps Vibe terminals alive when switching back to the default mode", async () => {
-    render(<App />);
-
-    await userEvent.click(screen.getByRole("button", { name: "Switch to Vibe mode" }));
-    await expandProjectDirectory();
-    await userEvent.click(await screen.findByRole("button", { name: /Resume Fix terminal bug/ }));
-    const pane = await screen.findByTestId("terminal-pane-term-1");
-
-    await userEvent.click(screen.getByRole("button", { name: "Switch to Agent mode" }));
-
-    expect(await screen.findByText("Agent accounts placeholder")).toBeInTheDocument();
-    // The Vibe subtree stays mounted (hidden) so PTY-backed panes are not recreated.
-    expect(pane).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole("button", { name: "Switch to Vibe mode" }));
-
-    expect(screen.getByTestId("terminal-pane-term-1")).toBe(pane);
-    expect(screen.getByRole("button", { name: "Fix terminal bug" })).toBeInTheDocument();
-    expect(createTerminalSession).toHaveBeenCalledTimes(1);
   });
 
   it("restores the tabs that were open before the last shutdown", async () => {

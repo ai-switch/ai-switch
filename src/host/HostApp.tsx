@@ -22,12 +22,12 @@ import { WebAuthGate } from "../components/auth/WebAuthGate";
 import { AutoUpdatePrompt } from "../components/updates/AutoUpdatePrompt";
 import { getSettings } from "../lib/api/client";
 import { isDesktop, isLocalWebDevRuntime } from "../lib/transport";
-import { VibeScreen } from "../screens/VibeScreen";
+import { PluginsScreen } from "../screens/PluginsScreen";
 import { UpdatesScreen } from "../screens/UpdatesScreen";
 import { SaasAdmin, SaasFeatureProvider, SaasSettingsExtension, useSaasFeature, useSaasNavigationContribution } from "../saas";
 
 const queryClient=createQueryClient();
-const screenOrder=[...Object.values(modalityScreenById),"Suppliers","Dashboard","Batches","Providers","Imports","Targets","CryptoTools","OCR","Settings","SaaS","ImageGen","Sessions","Insights","ClientSetup","Updates","Log","MCP","Skills","Stats","RequestLog","Traffic","Gateway","About","Vibe"];
+const screenOrder=[...Object.values(modalityScreenById),"Suppliers","Dashboard","Batches","Providers","Imports","Targets","CryptoTools","OCR","Settings","SaaS","ImageGen","Sessions","Insights","ClientSetup","Updates","Log","MCP","Skills","Stats","RequestLog","Plugins","Traffic","Gateway","About"];
 const canSkipWebAuthGate=()=>isDesktop()||isLocalWebDevRuntime();
 export function HostApp(){return <SaasFeatureProvider><HostContent/></SaasFeatureProvider>;}
 function HostContent(){
@@ -43,19 +43,18 @@ function HostContent(){
   useEffect(()=>{if(webReady)void refreshSaas();},[webReady,refreshSaas]);
   useEffect(()=>{if(!webReady)return;let active=true;getSettings().then(settings=>{if(active)setImageGenerationEnabled(settings.image_generation_enabled);}).catch(()=>{if(active)setImageGenerationEnabled(false);});return()=>{active=false;};},[webReady]);
   useEffect(()=>{writeModalityVisibility(modalityVisibility);},[modalityVisibility]);
-  const core=createCoreScreens({navigation:nav,imageGenerationEnabled,includeSuppliers:true,settingsProps:{contributions:settingsContributions,onOpenFeature:nav.navigate,modalityVisibility,onModalityVisibilityChange:(modality,visible)=>setModalityVisibility(current=>({...current,[modality]:visible}))},
-    renderAccounts:modality=><CodexChannelsScreen hideSegmentTabs={modality!==undefined} modality={modality} onOpenClientSetup={(platform,clientKey)=>nav.openClientSetup({platform,clientKey})} onOpenSessions={nav.openSessions} onOpenTraffic={()=>nav.navigate("Traffic")} onPoolScopeFocusConsumed={nav.handlePoolScopeFocusConsumed} onProviderFilterFocusConsumed={nav.handleProviderFilterFocusConsumed} poolScopeFocus={nav.poolScopeFocus} providerFilterFocus={nav.accountProviderFocus} sidebarCollapsed={nav.sidebarCollapsed}/>,
+  const core=createCoreScreens({navigation:nav,imageGenerationEnabled,includeSuppliers:true,settingsProps:{contributions:settingsContributions,onOpenFeature:nav.navigate,updatesContent:<UpdatesScreen/>,modalityVisibility,onModalityVisibilityChange:(modality,visible)=>setModalityVisibility(current=>({...current,[modality]:visible}))},
+    renderAccounts:modality=><CodexChannelsScreen hideSegmentTabs={modality!==undefined} modality={modality} onOpenClientSetup={(platform,clientKey)=>nav.openClientSetup({platform,clientKey})} onPoolScopeFocusConsumed={nav.handlePoolScopeFocusConsumed} onProviderFilterFocusConsumed={nav.handleProviderFilterFocusConsumed} poolScopeFocus={nav.poolScopeFocus} providerFilterFocus={nav.accountProviderFocus} sidebarCollapsed={nav.sidebarCollapsed}/>,
   });
   // 独立版专属页面作为扩展导航注入，保留可达性而不进入扁平主导航。
   const standaloneNav:NavigationNode[]=[
     {kind:"item",id:"standalone:updates",route:"Updates",label:t("nav.updates"),icon:"codex"},
-    {kind:"item",id:"standalone:vibe",route:"Vibe",label:t("layout.switchToVibe"),icon:"codex"},
   ];
   const navExtensions:NavigationNode[]=[...(saasNavigation?[saasNavigation]:[]),...standaloneNav];
   const extensions:ScreenContribution[]=[
+    {id:"host:Plugins",route:"Plugins",access:{allowed:true},mount:"while-active",render:()=> <PluginsScreen onOpenProvider={nav.openAccountsWithProvider}/>},
     {id:"standalone:saas",route:"SaaS",access:{allowed:true},mount:"while-active",render:()=> <SaasAdmin onConfigChanged={()=>void refreshSaas()}/>},
     {id:"standalone:updates",route:"Updates",access:{allowed:true},mount:"while-active",render:()=> <UpdatesScreen/>},
-    {id:"standalone:vibe",route:"Vibe",access:{allowed:true},mount:"after-first-visit",render:()=> <VibeScreen onExitVibe={()=>nav.navigate(modalityScreenById.general)}/>},
   ];
   const assembled=assembleScreenContributions(core,extensions);
   return <QueryClientProvider client={queryClient}><I18nProvider>{webReady && <ThemeSync/>}<MotionProvider>
@@ -67,7 +66,7 @@ function HostContent(){
         onScreenError={()=>reportFrontendDiagnostic("screen-render")}
         renderUnknown={route=><div className="rounded-2xl border border-stone-200 bg-white/80 p-5 text-sm text-stone-500 shadow-sm">{route}</div>}
         renderPersistent={(_entry,active,content)=><motion.div aria-hidden={!active} className={active?"vibe-host":"vibe-host vibe-host--inactive"} animate={active?{opacity:1,scale:1}:{opacity:0,scale:0.985}} initial={{opacity:0,scale:0.985}} transition={{duration:0.3,ease:[0.22,1,0.36,1]}}>{content}</motion.div>}
-        renderFrame={content=><AppLayout activeScreen={nav.screen} onNavigate={nav.navigate} onToggleSidebar={nav.toggleSidebar} sidebarCollapsed={nav.sidebarCollapsed} navigationExtensions={navExtensions} onOpenVibe={()=>nav.navigate("Vibe")} modalityVisibility={modalityVisibility} onModalityVisibilityChange={setModalityVisibility} imageGenerationEnabled={imageGenerationEnabled}>{content}</AppLayout>}/>
+        renderFrame={content=><AppLayout activeScreen={nav.screen} onNavigate={nav.navigate} onToggleSidebar={nav.toggleSidebar} sidebarCollapsed={nav.sidebarCollapsed} navigationExtensions={navExtensions} modalityVisibility={modalityVisibility} onModalityVisibilityChange={setModalityVisibility} imageGenerationEnabled={imageGenerationEnabled}>{content}</AppLayout>}/>
     </>}
   </MotionProvider></I18nProvider></QueryClientProvider>;
 }

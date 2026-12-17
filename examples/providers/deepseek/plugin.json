@@ -1,0 +1,74 @@
+{
+  "schema_version": 2,
+  "id": "deepseek",
+  "name": "DeepSeek",
+  "version": "1.0.0",
+  "description": "按币种查询账户可用余额（非单 Key 限额）。",
+  "author": "AI Switch examples",
+  "license": "MIT",
+  "contributes": {
+    "providers": [
+      {
+        "id": "main",
+        "label": "DeepSeek",
+        "template_version": 1,
+        "hosts": [
+          {
+            "hostname": "api.deepseek.com"
+          }
+        ],
+        "presets": [
+          "chat"
+        ],
+        "features": [
+          {
+            "id": "wallet",
+            "kind": "balance",
+            "label": "DeepSeek 账户余额",
+            "help": "按币种读取账户总可用余额，不合并不同币种。多币种时请先选择 currency。",
+            "drivers": [
+              "self"
+            ],
+            "recommended": "self",
+            "handler": "wallet",
+            "setting_choices": {
+              "currency": [
+                "CNY",
+                "USD"
+              ]
+            },
+            "requests": [
+              {
+                "id": "balance",
+                "method": "GET",
+                "origin": "https://api.deepseek.com",
+                "path": "/user/balance",
+                "auth": "api_key",
+                "response_fields": [
+                  "balance_infos[].currency",
+                  "balance_infos[].total_balance"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "provider_presets": [
+      {
+        "id": "chat",
+        "platform": "codex",
+        "label": "DeepSeek",
+        "provider": "DeepSeek",
+        "default_name": "DeepSeek",
+        "base_url": "https://api.deepseek.com",
+        "interface_format": "openai",
+        "model_mappings": []
+      }
+    ],
+    "provider_script": {
+      "file": "provider.js",
+      "api_version": 1
+    }
+  }
+}

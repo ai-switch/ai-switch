@@ -1,6 +1,7 @@
 //! Optional, verified local ONNX inference. No request downloads artifacts.
 use super::decoder::{decode_window, merge_windows, ModelSpan};
 use super::download::{self, DownloadState, PiiDownloadManager};
+use super::manifest;
 use crate::{error::AppError, paths::AppPaths};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -26,12 +27,28 @@ pub enum RuntimeState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PiiModelStatusView {
+    pub supported: bool,
+    pub file_state: ModelFileState,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub model_size: u64,
+    pub ort_size: u64,
+    pub device: String,
+    pub last_error: Option<String>,
     pub installed: bool,
     pub runtime_available: bool,
     pub download: DownloadState,
     pub message: String,
     pub runtime_state: RuntimeState,
     pub load_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelFileState {
+    Missing,
+    Partial,
+    Ready,
 }
 
 struct Loaded {
@@ -228,7 +245,7 @@ struct RuntimeInner {
     cooldown_until: Option<Instant>,
     last_error: Option<String>,
     verified_at: Option<Instant>,
-    installed: bool,
+    verified_bytes: u64,
     deleting: bool,
 }
 
@@ -266,7 +283,7 @@ impl Default for PiiModelManager {
                 cooldown_until: None,
                 last_error: None,
                 verified_at: None,
-                installed: false,
+                verified_bytes: 0,
                 deleting: false,
             })),
         }
@@ -290,10 +307,13 @@ impl PiiModelManager {
         }
         let result = self.downloads.start(paths, mirror).await;
         // Do not hide a successful explicit install behind the verification TTL.
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .verified_at = None;
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.verified_at = None;
+        if result.is_ok() {
+            inner.last_error = None;
+            inner.cooldown_until = None;
+            inner.failures = 0;
+        }
         result
     }
     pub fn configure(&self, paths: AppPaths) {
@@ -305,7 +325,7 @@ impl PiiModelManager {
         {
             inner.loaded = None;
             inner.verified_at = None;
-            inner.installed = false;
+            inner.verified_bytes = 0;
         }
         inner.paths = Some(paths);
     }
@@ -430,13 +450,19 @@ impl PiiModelManager {
             .verified_at
             .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            inner.installed = inner
-                .paths
-                .as_ref()
-                .is_some_and(PiiDownloadManager::installed);
+            inner.verified_bytes = inner.paths.as_ref().map_or(0, |paths| {
+                manifest::all_artifacts()
+                    .iter()
+                    .filter_map(|artifact| {
+                        let path = PiiDownloadManager::artifact_path(paths, artifact);
+                        manifest::verify_file(&path, artifact).ok()
+                    })
+                    .sum()
+            });
             inner.verified_at = Some(Instant::now());
         }
-        inner.installed
+        manifest::ort_asset().is_some()
+            && inner.verified_bytes == manifest::all_artifacts().iter().map(|a| a.size).sum::<u64>()
     }
     fn ensure_ready(inner: &mut RuntimeInner) -> Result<(), String> {
         if inner.deleting {
@@ -480,7 +506,7 @@ impl PiiModelManager {
         self.configure(paths.clone());
         let download = self.downloads.state().await;
         let manager = self.clone();
-        let (installed, runtime_available, runtime_state, load_ms, message) =
+        let (installed, runtime_available, runtime_state, load_ms, message, downloaded_bytes) =
             tokio::task::spawn_blocking(move || {
                 let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let installed = Self::installed(&mut inner);
@@ -508,7 +534,7 @@ impl PiiModelManager {
                 } else {
                     "PII 模型文件可用；尚未加载".into()
                 };
-                (installed, available, state, load_ms, message)
+                (installed, available, state, load_ms, message, inner.verified_bytes)
             })
             .await
             .unwrap_or((
@@ -517,8 +543,26 @@ impl PiiModelManager {
                 RuntimeState::Degraded,
                 0,
                 "模型状态读取失败".into(),
+                0,
             ));
+        let ort = manifest::ort_asset();
+        let model_size: u64 = manifest::MODEL_FILES.iter().map(|a| a.size).sum();
+        let ort_size = ort.map_or(0, |a| a.size);
         PiiModelStatusView {
+            supported: ort.is_some(),
+            file_state: if installed {
+                ModelFileState::Ready
+            } else if downloaded_bytes > 0 {
+                ModelFileState::Partial
+            } else {
+                ModelFileState::Missing
+            },
+            downloaded_bytes,
+            total_bytes: model_size + ort_size,
+            model_size,
+            ort_size,
+            device: if runtime_state == RuntimeState::Ready { "CPU".into() } else { String::new() },
+            last_error: (runtime_state == RuntimeState::Degraded).then(|| message.clone()),
             installed,
             runtime_available,
             download,
@@ -559,7 +603,7 @@ impl PiiModelManager {
         if texts.len() > MAX_TEXTS
             || texts.iter().map(|text| text.chars().count()).sum::<usize>() > MAX_CHARS
         {
-            return Err("请求超过本地模型检测上限；已保留规则脱敏".into());
+            return Err("请求超过本地模型检测上限".into());
         }
         Self::ensure_ready(&mut inner)?;
         let threshold = inner.threshold;
@@ -569,7 +613,7 @@ impl PiiModelManager {
                 .map(|text| inner.loaded.as_mut().unwrap().detect(text, threshold))
                 .collect::<Result<Vec<_>, _>>()
         }))
-        .unwrap_or_else(|_| Err("本地模型推理异常；已保留规则脱敏".into()));
+        .unwrap_or_else(|_| Err("本地模型推理异常".into()));
         inner.last_used = Instant::now();
         let result = result.map_err(|error| {
             if error == "文本超过本地模型检测上限" {
@@ -603,7 +647,7 @@ impl PiiModelManager {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.deleting = false;
         inner.verified_at = None;
-        inner.installed = false;
+        inner.verified_bytes = 0;
         inner.last_error = None;
         result
     }
@@ -621,6 +665,27 @@ fn unavailable(message: String) -> AppError {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pii_status_reports_platform_and_only_verified_bytes_without_loading() {
+        use crate::services::pii_model::manifest;
+        let temp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_data_dir(temp.path().to_path_buf());
+        let artifact = &manifest::MODEL_FILES[0];
+        let file = PiiDownloadManager::artifact_path(&paths, artifact);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"not a verified model").unwrap();
+        let manager = PiiModelManager::default();
+        let status = serde_json::to_value(manager.status(&paths).await).unwrap();
+        assert_eq!(status["supported"], manifest::ort_asset().is_some());
+        assert_eq!(status["file_state"], "missing");
+        assert_eq!(status["runtime_state"], "stopped");
+        assert_eq!(status["downloaded_bytes"], 0);
+        assert_eq!(status["total_bytes"], manifest::all_artifacts().iter().map(|a| a.size).sum::<u64>());
+        assert!(status["model_size"].as_u64().unwrap() > 0);
+        assert!(status["last_error"].is_null());
+        assert!(!manager.is_warmed().await);
+    }
 
     #[tokio::test]
     async fn empty_runtime_directory_is_not_a_runtime_and_warm_must_fail() {

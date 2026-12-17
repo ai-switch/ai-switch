@@ -415,25 +415,33 @@ export function RequestLogPanel() {
   const [clientKey, setClientKey] = useState("");
   const [accountKey, setAccountKey] = useState("");
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [customSince, setCustomSince] = useState("");
+  const [customUntil, setCustomUntil] = useState("");
+  const customBounds = period === "custom" ? `${customSince}|${customUntil}` : null;
+  const customValid = period !== "custom" || (Boolean(customSince) && Boolean(customUntil)
+    && new Date(customSince).getTime() < new Date(customUntil).getTime());
   const query = useQuery({
     queryKey: [
       "request-log",
       period,
       page,
       pageSize,
+      customBounds,
       showDirect,
       clientKey,
       accountKey,
     ],
     queryFn: () =>
       getUsageOverview(
-        periodSince(period),
+        periodSince(period, customSince),
         page,
         pageSize,
+        period === "custom" && customUntil ? new Date(customUntil).toISOString() : null,
         showDirect,
         clientKey || null,
         accountKey || null,
       ),
+    enabled: customValid,
     placeholderData: keepPreviousData,
     refetchInterval: refreshMs,
   });
@@ -532,10 +540,27 @@ export function RequestLogPanel() {
           显示直连
         </label>
       </div>
+      {period === "custom" ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] text-stone-600">
+          <label className="flex items-center gap-2">
+            从
+            <input aria-label="日志开始时间" className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[12px] outline-none focus:border-blue-400"
+              onChange={(event) => setCustomSince(event.target.value)} type="datetime-local" value={customSince} />
+          </label>
+          <label className="flex items-center gap-2">
+            到
+            <input aria-label="日志结束时间" className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[12px] outline-none focus:border-blue-400"
+              onChange={(event) => setCustomUntil(event.target.value)} type="datetime-local" value={customUntil} />
+          </label>
+          {!customValid ? <span className="text-[11px] text-red-600">开始时间必须早于结束时间</span> : null}
+        </div>
+      ) : null}
       {query.isError ? (
         <p className="rounded-lg bg-red-50 px-3 py-2 text-[12px] text-red-700" role="alert">
           {errorMessage(query.error)}
         </p>
+      ) : !customValid ? (
+        <p className="text-[12px] text-stone-500" role="status">请选择有效的开始与结束时间。</p>
       ) : !overview ? (
         <p className="text-[12px] text-stone-500" role="status">
           正在读取本机会话记录…首次扫描较慢，之后会走缓存。
@@ -549,44 +574,35 @@ export function RequestLogPanel() {
             </p>
           </div>
           <div
-            aria-label="请求日志表格"
-            className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400"
-            role="region"
-            tabIndex={0}
+            className="hidden lg:grid lg:grid-cols-[minmax(160px,1.2fr)_76px_minmax(110px,1fr)_92px_82px_104px_96px_66px_56px] lg:gap-2 border-b border-stone-100 bg-white px-3 py-2 text-[11px] font-medium text-stone-500"
+            data-testid="request-log-header"
           >
-            <div className="lg:min-w-[940px]">
-              <div
-                className="hidden lg:grid lg:grid-cols-[minmax(160px,1.2fr)_76px_minmax(110px,1fr)_92px_82px_104px_96px_66px_56px] lg:gap-2 border-b border-stone-100 bg-white px-3 py-2 text-[11px] font-medium text-stone-500"
-                data-testid="request-log-header"
-              >
-                <span>来源</span>
-                <span>接入</span>
-                <span>模型</span>
-                <span>输入/输出 · 缓存</span>
-                <span>费用</span>
-                <span>耗时 / 首字</span>
-                <span>输出速度</span>
-                <span>状态</span>
-                <span />
-              </div>
-              {overview.rows.length === 0 ? (
-                <p className="px-3 py-4 text-[12px] text-stone-500">当前筛选范围内暂无请求。</p>
-              ) : (
-                <div className="divide-y divide-stone-100">
-                  {overview.rows.map((row) => (
-                    <RequestLogRow
-                      expanded={expandedRowId === row.id}
-                      key={row.id}
-                      onToggle={() =>
-                        setExpandedRowId((current) => (current === row.id ? null : row.id))
-                      }
-                      row={row}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
+            <span>来源</span>
+            <span>接入</span>
+            <span>模型</span>
+            <span>输入/输出 · 缓存</span>
+            <span>费用</span>
+            <span>耗时 / 首字</span>
+            <span>输出速度</span>
+            <span>状态</span>
+            <span />
           </div>
+          {overview.rows.length === 0 ? (
+            <p className="px-3 py-4 text-[12px] text-stone-500">当前筛选范围内暂无请求。</p>
+          ) : (
+            <div className="divide-y divide-stone-100">
+              {overview.rows.map((row) => (
+                <RequestLogRow
+                  expanded={expandedRowId === row.id}
+                  key={row.id}
+                  onToggle={() =>
+                    setExpandedRowId((current) => (current === row.id ? null : row.id))
+                  }
+                  row={row}
+                />
+              ))}
+            </div>
+          )}
           {overview.rows.length > 0 ? (
             <div className="flex items-center justify-between gap-2 border-t border-stone-100 bg-stone-50 px-3 py-2">
               <p className="text-[11px] font-medium text-stone-500">

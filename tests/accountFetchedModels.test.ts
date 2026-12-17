@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   normalizeFetchedModels,
+  modelsFromProviderOutput,
   parseFetchedModelsFromConfig,
   writeFetchedModelsToConfig,
 } from "../src/lib/accountFetchedModels";
 
 describe("accountFetchedModels", () => {
+  it("adapts a provider models result to the existing model preview shape", () => {
+    expect(modelsFromProviderOutput({ kind: "models", value: [
+      { id: " model-a ", owned_by: " vendor ", supports_1m: true },
+      { id: "" },
+    ] })).toEqual([{ id: "model-a", owned_by: "vendor", supports_1m: true }]);
+    expect(modelsFromProviderOutput({ kind: "usage", value: { metric: "billing" } })).toEqual([]);
+  });
+
   it("parses valid models and ignores invalid cached entries", () => {
     const models = parseFetchedModelsFromConfig(
       JSON.stringify({

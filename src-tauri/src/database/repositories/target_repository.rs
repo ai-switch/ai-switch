@@ -80,6 +80,7 @@ impl TargetRepository {
             ("minimax_agent", "codex", "MiniMax Agent"),
             ("agy", "gemini", "Antigravity CLI (AGY)"),
             ("agy_launcher", "gemini", "Antigravity CLI launcher"),
+            ("gemini_cli_env", "gemini", "Gemini CLI environment"),
         ];
 
         for (index, (key, platform, display_name)) in defaults.iter().enumerate() {

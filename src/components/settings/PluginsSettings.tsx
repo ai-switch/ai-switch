@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { ApiClientError } from "../../lib/api/errors";
 import { apiErrorMessageKey } from "../../lib/api/errorMessages";
 import {
+  accountProviderCatalog,
   pluginPackGetDetail,
   pluginPackInstallFolder,
   pluginPackInstallUrl,
@@ -12,6 +13,8 @@ import {
   pluginPackSetEnabled,
   pluginPackUninstall,
 } from "../../lib/api/client";
+import type { PluginSummary, RegisteredProvider } from "../../lib/api/types";
+import { isDesktop } from "../../lib/transport";
 import { useI18n } from "../../lib/i18n";
 
 const cardClass = "rounded-2xl border border-stone-200 bg-white p-4 shadow-sm";
@@ -22,15 +25,32 @@ const buttonClass =
 const primaryClass =
   "inline-flex h-9 items-center gap-1.5 rounded-lg bg-stone-900 px-3 text-[12px] font-semibold text-white motion-control hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-50";
 
-export function PluginsSettings() {
+function permissions(providers: RegisteredProvider[], id: string): string[] {
+  return providers.filter(p => p.pack_id === id).flatMap(p => [
+    ...p.hosts.map(h => `${p.id} · ${h.include_subdomains ? "*." : ""}${h.hostname}`),
+    ...p.features.flatMap(f => [
+      `${p.id}:${f.id} · ${f.kind} · ${f.kind === "pipeline" ? f.targets.map(target => target.plugin_id).join(", ") : f.handler ?? ""}`,
+      ...(f.kind === "pipeline" ? [] : f.requests ?? []).map(r =>
+        `${f.id} · ${r.method} ${r.origin}${r.path} · ${r.auth} · ${r.response_fields.join(", ")}`),
+    ]),
+  ]);
+}
+
+export function PluginsSettings({ initialId, usage }: {
+  initialId?: string;
+  usage?: ReadonlyMap<string, number>;
+}) {
   const queryClient = useQueryClient();
   const { t } = useI18n();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const desktop = isDesktop();
+
+  const [selectedId, setSelectedId] = useState<string | null>(initialId ?? null);
   const [url, setUrl] = useState("");
   const [sha256, setSha256] = useState("");
   const [installWarnings, setInstallWarnings] = useState<string[]>([]);
 
   const packsQuery = useQuery({ queryKey: ["plugin-packs"], queryFn: pluginPackList });
+  const catalog = useQuery({ queryKey: ["account-provider-catalog"], queryFn: () => accountProviderCatalog() });
   const detailQuery = useQuery({
     queryKey: ["plugin-pack", selectedId],
     queryFn: () => pluginPackGetDetail(selectedId ?? ""),
@@ -40,17 +60,26 @@ export function PluginsSettings() {
   const refresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["plugin-packs"] }),
+      queryClient.invalidateQueries({ queryKey: ["plugin-account-usage"] }),
       queryClient.invalidateQueries({ queryKey: ["plugin-pack"] }),
+      queryClient.invalidateQueries({ queryKey: ["account-provider-catalog"] }),
       queryClient.invalidateQueries({ queryKey: ["plugin-presets"] }),
     ]);
   };
 
+  const [change, setChange] = useState<{ pack: PluginSummary; previous?: PluginSummary; before: string[] }>();
+  const recordInstallation = (pack: PluginSummary) => {
+    const previous = packsQuery.data?.find(p => p.id === pack.id);
+    setChange(pack.schema_version === 2 ? { pack, previous, before: permissions(catalog.data?.providers ?? [], pack.id) } : undefined);
+    setInstallWarnings(pack.warnings ?? []);
+    setSelectedId(pack.id);
+  };
+  const after = change ? permissions(catalog.data?.providers ?? [], change.pack.id) : [];
   const installFolderMutation = useMutation({
     mutationFn: (path: string) => pluginPackInstallFolder(path),
     onMutate: () => setInstallWarnings([]),
     onSuccess: async (pack) => {
-      setInstallWarnings(pack.warnings ?? []);
-      setSelectedId(pack.id);
+      recordInstallation(pack);
       await refresh();
     },
   });
@@ -59,8 +88,7 @@ export function PluginsSettings() {
       pluginPackInstallUrl(input.url, input.sha256),
     onMutate: () => setInstallWarnings([]),
     onSuccess: async (pack) => {
-      setInstallWarnings(pack.warnings ?? []);
-      setSelectedId(pack.id);
+      recordInstallation(pack);
       setUrl("");
       setSha256("");
       await refresh();
@@ -69,6 +97,7 @@ export function PluginsSettings() {
   const uninstallMutation = useMutation({
     mutationFn: (id: string) => pluginPackUninstall(id),
     onSuccess: async () => {
+      setChange(undefined);
       setSelectedId(null);
       await refresh();
     },
@@ -76,11 +105,12 @@ export function PluginsSettings() {
   const setEnabledMutation = useMutation({
     mutationFn: (input: { id: string; enabled: boolean }) =>
       pluginPackSetEnabled(input.id, input.enabled),
-    onSuccess: refresh,
+    onSuccess: async () => { setChange(undefined); await refresh(); },
   });
 
   useEffect(() => {
-    const packs = packsQuery.data ?? [];
+    if (!packsQuery.data) return;
+    const packs = packsQuery.data;
     if (selectedId && packs.some((pack) => pack.id === selectedId)) return;
     setSelectedId(packs[0]?.id ?? null);
   }, [packsQuery.data, selectedId]);
@@ -122,10 +152,8 @@ export function PluginsSettings() {
   const packs = packsQuery.data ?? [];
   const detail = detailQuery.data;
   const contributions = detail?.manifest.contributes;
-  const presets = contributions?.provider_presets ?? contributions?.presets ?? [];
-  const hasMiddleware = Array.isArray(contributions?.middleware)
-    ? contributions.middleware.length > 0
-    : Boolean(contributions?.middleware);
+  const presets = contributions?.provider_presets ?? [];
+  const hasMiddleware = Boolean(contributions?.middleware && !Array.isArray(contributions.middleware));
 
 
   return (
@@ -140,7 +168,7 @@ export function PluginsSettings() {
               {t("settings.plugins.title")}
             </h2>
             <p className="mt-1 text-[12px] leading-5 text-stone-500">
-              {t("settings.plugins.subtitle")}
+              {t("plugins.packHint")}
             </p>
           </div>
         </div>
@@ -149,13 +177,14 @@ export function PluginsSettings() {
           <button
             aria-label={t("settings.plugins.install_folder")}
             className={buttonClass}
-            disabled={busy}
+            disabled={busy || !desktop}
             onClick={() => void pickFolder()}
             type="button"
           >
             <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
             {t("settings.plugins.install_folder")}
           </button>
+          {!desktop && <span className="text-xs text-stone-600">{t("plugins.desktopOnly")}</span>}
         </div>
 
         <form className="mt-3 grid gap-2" onSubmit={submitUrl}>
@@ -192,6 +221,9 @@ export function PluginsSettings() {
         </form>
       </div>
 
+      {catalog.data?.warnings.map((warning) => (
+        <p key={warning} className="break-words text-xs text-amber-800" role="status">{warning}</p>
+      ))}
       {installWarnings.length > 0 ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-800" role="status">
           {installWarnings.map((warning) => (
@@ -200,6 +232,13 @@ export function PluginsSettings() {
         </div>
       ) : null}
 
+      {change && <section role="status" className={`${cardClass} space-y-1 break-words text-xs`}>
+        <strong>{change.pack.name} · {change.previous ? `${change.previous.version} (${change.previous.source}) → ` : ""}{change.pack.version} ({change.pack.source})</strong>
+        <p>{t("account.task.install")} · {t("account.task.upgrade")}</p>
+        {usage && <p>{t("plugins.references", { count: usage.get(change.pack.id) ?? 0 })}</p>}
+        {!catalog.isFetching && after.filter(line => !change.before.includes(line)).map(line => <p key={line}>{t("account.task.added")} · {line}</p>)}
+        {!catalog.isFetching && change.before.filter(line => !after.includes(line)).map(line => <p key={line}>{t("account.task.removed")} · {line}</p>)}
+      </section>}
       {errorMessage ? (
         <p className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-semibold text-red-700" role="alert">
           {errorMessage}
@@ -251,16 +290,45 @@ export function PluginsSettings() {
                 <span className="mt-0.5 block truncate text-[11px] text-stone-400">
                   {pack.description}
                 </span>
+                {pack.middleware_descriptor?.capabilities?.length ? (
+                  <span className="mt-1 block break-words text-xs text-stone-600">
+                    {t("plugins.permissions")} · {pack.middleware_descriptor.capabilities.join(", ")}
+                  </span>
+                ) : null}
+                {catalog.data?.providers.filter((p) => p.pack_id === pack.id).map((p) => (
+                  <span key={p.id} className="mt-1 block break-words text-xs text-stone-600">
+                    {p.label} · {p.id} · {p.available ? t("settings.plugins.enabled") : t("settings.plugins.disabled")}
+                    <span className="block">{p.hosts.map((h) => (h.include_subdomains ? `*.${h.hostname}` : h.hostname)).join(", ")}</span>
+                    {p.features.map((f) => (
+                      <span className="block" key={f.id}>
+                        {f.label || f.id} · {f.kind}
+                        {f.kind === "balance" && ` · ${f.drivers.join(", ")}`}
+                        {f.kind === "pipeline" && ` · ${f.targets.map(t => t.plugin_id).join(", ")}`}
+                        {f.kind !== "pipeline" && f.requests?.map(r => (
+                          <span className="block" key={r.id}>{r.method} {r.origin}{r.path} · {r.auth}</span>
+                        ))}
+                      </span>
+                    ))}
+                  </span>
+                ))}
+                {pack.warnings?.map((warning) => (
+                  <span key={warning} className="mt-1 block text-xs text-amber-800">{warning}</span>
+                ))}
               </button>
+              {usage && <span className="text-xs text-stone-600">{t("plugins.references", { count: usage.get(pack.id) ?? 0 })}</span>}
               <label className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-600">
                 <input
                   aria-label={`${t("settings.plugins.enabled")} ${pack.name}`}
                   checked={pack.enabled}
                   className="h-3.5 w-3.5 accent-stone-900"
-                  disabled={busy}
-                  onChange={(event) =>
-                    setEnabledMutation.mutate({ id: pack.id, enabled: event.target.checked })
-                  }
+                  disabled={busy || (pack.schema_version === 2 && !pack.enabled &&
+                    !catalog.data?.providers.some((p) => p.pack_id === pack.id))}
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    if (enabled && pack.schema_version === 2 &&
+                      !window.confirm(t("settings.plugins.trust_confirm", { name: pack.name }))) return;
+                    setEnabledMutation.mutate({ id: pack.id, enabled });
+                  }}
                   type="checkbox"
                 />
                 {t("settings.plugins.enabled")}
@@ -270,7 +338,8 @@ export function PluginsSettings() {
                 className="grid h-7 w-7 place-items-center rounded-lg border border-stone-200 text-stone-500 motion-control hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
                 disabled={busy}
                 onClick={() => {
-                  if (window.confirm(t("settings.plugins.uninstall_confirm", { name: pack.name }))) {
+                  const impact = usage ? `\n${t("plugins.references", { count: usage.get(pack.id) ?? 0 })}` : "";
+                  if (window.confirm(t("settings.plugins.uninstall_confirm", { name: pack.name }) + impact)) {
                     uninstallMutation.mutate(pack.id);
                   }
                 }}
@@ -296,7 +365,7 @@ export function PluginsSettings() {
             {t("settings.plugins.detail")} · {detail.manifest.name}
             {hasMiddleware ? (
               <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                中间件
+                {t("account.pipeline.title")}
               </span>
             ) : null}
           </h3>
@@ -320,7 +389,7 @@ export function PluginsSettings() {
                     {preset.base_url}
                   </p>
                   <p className="mt-0.5 text-[10px] text-stone-400">
-                    {t("settings.plugins.mappings", { count: preset.model_mappings?.length ?? 0 })}
+                    {t("settings.plugins.mappings", { count: preset.model_mappings.length })}
                   </p>
                 </div>
               ))

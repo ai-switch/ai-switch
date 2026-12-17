@@ -1,11 +1,18 @@
 use crate::database::repositories::route_credential_repository::RouteCredentialRepository;
 use crate::error::AppError;
 use crate::models::route_credential::RouteCredential;
+use crate::models::route_relay_balance::{read_balance_snapshot, BalanceReading};
+use crate::paths::AppPaths;
 use crate::models::route_relay_balance::{
     RelayBalanceConfig, RelayBalanceProvider, RelayBalanceSnapshot, DEFAULT_NEW_API_QUOTA_PER_UNIT,
     RELAY_BALANCE_ACCESS_TOKEN_KEY, RELAY_BALANCE_ACCESS_TOKEN_USER_ID_KEY,
     RELAY_BALANCE_SNAPSHOT_KEY,
 };
+use crate::models::account_provider::ProviderCatalog;
+use crate::services::balance_driver::{resolve_balance, BalanceSelection};
+use crate::services::provider_runtime::ProviderOutput;
+use crate::services::provider_tasks::{ProviderTasks, TaskScope};
+use crate::services::provider_registry::builtins;
 use crate::services::deeplink_service::mask_api_key;
 use crate::services::http_client::build_outbound_http_client;
 use crate::services::route_proxy_service::credential_user_agent;
@@ -43,6 +50,26 @@ impl RouteRelayBalanceService {
         pool: &SqlitePool,
         id: String,
     ) -> Result<RelayBalanceRefreshOutcome, AppError> {
+        Self::refresh_one_with_catalog(pool, id, builtins()).await
+    }
+
+    pub async fn refresh_one_with_catalog(
+        pool: &SqlitePool,
+        id: String,
+        catalog: &ProviderCatalog,
+    ) -> Result<RelayBalanceRefreshOutcome, AppError> {
+        let paths = AppPaths::resolve()?;
+        let tasks = ProviderTasks::default();
+        Self::refresh_one_with_catalog_and_tasks(pool, id, catalog, &paths, &tasks).await
+    }
+
+    pub async fn refresh_one_with_catalog_and_tasks(
+        pool: &SqlitePool,
+        id: String,
+        catalog: &ProviderCatalog,
+        paths: &AppPaths,
+        tasks: &ProviderTasks,
+    ) -> Result<RelayBalanceRefreshOutcome, AppError> {
         let credential = RouteCredentialRepository::get(pool, &id).await?;
         if credential.archived_at.is_some() {
             return Err(AppError::Validation {
@@ -52,7 +79,7 @@ impl RouteRelayBalanceService {
                 recoverable: true,
             });
         }
-        refresh_credential(pool, credential).await
+        refresh_credential(pool, credential, catalog, paths, tasks).await
     }
 
     /// Refreshes every relay account on a platform that has querying turned on.
@@ -69,20 +96,40 @@ impl RouteRelayBalanceService {
         pool: &SqlitePool,
         platform: String,
     ) -> Result<Vec<RelayBalanceRefreshOutcome>, AppError> {
-        let credentials =
-            RouteCredentialRepository::list_by_platform(pool, platform.trim()).await?;
+        Self::refresh_platform_with_catalog(pool, platform, builtins()).await
+    }
+
+    pub async fn refresh_platform_with_catalog(
+        pool: &SqlitePool,
+        platform: String,
+        catalog: &ProviderCatalog,
+    ) -> Result<Vec<RelayBalanceRefreshOutcome>, AppError> {
+        let paths = AppPaths::resolve()?;
+        let tasks = ProviderTasks::default();
+        Self::refresh_platform_with_catalog_and_tasks(pool, platform, catalog, &paths, &tasks).await
+    }
+
+    pub async fn refresh_platform_with_catalog_and_tasks(
+        pool: &SqlitePool,
+        platform: String,
+        catalog: &ProviderCatalog,
+        paths: &AppPaths,
+        tasks: &ProviderTasks,
+    ) -> Result<Vec<RelayBalanceRefreshOutcome>, AppError> {
+        let credentials = RouteCredentialRepository::list_by_platform(pool, platform.trim()).await?;
         let queued = credentials.into_iter().filter(|credential| {
             credential.kind == "api"
                 && credential.archived_at.is_none()
-                && RelayBalanceConfig::from_config_json(&credential.config_json).is_some()
+                && !serde_json::from_str::<Value>(&credential.config_json).is_ok_and(|cfg|
+                    matches!(resolve_balance(&cfg, &credential.provider, catalog), Ok(BalanceSelection::Off)))
         });
         let outcomes = futures_util::stream::iter(queued.map(|credential| async move {
-            match refresh_credential(pool, credential.clone()).await {
+            match refresh_credential(pool, credential.clone(), catalog, paths, tasks).await {
                 Ok(outcome) => outcome,
                 Err(err) => RelayBalanceRefreshOutcome {
                     credential,
                     updated: false,
-                    source: "error".to_string(),
+                    source: failure_source(&err).to_string(),
                     message: Some(describe_failure(&err)),
                 },
             }
@@ -115,9 +162,24 @@ fn describe_failure(err: &AppError) -> String {
     }
 }
 
+/// Preserve the actionable task category in a batch result without exposing
+/// provider response bodies or secret-bearing details.
+fn failure_source(err: &AppError) -> &str {
+    match err.code() {
+        "provider.grant_required" => "grant_required",
+        "provider.timeout" => "timeout",
+        "provider.no_data" => "no_data",
+        "provider.stale" | "provider.reading_stale" => "stale",
+        _ => "error", // Existing panel and missing-driver failures retain their wire format.
+    }
+}
+
 async fn refresh_credential(
     pool: &SqlitePool,
     credential: RouteCredential,
+    catalog: &ProviderCatalog,
+    paths: &AppPaths,
+    tasks: &ProviderTasks,
 ) -> Result<RelayBalanceRefreshOutcome, AppError> {
     if credential.kind != "api" {
         return Ok(RelayBalanceRefreshOutcome {
@@ -136,62 +198,46 @@ async fn refresh_credential(
             recoverable: true,
         }
     })?;
-    let Some(config) = RelayBalanceConfig::from_config_value(&config_value).map_err(|message| {
-        AppError::Validation {
-            code: "validation.route_relay_balance_config",
-            message,
-            details: Some(credential.id.clone()),
-            recoverable: true,
-        }
-    })?
-    else {
-        return Ok(RelayBalanceRefreshOutcome {
+    let config = match resolve_balance(&config_value, &credential.provider, catalog)? {
+        BalanceSelection::Off => return Ok(RelayBalanceRefreshOutcome {
             credential,
             updated: false,
             source: "skipped".to_string(),
             message: Some("该账号未开启余额查询".to_string()),
-        });
+        }),
+        BalanceSelection::Builtin(config) => config,
+        BalanceSelection::Plugin { driver_id, .. } => {
+            return refresh_plugin_balance(
+                pool,
+                credential,
+                catalog,
+                paths,
+                tasks,
+                config_value,
+                driver_id,
+            )
+            .await;
+        }
+        BalanceSelection::Unavailable { .. } => {
+            return Err(validation_error("provider.balance_unavailable",
+                "该账号的余额驱动不可用，请检查插件安装与启用状态，或手动选择其他查询方式。", None));
+        }
     };
 
     let request = BalanceRequest::from_credential(&credential, &config_value)?;
     let snapshot = fetch_snapshot(&config, &request).await?;
 
-    let previous = RelayBalanceSnapshot::from_config_json(&credential.config_json);
-    let changed = match &previous {
-        Some(previous) => {
-            (
-                previous.remaining,
-                previous.used,
-                previous.limit,
-                previous.unlimited,
-            ) != (
-                snapshot.remaining,
-                snapshot.used,
-                snapshot.limit,
-                snapshot.unlimited,
-            )
-        }
-        None => true,
-    };
-    let next_config =
-        apply_relay_balance_snapshot(&credential.config_json, &snapshot).map_err(|message| {
-            AppError::Validation {
-                code: "validation.route_relay_balance_apply",
-                message,
-                details: Some(credential.id.clone()),
-                recoverable: true,
-            }
-        })?;
-
-    RouteCredentialRepository::update_secret_and_config(
-        pool,
-        &credential.id,
-        &credential.secret_payload_json,
-        &next_config,
-    )
-    .await?;
-
-    let latest = RouteCredentialRepository::get(pool, &credential.id).await?;
+    let previous = read_balance_snapshot(&config_value);
+    let current = BalanceReading::Builtin(snapshot.clone());
+    let changed = previous
+        .as_ref()
+        .is_none_or(|previous| !previous.same_amounts(&current));
+    let latest = RouteCredentialRepository::commit_balance_snapshot(
+        pool, &credential, serde_json::to_value(&snapshot)?, |current, cfg| {
+            config_value["relay_balance"] == cfg["relay_balance"]
+                && BalanceRequest::from_credential(current, cfg).is_ok_and(|now| now == request)
+        },
+    ).await?;
     Ok(RelayBalanceRefreshOutcome {
         credential: latest,
         updated: changed,
@@ -202,7 +248,77 @@ async fn refresh_credential(
     })
 }
 
+async fn refresh_plugin_balance(
+    pool: &SqlitePool,
+    credential: RouteCredential,
+    catalog: &ProviderCatalog,
+    paths: &AppPaths,
+    tasks: &ProviderTasks,
+    config: Value,
+    driver_id: String,
+) -> Result<RelayBalanceRefreshOutcome, AppError> {
+    let feature = catalog
+        .providers
+        .iter()
+        .find(|provider| provider.available && provider.id == credential.provider)
+        .and_then(|provider| {
+            provider.features.iter().find(|feature| {
+                feature.kind == "balance"
+                    && feature.handler.is_some()
+                    && format!("{}:{}", provider.id, feature.id) == driver_id
+                    && feature.drivers.iter().any(|driver| driver == &driver_id)
+            })
+        })
+        .ok_or_else(|| {
+            validation_error(
+                "provider.balance_unavailable",
+                "Selected balance driver is not available.",
+                None,
+            )
+        })?;
+    let scope = TaskScope::load(
+        paths,
+        pool,
+        &credential.id,
+        &feature.id,
+        &format!("balance-{}", uuid::Uuid::new_v4()),
+    )
+    .await?;
+    let output = tasks.run_scoped(&scope).await?;
+    let ProviderOutput::Balance(snapshot) = output else {
+        return Err(validation_error(
+            "provider.output_kind",
+            "Provider returned a non-balance value; nothing was saved.",
+            None,
+        ));
+    };
+    if snapshot.driver_id != driver_id {
+        return Err(validation_error(
+            "provider.output_invalid",
+            "Provider result did not match the selected balance driver.",
+            None,
+        ));
+    }
+
+    let previous = read_balance_snapshot(&config);
+    let reading = BalanceReading::Plugin(snapshot.clone());
+    let changed = previous
+        .as_ref()
+        .is_none_or(|previous| !previous.same_amounts(&reading));
+    let latest = scope
+        .commit_reading_if_current(&credential, serde_json::to_value(&snapshot)?)
+        .await?;
+
+    Ok(RelayBalanceRefreshOutcome {
+        credential: latest,
+        updated: changed,
+        source: driver_id,
+        message: None,
+    })
+}
+
 /// Everything an adapter needs from the account row.
+#[derive(PartialEq)]
 struct BalanceRequest {
     base_url: String,
     api_key: String,
@@ -2138,6 +2254,78 @@ mod tests {
     fn snapshot_of(credential: &RouteCredential) -> RelayBalanceSnapshot {
         RelayBalanceSnapshot::from_config_json(&credential.config_json)
             .expect("snapshot was persisted")
+    }
+
+    #[tokio::test]
+    async fn balance_driver_off_and_missing_send_nothing() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let app = Router::new().fallback(move || async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Json(new_api_usage_body())
+        });
+        let url = format!("http://{}/v1", serve(app).await);
+        let pool = memory_pool().await;
+        for block in [None, Some(json!(null)), Some(json!({"provider":"none"})), Some(json!("none"))] {
+            let row = seed_relay_credential(&pool, &url, block).await;
+            assert_eq!(RouteRelayBalanceService::refresh_one(&pool, row.id).await.unwrap().source, "skipped");
+        }
+        let row = seed_relay_credential(&pool, &url, Some(json!({"driver_id":"gone:relay:wallet","settings":{}}))).await;
+        let err = RouteRelayBalanceService::refresh_one(&pool, row.id).await.unwrap_err();
+        assert_eq!(err.code(), "provider.balance_unavailable");
+        let outcomes = RouteRelayBalanceService::refresh_platform(&pool, "codex".into()).await.unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].source, "error");
+        assert!(outcomes[0].message.as_deref().unwrap().contains("不可用"));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn provider_reading_never_overwrites_an_edit_during_a_request() {
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+        let pool = memory_pool().await;
+        for change in ["off", "key", "driver", "url", "archive", "note"] {
+            let started = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            let (a, b) = (started.clone(), release.clone());
+            let app = Router::new().route("/v1/usage", get(move || async move {
+                a.notify_one();
+                b.notified().await;
+                Json(json!({"mode":"quota_limited","isValid":true,"remaining":7.5,"unit":"USD"}))
+            }));
+            let url = format!("http://{}/v1", serve(app).await);
+            let row = seed_relay_credential(&pool, &url, Some(json!({"provider":"sub2api"}))).await;
+            let (p, id) = (pool.clone(), row.id.clone());
+            let query = tokio::spawn(async move { RouteRelayBalanceService::refresh_one(&p, id).await });
+            tokio::time::timeout(Duration::from_secs(5),started.notified()).await.expect("query started");
+            let mut cfg: Value = serde_json::from_str(&row.config_json).unwrap();
+            let mut secret = row.secret_payload_json;
+            match change {
+                "off" => { cfg.as_object_mut().unwrap().remove("relay_balance"); },
+                "key" => secret = json!({"api_key":"fixture-new"}).to_string(),
+                "driver" => cfg["relay_balance"] = json!({"provider":"new_api"}),
+                "url" => cfg["base_url"] = json!("https://changed.example.test"),
+                "archive" => { sqlx::query("UPDATE route_credentials SET archived_at = '2026-12-13' WHERE id = ?").bind(&row.id).execute(&pool).await.unwrap(); },
+                _ => cfg["note"] = json!("keep it"),
+            }
+            RouteCredentialRepository::update_secret_and_config(&pool,&row.id,&secret,&cfg.to_string()).await.unwrap();
+            release.notify_one();
+            let result = query.await.unwrap();
+            let latest = RouteCredentialRepository::get(&pool,&row.id).await.unwrap();
+            let mut stored: Value = serde_json::from_str(&latest.config_json).unwrap();
+            let snapshot = stored.as_object_mut().unwrap().remove("relay_balance_snapshot");
+            assert_eq!(stored,cfg,"{change}");
+            assert_eq!(latest.secret_payload_json,secret,"{change}");
+            if change == "note" {
+                assert_eq!(result.unwrap().source,"sub2api");
+                assert_eq!(snapshot.unwrap()["remaining"],7.5);
+            } else {
+                assert_eq!(result.unwrap_err().code(),"provider.reading_stale","{change}");
+                assert!(snapshot.is_none(),"{change}");
+            }
+        }
     }
 
     fn new_api_usage_body() -> Value {

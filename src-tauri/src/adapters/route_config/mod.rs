@@ -22,6 +22,8 @@ use crate::{
 };
 use codex::CodexAdapter;
 use deepseek_harness::DeepSeekHarnessAdapter;
+use gemini_env::GeminiEnvAdapter;
+pub(crate) use gemini_env::clear_managed_values as clear_gemini_env_values;
 use hermes::HermesAdapter;
 use json_agent::JsonAgentAdapter;
 use openclaw::OpenClawAdapter;
@@ -137,6 +139,8 @@ pub struct ClientTargetDescriptor {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClaudeEnvPlan {
+    /// Native request aliases, not the upstream catalog used by third-party clients.
+    pub model_picker_models: Vec<String>,
     pub auto_compact_window: Option<u32>,
     pub subagent_model: Option<String>,
     /// Model for requests that don't land on one of the four `/model` roles.
@@ -205,9 +209,18 @@ pub trait TargetAdapter: Send + Sync {
     fn visible_in_setup(&self) -> bool {
         true
     }
-    /// Dialect used when this target is selected for direct mode.
+    /// Actual API wire dialect accepted by this config, independent of the
+    /// gateway pool identity. Official logins still target only native clients.
     fn direct_api_interface_format(&self) -> &'static str {
-        ""
+        match self.platform() {
+            PlatformId::Codex => "openai-responses",
+            PlatformId::Claude => "anthropic",
+            PlatformId::Gemini => "gemini",
+            PlatformId::Grok
+            | PlatformId::OpenCode
+            | PlatformId::OpenClaw
+            | PlatformId::Hermes => "openai",
+        }
     }
     fn platform(&self) -> PlatformId;
     fn resolve_path(&self, home: &Path) -> PathBuf;
@@ -236,10 +249,11 @@ impl TargetAdapterRegistry {
                 Arc::new(third_party_agents::PiAdapter),
                 Arc::new(third_party_agents::KimiCodeAdapter),
                 Arc::new(third_party_agents::MiniMaxAgentAdapter),
-                Arc::new(agy::AgyAdapter),
-                Arc::new(agy::AgyLauncherAdapter),
                 Arc::new(JsonAgentAdapter::claude()),
                 Arc::new(JsonAgentAdapter::gemini()),
+                Arc::new(GeminiEnvAdapter),
+                Arc::new(agy::AgyAdapter),
+                Arc::new(agy::AgyLauncherAdapter),
                 Arc::new(JsonAgentAdapter::grok()),
                 Arc::new(ZCodeAdapter::codex()),
                 Arc::new(ZCodeAdapter::claude()),
@@ -616,6 +630,7 @@ api_key = "legacy-key"
 
         let with_alias = RouteConfigInput {
             claude_env: ClaudeEnvPlan {
+                model_picker_models: Vec::new(),
                 auto_compact_window: None,
                 subagent_model: Some("claude-subagent".to_string()),
                 fallback_model: None,
@@ -752,6 +767,7 @@ api_key = "legacy-key"
         let registry = TargetAdapterRegistry::new();
         let with_alias = RouteConfigInput {
             claude_env: ClaudeEnvPlan {
+                model_picker_models: Vec::new(),
                 auto_compact_window: None,
                 subagent_model: Some("claude-subagent".to_string()),
                 fallback_model: None,

@@ -17,7 +17,7 @@ export type ModelPriceRow = {
 
 type ProxyModel = { id: string; [key: string]: unknown };
 
-function canonicalModelId(model: string): string {
+export function canonicalModelId(model: string): string {
   return model.trim().split("/").pop()?.trim() ?? "";
 }
 

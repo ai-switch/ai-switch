@@ -526,9 +526,35 @@ async fn database_failure_restores_files_and_leaves_no_active_binding() {
 }
 
 #[test]
+fn gemini_identity_requires_a_matching_nonempty_native_or_account_token() {
+    assert!(!same_gemini_account(&json!({}), &json!({})));
+    assert!(same_gemini_account(
+        &json!({"refresh_token":"same-refresh"}),
+        &json!({"refresh_token":"same-refresh"})
+    ));
+    assert!(!same_gemini_account(
+        &json!({"refresh_token":"native-account"}),
+        &json!({"refresh_token":"saved-account"})
+    ));
+}
+
+#[test]
 fn an_existing_empty_auth_file_is_restored_as_a_file() {
+    let row = Record {
+        client_key: "codex".into(),
+        credential_id: "credential".into(),
+        platform: "codex".into(),
+        credential_kind: "official".into(),
+        config_path: String::new(),
+        auth_location: String::new(),
+        config_fingerprint: String::new(),
+        config_backup_path: None,
+        auth_backup_path: None,
+        auth_slot: None,
+        updated_at: String::new(),
+    };
     assert_eq!(
-        restore_auth("codex", Some(br#"{"OPENAI_API_KEY":"test"}"#), Some(b"{}")).unwrap(),
+        restore_auth(&row, Some(br#"{"OPENAI_API_KEY":"test"}"#), Some(b"{}")).unwrap(),
         Some(b"{}".to_vec())
     );
 }
@@ -709,4 +735,749 @@ async fn review_waiting_request_reloads_latest_credential() {
     drop(guard);
     let updated = task.await.unwrap().unwrap();
     assert!(updated.secret_payload_json.contains("new-valid-token"));
+}
+
+async fn direct_target_account(
+    pool: &SqlitePool,
+    platform: &str,
+    kind: &str,
+    provider: &str,
+    interface_format: &str,
+) -> String {
+    let credential = RouteCredentialRepository::create(
+        pool,
+        platform,
+        kind,
+        "direct target fixture",
+        None,
+        "ok",
+        None,
+        r#"{"api_key":"target-key","access_token":"access","refresh_token":"refresh","id_token":"id","account_id":"account"}"#,
+        &json!({"base_url":"https://upstream.example/v1","interface_format":interface_format,"model_mappings":[{"from":"alias","to":"native-model"}]}).to_string(),
+        "{}",
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE route_credentials SET provider = ? WHERE id = ?")
+        .bind(provider)
+        .bind(&credential.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    credential.id
+}
+
+#[tokio::test]
+async fn direct_mode_targets_are_bound_to_real_clients_and_protocols() {
+    let (root, paths, pool, runtime) = fixture().await;
+    for (provider, client, platform) in [
+        ("openai", "codex", "codex"),
+        ("claude", "claude_code", "claude"),
+        ("gemini", "gemini_cli", "gemini"),
+        ("grok", "grok", "grok"),
+    ] {
+        let targets = crate::services::direct_mode_targets::targets_for("official", provider, "{}");
+        assert_eq!(targets.len(), 1, "{provider}");
+        assert_eq!((targets[0].client_key.as_str(), targets[0].platform.as_str()), (client, platform));
+    }
+    let id = direct_target_account(&pool, "codex", "api", "custom", "openai").await;
+    let status = DirectModeService::enable_for_home_target(
+        &paths, &pool, &runtime, root.path(), &id, "opencode", "opencode",
+    ).await.unwrap();
+    assert_eq!(status.platform, "opencode");
+    assert!(!status.restart_required);
+    let pi = DirectModeService::enable_for_home_target(
+        &paths, &pool, &runtime, root.path(), &id, "pi", "codex",
+    ).await.unwrap();
+    assert_eq!(pi.client_key, "pi");
+    assert_eq!(pi.platform, "codex");
+}
+
+#[tokio::test]
+async fn direct_mode_migration_supports_scoped_slots() {
+    let (_root, _paths, pool, _) = fixture().await;
+    let result: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('client_direct_modes') WHERE name = 'auth_slot'"
+    ).fetch_optional(&pool).await.unwrap();
+    assert_eq!(result.as_deref(), Some("auth_slot"));
+}
+
+#[tokio::test]
+async fn targets_map_official_accounts_to_their_native_clients() {
+    let (_, _, pool, _) = fixture().await;
+    for (provider, client, platform) in [
+        ("openai", "codex", "codex"),
+        ("claude", "claude_code", "claude"),
+        ("gemini", "gemini_cli", "gemini"),
+        ("grok", "grok", "grok"),
+    ] {
+        let id =
+            direct_target_account(&pool, "codex", "official", provider, "openai-responses").await;
+        let targets = DirectModeService::targets(&pool, &id).await.unwrap();
+        assert_eq!(
+            targets.len(),
+            1,
+            "official {provider} must not be offered to other clients"
+        );
+        assert_eq!(targets[0].client_key, client);
+        assert_eq!(targets[0].platform, platform);
+    }
+}
+
+#[tokio::test]
+async fn targets_list_registered_clients_by_api_wire_dialect() {
+    let (_, _, pool, _) = fixture().await;
+    let cases = [
+        ("openai-responses", "codex", &["codex", "zcode"][..]),
+        ("anthropic", "claude_code", &["claude_code", "zcode"][..]),
+        ("gemini", "gemini_cli", &["gemini_cli", "agy"][..]),
+        (
+            "openai",
+            "opencode",
+            &["grok", "opencode", "openclaw", "hermes", "pi", "kimi_code", "minimax_agent"][..],
+        ),
+    ];
+    for (dialect, expected_first, expected_subset) in cases {
+        let id = direct_target_account(&pool, "codex", "api", "custom", dialect).await;
+        let targets = DirectModeService::targets(&pool, &id).await.unwrap();
+        let keys = targets
+            .iter()
+            .map(|target| target.client_key.as_str())
+            .collect::<Vec<_>>();
+        assert!(keys.contains(&expected_first), "{dialect}: {keys:?}");
+        for expected in expected_subset {
+            assert!(
+                keys.contains(expected),
+                "{dialect} should include {expected}: {keys:?}"
+            );
+        }
+        assert!(
+            !keys.contains(&"gemini_cli_env") && !keys.contains(&"agy_launcher"),
+            "companion files are not selectable targets"
+        );
+        if dialect == "gemini" {
+            assert_eq!(
+                keys,
+                ["gemini_cli", "agy"],
+                "companion files must not become separate clients"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_only_clients_are_not_offered_for_responses_accounts() {
+    let (_, _, pool, _) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "openai-responses").await;
+    let targets = DirectModeService::targets(&pool, &id).await.unwrap();
+    for key in ["pi", "kimi_code", "minimax_agent"] {
+        assert!(
+            !targets.iter().any(|target| target.client_key == key),
+            "Chat Completions client {key} cannot consume Responses accounts"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chat_only_clients_write_chat_accounts_and_reject_responses_before_writing() {
+    for (client, relative_path) in [
+        ("pi", ".pi/agent/models.json"),
+        ("kimi_code", ".kimi/config.toml"),
+        ("minimax_agent", ".mini-agent/config/config.yaml"),
+    ] {
+        let (root, paths, pool, runtime) = fixture().await;
+        let responses =
+            direct_target_account(&pool, "codex", "api", "custom", "openai-responses").await;
+        DirectModeService::enable_for_home_target(
+            &paths,
+            &pool,
+            &runtime,
+            root.path(),
+            &responses,
+            client,
+            "codex",
+        )
+        .await
+        .expect_err("Responses credentials must be rejected before writing Chat configs");
+        let path = root.path().join(relative_path);
+        assert!(!path.exists(), "rejected {client} write created a config file");
+        assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+
+        let chat = direct_target_account(&pool, "codex", "api", "custom", "openai").await;
+        DirectModeService::enable_for_home_target(
+            &paths,
+            &pool,
+            &runtime,
+            root.path(),
+            &chat,
+            client,
+            "codex",
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{client} must accept Chat credentials: {error:?}"));
+        let config = std::fs::read_to_string(&path).unwrap();
+        assert!(config.contains("https://upstream.example/v1"), "{client}");
+        assert!(config.contains("target-key"), "{client}");
+        assert!(config.contains("native-model"), "{client}");
+        assert!(
+            !config.contains("alias"),
+            "direct writes need upstream model IDs, not gateway aliases"
+        );
+        let statuses = DirectModeService::statuses(&pool).await.unwrap();
+        assert_eq!(statuses.len(), 1, "{client}");
+        assert_eq!(statuses[0].status, "active", "{client}");
+    }
+}
+
+#[tokio::test]
+async fn targets_reject_unknown_providers_and_api_dialects() {
+    let (_, _, pool, _) = fixture().await;
+    let unknown_official = direct_target_account(
+        &pool,
+        "codex",
+        "official",
+        "unmapped-vendor",
+        "openai-responses",
+    )
+    .await;
+    let unknown_api = direct_target_account(&pool, "codex", "api", "custom", "unrecognized").await;
+    assert!(
+        DirectModeService::targets(&pool, &unknown_official)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        DirectModeService::targets(&pool, &unknown_api)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn official_gemini_credentials_are_injected_and_route_files_are_restored_as_a_group() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "official", "gemini", "openai-responses").await;
+    let secret = json!({"access_token":"gemini-access","refresh_token":"gemini-refresh"});
+    let config = json!({"expired":"2099-01-01T00:00:00Z","raw":{
+        "access_token":"gemini-access","refresh_token":"gemini-refresh",
+        "token_type":"Bearer","scope":"https://www.googleapis.com/auth/generative-language",
+        "expiry_date":4070908800000i64
+    }});
+    RouteCredentialRepository::update_secret_and_config(
+        &pool,
+        &id,
+        &secret.to_string(),
+        &config.to_string(),
+    )
+    .await
+    .unwrap();
+    std::fs::create_dir_all(root.path().join(".gemini")).unwrap();
+    std::fs::write(root.path().join(".gemini/settings.json"),
+        r#"{"security":{"auth":{"selectedType":"gemini-api-key"}},"env":{"GEMINI_API_KEY":"old","OTHER":"keep"},"aiSwitch":{"routeProxy":{"enabled":true}}}"#)
+        .unwrap();
+    std::fs::write(root.path().join(".gemini/.env"),
+        "# user comment\nOTHER=keep\nGEMINI_API_KEY=route-key\nGOOGLE_GEMINI_BASE_URL=http://127.0.0.1:19527\n")
+        .unwrap();
+
+    DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "gemini_cli",
+        "gemini",
+    )
+    .await
+    .expect("official Gemini account should target the Gemini CLI");
+
+    let auth: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.path().join(".gemini/oauth_creds.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(auth["access_token"], "gemini-access");
+    assert_eq!(auth["refresh_token"], "gemini-refresh");
+    assert_eq!(auth["expiry_date"], 4070908800000i64);
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(".gemini/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        settings["security"]["auth"]["selectedType"],
+        "oauth-personal"
+    );
+    assert_eq!(settings["env"]["OTHER"], "keep");
+    assert!(settings["env"].get("GEMINI_API_KEY").is_none());
+    assert!(settings["aiSwitch"].get("routeProxy").is_none());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(".gemini/.env")).unwrap(),
+        "# user comment\nOTHER=keep\n"
+    );
+    assert_eq!(
+        DirectModeService::statuses(&pool).await.unwrap()[0].status,
+        "active"
+    );
+
+    let registry = TargetAdapterRegistry::new();
+    let input = RouteConfigInput {
+        base_url: "http://127.0.0.1:19527".into(),
+        route_proxy_key: "route-gemini-key".into(),
+        route_proxy_key_aliases: vec![],
+        claude_env: Default::default(),
+        client_models: vec![],
+        codex_keep_login_state: false,
+        codex_default_model: None,
+    };
+    let requests = ["gemini_cli", "gemini_cli_env"]
+        .into_iter()
+        .map(|target_key| ConfigWriteRequest {
+            adapter: registry.by_target_key(target_key).unwrap(),
+            home: root.path().to_path_buf(),
+            path_context: RouteConfigPathContext::default(),
+            input: input.clone(),
+        })
+        .collect();
+    DirectModeService::write_route_group(&paths, &pool, &runtime, requests, false)
+        .await
+        .unwrap();
+    let route_env = std::fs::read_to_string(root.path().join(".gemini/.env")).unwrap();
+    assert!(route_env.contains("route-gemini-key"));
+    assert!(route_env.contains("OTHER=keep"));
+    assert!(!root.path().join(".gemini/oauth_creds.json").exists());
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn api_account_can_write_direct_credentials_through_an_alternate_registered_adapter() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "openai").await;
+    sqlx::query("UPDATE route_credentials SET secret_payload_json = ? WHERE id = ?")
+        .bind(r#"{"api_key":"direct-api-key"}"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "opencode",
+        "opencode",
+    )
+    .await
+    .expect("OpenCode is registered as an OpenAI-compatible direct target");
+
+    let path = root.path().join(".config/opencode/opencode.json");
+    let config = std::fs::read_to_string(path).unwrap();
+    assert!(config.contains("https://upstream.example/v1"));
+    assert!(config.contains("direct-api-key"));
+    assert!(config.contains("native-model"));
+    assert_eq!(
+        DirectModeService::statuses(&pool).await.unwrap()[0].status,
+        "active"
+    );
+}
+
+#[tokio::test]
+async fn gemini_direct_config_and_env_are_validated_before_either_file_is_written() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "gemini").await;
+    sqlx::query("UPDATE route_credentials SET secret_payload_json = ? WHERE id = ?")
+        .bind(r#"{"api_key":"gemini-direct-key"}"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(root.path().join(".gemini")).unwrap();
+    std::fs::write(root.path().join(".gemini/.env"), "not an assignment\n").unwrap();
+
+    let error = DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "gemini_cli",
+        "gemini",
+    )
+    .await
+    .expect_err("malformed companion env must reject the grouped direct write");
+    assert!(matches!(error, crate::error::AppError::Validation { .. }));
+    assert!(!root.path().join(".gemini/settings.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(".gemini/.env")).unwrap(),
+        "not an assignment\n"
+    );
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn returning_an_alternate_api_client_to_route_preserves_unrelated_settings() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "openai").await;
+    sqlx::query("UPDATE route_credentials SET secret_payload_json = ? WHERE id = ?")
+        .bind(r#"{"api_key":"direct-api-key"}"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let client_path = root.path().join(".config/opencode/opencode.json");
+    std::fs::create_dir_all(client_path.parent().unwrap()).unwrap();
+    std::fs::write(&client_path, r#"{"userSetting":"keep"}"#).unwrap();
+    DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "opencode",
+        "opencode",
+    )
+    .await
+    .unwrap();
+
+    let adapter = TargetAdapterRegistry::new()
+        .by_client_and_platform("opencode", PlatformId::OpenCode)
+        .unwrap();
+    let request = ConfigWriteRequest {
+        adapter,
+        home: root.path().to_path_buf(),
+        path_context: RouteConfigPathContext::default(),
+        input: RouteConfigInput {
+            base_url: "http://127.0.0.1:19527".into(),
+            route_proxy_key: "route-key".into(),
+            route_proxy_key_aliases: vec![],
+            claude_env: Default::default(),
+            client_models: vec![ClientModel {
+                id: "routed-model".into(),
+                context_window: 128_000,
+                max_output_tokens: 8_192,
+                reasoning_levels: vec![],
+                supports_image_input: false,
+            }],
+            codex_keep_login_state: false,
+            codex_default_model: None,
+        },
+    };
+    DirectModeService::write_route(&paths, &pool, &runtime, request, false)
+        .await
+        .unwrap();
+
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(client_path).unwrap()).unwrap();
+    assert_eq!(config["userSetting"], "keep");
+    let rendered = config.to_string();
+    assert!(rendered.contains("127.0.0.1:19527"));
+    assert!(rendered.contains("route-key"));
+    assert!(!rendered.contains("direct-api-key"));
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn enable_rejects_a_target_that_does_not_match_the_account_protocol_before_writing() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "openai-responses").await;
+    let error = DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "claude_code",
+        "claude",
+    )
+    .await
+    .expect_err("Claude Code cannot receive an OpenAI Responses credential");
+    assert!(matches!(
+        error,
+        crate::error::AppError::Validation {
+            code: "direct_mode.target_invalid",
+            ..
+        }
+    ));
+    assert!(!root.path().join(".codex/config.toml").exists());
+    assert!(!root.path().join(".claude/settings.json").exists());
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn official_grok_credentials_are_written_to_the_native_scoped_auth_store() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "official", "grok", "openai-responses").await;
+    let secret = json!({
+        "access_token":"grok-access",
+        "refresh_token":"grok-refresh",
+        "account_id":"grok-user",
+        "email":"grok@example.test"
+    });
+    let config = json!({
+        "client_id":"grok-client-id",
+        "expired":"2099-01-01T00:00:00Z",
+        "principal_type":"Team",
+        "principal_id":"team-1",
+        "interface_format":"openai-responses",
+        "model_mappings":[{"from":"alias","to":"native-model"}]
+    });
+    RouteCredentialRepository::update_secret_and_config(
+        &pool,
+        &id,
+        &secret.to_string(),
+        &config.to_string(),
+    )
+    .await
+    .unwrap();
+    std::fs::create_dir_all(root.path().join(".grok")).unwrap();
+    std::fs::write(
+        root.path().join(".grok/settings.json"),
+        r#"{"env":{"XAI_API_KEY":"route","EDITOR":"vim"},"userPreference":true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(".grok/auth.json"),
+        r#"{"other-scope":{"key":"preserve","auth_mode":"api_key"}}"#,
+    )
+    .unwrap();
+
+    DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "grok",
+        "grok",
+    )
+    .await
+    .unwrap();
+
+    let auth: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(".grok/auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        auth["https://auth.x.ai::grok-client-id"]["key"],
+        "grok-access"
+    );
+    assert_eq!(
+        auth["https://auth.x.ai::grok-client-id"]["refresh_token"],
+        "grok-refresh"
+    );
+    assert_eq!(auth["other-scope"]["key"], "preserve");
+    let settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(".grok/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings["env"]["EDITOR"], "vim");
+    assert!(settings["env"].get("XAI_API_KEY").is_none());
+    assert_eq!(
+        DirectModeService::statuses(&pool).await.unwrap()[0].status,
+        "active"
+    );
+
+    let request = ConfigWriteRequest {
+        adapter: TargetAdapterRegistry::new()
+            .by_client_and_platform("grok", PlatformId::Grok)
+            .unwrap(),
+        home: root.path().to_path_buf(),
+        path_context: RouteConfigPathContext::default(),
+        input: RouteConfigInput {
+            base_url: "http://127.0.0.1:19527".into(),
+            route_proxy_key: "route-grok-key".into(),
+            route_proxy_key_aliases: vec![],
+            claude_env: Default::default(),
+            client_models: vec![],
+            codex_keep_login_state: false,
+            codex_default_model: None,
+        },
+    };
+    DirectModeService::write_route(&paths, &pool, &runtime, request, false)
+        .await
+        .unwrap();
+    let restored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(".grok/auth.json")).unwrap())
+            .unwrap();
+    assert_eq!(restored["other-scope"]["key"], "preserve");
+    assert!(restored.get("https://auth.x.ai::grok-client-id").is_none());
+    let route_config = std::fs::read_to_string(root.path().join(".grok/settings.json")).unwrap();
+    assert!(route_config.contains("route-grok-key"));
+    assert!(!route_config.contains("grok-access"));
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn api_handover_preserves_official_auth_restore_point() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let official = direct_target_account(&pool, "codex", "official", "gemini", "openai-responses").await;
+    let official_secret = json!({"access_token":"gemini-access","refresh_token":"gemini-refresh"});
+    let official_config = json!({"expired":"2099-01-01T00:00:00Z","raw":{
+        "access_token":"gemini-access","refresh_token":"gemini-refresh",
+        "token_type":"Bearer","scope":"https://www.googleapis.com/auth/generative-language",
+        "expiry_date":4070908800000i64
+    }});
+    RouteCredentialRepository::update_secret_and_config(
+        &pool, &official, &official_secret.to_string(), &official_config.to_string(),
+    ).await.unwrap();
+    std::fs::create_dir_all(root.path().join(".gemini")).unwrap();
+    let original_auth = br#"{"refresh_token":"preexisting-native-session"}"#;
+    let auth_path = root.path().join(".gemini/oauth_creds.json");
+    std::fs::write(&auth_path, original_auth).unwrap();
+    std::fs::write(root.path().join(".gemini/settings.json"), "{}").unwrap();
+    std::fs::write(root.path().join(".gemini/.env"), "OTHER=keep\n").unwrap();
+    DirectModeService::enable_for_home_target(
+        &paths, &pool, &runtime, root.path(), &official, "gemini_cli", "gemini",
+    ).await.unwrap();
+
+    let api = direct_target_account(&pool, "codex", "api", "custom", "gemini").await;
+    sqlx::query("UPDATE route_credentials SET secret_payload_json = ? WHERE id = ?")
+        .bind(r#"{"api_key":"gemini-upstream-key"}"#)
+        .bind(&api)
+        .execute(&pool).await.unwrap();
+    DirectModeService::enable_for_home_target(
+        &paths, &pool, &runtime, root.path(), &api, "gemini_cli", "gemini",
+    ).await.unwrap();
+    let switched = record(&pool, "gemini_cli").await.unwrap().unwrap();
+    assert!(switched.auth_backup_path.is_some(), "the original auth backup must survive an API handover");
+    assert_ne!(switched.auth_location, serde_json::to_string(&Location::no_auth()).unwrap());
+
+    let registry = TargetAdapterRegistry::new();
+    let input = RouteConfigInput {
+        base_url: "http://127.0.0.1:19527".into(),
+        route_proxy_key: "route-gemini-key".into(),
+        route_proxy_key_aliases: vec![],
+        claude_env: Default::default(),
+        client_models: vec![],
+        codex_keep_login_state: false,
+        codex_default_model: None,
+    };
+    let requests = ["gemini_cli", "gemini_cli_env"].into_iter().map(|target_key| ConfigWriteRequest {
+        adapter: registry.by_target_key(target_key).unwrap(),
+        home: root.path().to_path_buf(),
+        path_context: RouteConfigPathContext::default(),
+        input: input.clone(),
+    }).collect();
+    DirectModeService::write_route_group(&paths, &pool, &runtime, requests, false).await.unwrap();
+    let restored_auth: Value = serde_json::from_slice(&std::fs::read(&auth_path).unwrap()).unwrap();
+    assert_eq!(restored_auth["refresh_token"], "preexisting-native-session");
+}
+
+#[tokio::test]
+async fn gemini_api_direct_write_and_route_return_cover_settings_and_env_together() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "gemini").await;
+    sqlx::query("UPDATE route_credentials SET secret_payload_json = ? WHERE id = ?")
+        .bind(r#"{"api_key":"gemini-upstream-key"}"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(root.path().join(".gemini")).unwrap();
+    std::fs::write(
+        root.path().join(".gemini/settings.json"),
+        r#"{"userSetting":"keep","env":{"OTHER":"preserve"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(".gemini/.env"),
+        "# user comment\nOTHER=keep\n",
+    )
+    .unwrap();
+
+    DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "gemini_cli",
+        "gemini",
+    )
+    .await
+    .unwrap();
+    let direct_settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(".gemini/settings.json")).unwrap())
+            .unwrap();
+    let direct_env = std::fs::read_to_string(root.path().join(".gemini/.env")).unwrap();
+    assert_eq!(
+        direct_settings["security"]["auth"]["selectedType"],
+        "gemini-api-key"
+    );
+    assert_eq!(direct_settings["userSetting"], "keep");
+    assert!(direct_env.contains("gemini-upstream-key"));
+    assert!(direct_env.contains("OTHER=keep"));
+
+    let registry = TargetAdapterRegistry::new();
+    let input = RouteConfigInput {
+        base_url: "http://127.0.0.1:19527".into(),
+        route_proxy_key: "route-gemini-key".into(),
+        route_proxy_key_aliases: vec![],
+        claude_env: Default::default(),
+        client_models: vec![],
+        codex_keep_login_state: false,
+        codex_default_model: None,
+    };
+    let requests = ["gemini_cli", "gemini_cli_env"]
+        .into_iter()
+        .map(|target_key| ConfigWriteRequest {
+            adapter: registry.by_target_key(target_key).unwrap(),
+            home: root.path().to_path_buf(),
+            path_context: RouteConfigPathContext::default(),
+            input: input.clone(),
+        })
+        .collect();
+    DirectModeService::write_route_group(&paths, &pool, &runtime, requests, false)
+        .await
+        .unwrap();
+    let route_env = std::fs::read_to_string(root.path().join(".gemini/.env")).unwrap();
+    assert!(route_env.contains("route-gemini-key"));
+    assert!(!route_env.contains("gemini-upstream-key"));
+    assert!(route_env.contains("OTHER=keep"));
+    let route_settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(".gemini/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(route_settings["userSetting"], "keep");
+    assert_eq!(
+        route_settings["security"]["auth"]["selectedType"],
+        "gemini-api-key"
+    );
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn gemini_companion_write_failure_rolls_back_primary_settings() {
+    let (root, paths, pool, runtime) = fixture().await;
+    let id = direct_target_account(&pool, "codex", "api", "custom", "gemini").await;
+    sqlx::query("UPDATE route_credentials SET secret_payload_json = ? WHERE id = ?")
+        .bind(r#"{"api_key":"gemini-upstream-key"}"#)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    std::fs::create_dir_all(root.path().join(".gemini")).unwrap();
+    let settings_path = root.path().join(".gemini/settings.json");
+    let env_path = root.path().join(".gemini/.env");
+    let original_settings =
+        br#"{"userSetting":"preserve","security":{"auth":{"selectedType":"oauth-personal"}}}"#;
+    let original_env = b"# preserve\nOTHER=keep\n";
+    std::fs::write(&settings_path, original_settings).unwrap();
+    std::fs::write(&env_path, original_env).unwrap();
+    sqlx::query("CREATE TRIGGER fail_direct_mode_insert BEFORE INSERT ON client_direct_modes BEGIN SELECT RAISE(ABORT, 'injected persistence failure'); END")
+        .execute(&pool).await.unwrap();
+
+    let error = DirectModeService::enable_for_home_target(
+        &paths,
+        &pool,
+        &runtime,
+        root.path(),
+        &id,
+        "gemini_cli",
+        "gemini",
+    )
+    .await
+    .expect_err("database failure after both writes should roll back both Gemini files");
+    assert!(matches!(error, crate::error::AppError::Validation { .. }));
+    assert_eq!(std::fs::read(&settings_path).unwrap(), original_settings);
+    assert_eq!(std::fs::read(&env_path).unwrap(), original_env);
+    assert!(DirectModeService::statuses(&pool).await.unwrap().is_empty());
 }

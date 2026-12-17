@@ -2,12 +2,10 @@ import { updateSettings } from "../lib/api/settingsUpdates";
 ﻿import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, HelpCircle, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { CursorManualSetup } from "../components/accounts/CursorManualSetup";
 import { EndpointRow } from "../components/accounts/EndpointRow";
-import { AgentSetupPanel, defaultAgentSetupItems } from "../components/accounts/AgentSetupPanel";
-import { GeminiClientsPanel } from "../components/accounts/GeminiClientsPanel";
 import { ClaudeSlotSettingsDialog } from "../components/accounts/ClaudeSlotSettingsDialog";
 import {
-  configureGeminiClient,
   getClaudeSlotPlan,
   getCodexLoginState,
   getClientDirectModes,
@@ -456,7 +454,6 @@ export function ClientSetupScreen({
   const [writeError, setWriteError] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<ConfigWriteOutcome[]>([]);
   const [codexDefaultModel, setCodexDefaultModel] = useState<string | null>(null);
-  const [cursorModel, setCursorModel] = useState("");
   const [traeModel, setTraeModel] = useState("");
 
   // 深链：外部入口指定客户端时，只应用一次，之后由用户自由切换。
@@ -545,11 +542,11 @@ export function ClientSetupScreen({
     () => poolImageModelsOf(allCredentialsQuery.data ?? []),
     [allCredentialsQuery.data],
   );
-  const cursorModelsQuery = useQuery({
+  const configModelsQuery = useQuery({
     queryKey: ["route-proxy-models", DEFAULT_AGENT_PLATFORM],
     queryFn: () => listRouteProxyModels(DEFAULT_AGENT_PLATFORM),
   });
-  const cursorModels = cursorModelsQuery.data?.map((model) => model.id) ?? [];
+  const configModels = configModelsQuery.data?.map((model) => model.id) ?? [];
   const claudeSlotPlanQuery = useQuery({
     queryKey: ["claude-slot-plan", routePoolQuery.data?.model_mode ?? "precise"],
     queryFn: getClaudeSlotPlan,
@@ -557,6 +554,10 @@ export function ClientSetupScreen({
   });
 
   const clients = clientsQuery.data ?? [];
+  const clientByClientKey = useMemo(
+    () => new Map(clients.map((client) => [client.client_key, client])),
+    [clients],
+  );
   // Login diagnostics belong beside the write option. A failed probe must not
   // block configuration writes; the backend still validates the actual login.
   const codexLoginQuery = useQuery({
@@ -1007,13 +1008,13 @@ export function ClientSetupScreen({
                       value={codexDefaultModel ?? ""}
                     >
                       <option value="">不覆盖（沿用当前配置）</option>
-                      {cursorModelsQuery.isPending ? (
+                      {configModelsQuery.isPending ? (
                         <option disabled value="__loading">正在加载可用模型…</option>
                       ) : null}
-                      {cursorModels.map((model) => (
+                      {configModels.map((model) => (
                         <option key={model} value={model}>{model}</option>
                       ))}
-                      {codexDefaultModel !== null && !cursorModels.includes(codexDefaultModel) ? (
+                      {codexDefaultModel !== null && !configModels.includes(codexDefaultModel) ? (
                         <option disabled value={codexDefaultModel}>
                           {codexDefaultModel}（已不可用，请重新选择）
                         </option>
@@ -1169,7 +1170,7 @@ export function ClientSetupScreen({
                   <div className="flex flex-wrap items-center gap-2 border-t border-stone-200 pt-2">
                     <span className="text-[11px] font-semibold text-stone-500">还原原生配置：</span>
                     {selected.map((clientKey) => {
-                      const targetKey = clientByTargetKey.get(clientKey)?.target_key;
+                      const targetKey = clientByClientKey.get(clientKey)?.target_key;
                       if (!targetKey) return null;
                       return (
                         <button
@@ -1180,7 +1181,7 @@ export function ClientSetupScreen({
                           onClick={() => restoreNativeMutation.mutate(targetKey)}
                           type="button"
                         >
-                          {clientByTargetKey.get(clientKey)?.display_name ?? clientKey}
+                          {clientByClientKey.get(clientKey)?.display_name ?? clientKey}
                         </button>
                       );
                     })}
@@ -1246,20 +1247,6 @@ export function ClientSetupScreen({
               ) : null}
             </section>
 
-            <AgentSetupPanel
-              items={defaultAgentSetupItems()}
-              onConfigure={(item) => setFocusClientKey(item.targetKey ?? item.key)}
-            />
-            <GeminiClientsPanel
-              clientTagKey=""
-              gatewayUrl={httpEndpoint ?? ""}
-              onWrite={async () => {
-                const key = routeProxyKeyQuery.data;
-                if (!key) throw new Error("网关尚未就绪，无法写入 Gemini CLI 配置。");
-                await configureGeminiClient(httpEndpoint ?? "", key);
-              }}
-            />
-
             <details className="mt-3 rounded-xl border border-stone-200 bg-white px-4 py-3" ref={manualParamsRef}>
               <summary className="cursor-pointer text-[12px] font-semibold text-stone-700">手动接入参数</summary>
               <div className="mt-3 grid gap-2.5">
@@ -1289,9 +1276,9 @@ export function ClientSetupScreen({
                       aria-label="Trae 模型（手动选择）"
                       id="trae-model-picker"
                       onChange={(event) => setTraeModel(event.target.value)}
-                      value={traeModel || cursorModels[0] || ""}
+                      value={traeModel || configModels[0] || ""}
                     >
-                      {cursorModels.length ? cursorModels.map((model) => <option key={model} value={model}>{model}</option>) : (
+                      {configModels.length ? configModels.map((model) => <option key={model} value={model}>{model}</option>) : (
                         <option value="">网关暂未返回可选模型</option>
                       )}
                     </select>
@@ -1301,45 +1288,11 @@ export function ClientSetupScreen({
               </div>
             </details>
 
-            <section
-              aria-labelledby="cursor-manual-setup-title"
-              className="mt-3 rounded-xl border border-stone-200 bg-white px-4 py-3"
-            >
-              <div>
-                <h2 className="text-[12px] font-semibold text-stone-800" id="cursor-manual-setup-title">
-                  Cursor IDE（手动配置）
-                </h2>
-                <p className="mt-1 text-[11px] leading-5 text-stone-500">
-                  在 Cursor 的 Settings &gt; Models 中手动填写 OpenAI-compatible 参数。不会写入 Cursor 的本地设置，也不会把复制参数标记为已配置。
-                </p>
-              </div>
-              <div className="mt-3 grid gap-2.5">
-                <EndpointRow label="Cursor Base URL" value={httpEndpoint} />
-                {httpsEndpoint ? <EndpointRow label="Cursor HTTPS Base URL" value={httpsEndpoint} /> : null}
-                <EndpointRow
-                  label="Cursor API Key"
-                  secret
-                  value={routeServiceReady ? routeProxyKeyQuery.data ?? null : null}
-                />
-                <label className="grid gap-1 text-[11px] font-semibold text-stone-600" htmlFor="cursor-model-picker">
-                  Cursor 模型（手动选择）
-                  <select
-                    className="h-8 rounded-md border border-stone-200 bg-white px-2.5 font-mono text-[11px] font-normal text-stone-800 outline-none focus:border-blue-400"
-                    aria-label="Cursor 模型"
-                    id="cursor-model-picker"
-                    onChange={(event) => setCursorModel(event.target.value)}
-                    value={cursorModel || cursorModels[0] || ""}
-                  >
-                    {cursorModels.length ? cursorModels.map((model) => <option key={model} value={model}>{model}</option>) : (
-                      <option value="">网关暂未返回可选模型</option>
-                    )}
-                  </select>
-                </label>
-                <p className="text-[11px] leading-5 text-stone-500">
-                  远程 Cursor 或非本机运行环境无法访问 127.0.0.1；HTTPS 连接需要在客户端信任本地根证书。模型选择仅供手动填写，不会修改 Cursor 设置。
-                </p>
-              </div>
-            </section>
+            <CursorManualSetup
+              httpEndpoint={httpEndpoint}
+              httpsEndpoint={httpsEndpoint}
+              baseKey={routeServiceReady ? routeProxyKeyQuery.data ?? null : null}
+            />
           </div>
         </div>
 

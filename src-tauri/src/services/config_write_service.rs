@@ -64,6 +64,17 @@ struct GroupTargetStatus {
     error_code: Option<String>,
 }
 
+struct RollbackGroupEntry {
+    source: ConfigSnapshotRecord,
+    target: TargetApp,
+    platform: PlatformId,
+    path: PathBuf,
+    current: FileState,
+    restore_bytes: Option<Vec<u8>>,
+    rollback_snapshot_id: String,
+    intended_after_hash: Option<String>,
+}
+
 pub struct ConfigWriteCoordinator;
 
 impl ConfigWriteCoordinator {
@@ -363,19 +374,6 @@ impl ConfigWriteCoordinator {
         home: &Path,
         target_key: &str,
     ) -> Result<ConfigWriteOutcome, AppError> {
-        // Companion files belong to the same write group and must be restored
-        // too; a user-owned companion script aborts the whole write elsewhere.
-        if let Some(adapter) = TargetAdapterRegistry::new().by_target_key(target_key) {
-            for companion in adapter.companion_target_keys() {
-                if *companion == target_key {
-                    continue;
-                }
-                Box::pin(Self::restore_native_for_home(
-                    paths, pool, runtime, home, companion,
-                ))
-                .await?;
-            }
-        }
         let target = TargetRepository::get_by_key(pool, target_key).await?;
         let earliest = ConfigSnapshotRepository::earliest_successful_write(pool, &target.id)
             .await?
@@ -385,21 +383,6 @@ impl ConfigWriteCoordinator {
                     "AI Switch has never written this client's config; there is nothing to restore",
                 )
             })?;
-        if let Some(group_id) = earliest
-            .operation_group_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-        {
-            let group = ConfigSnapshotRepository::list_by_operation_group(pool, group_id).await?;
-            let mut outcome = None;
-            for snapshot in group {
-                outcome =
-                    Some(Self::rollback_for_home(paths, pool, runtime, home, &snapshot.id).await?);
-            }
-            return outcome.ok_or_else(|| {
-                rollback_unavailable(target_key, "config snapshot group has no committed writes")
-            });
-        }
         Self::rollback_for_home(paths, pool, runtime, home, &earliest.id).await
     }
 
@@ -422,6 +405,20 @@ impl ConfigWriteCoordinator {
     ) -> Result<ConfigWriteOutcome, AppError> {
         let source = ConfigSnapshotRepository::get(pool, source_snapshot_id).await?;
         let (target, platform, adapter) = validate_rollback_source(pool, &source).await?;
+        if let Some(group_id) = source.operation_group_id.as_deref().filter(|id| !id.is_empty()) {
+            // A background endpoint refresh can write several clients under one
+            // operation id. Restore only the selected client and its companions.
+            let mut group = Vec::new();
+            for item in ConfigSnapshotRepository::list_by_operation_group(pool, group_id).await? {
+                let (_, item_platform, item_adapter) = validate_rollback_source(pool, &item).await?;
+                if item_platform == platform && item_adapter.client_key() == adapter.client_key() {
+                    group.push(item);
+                }
+            }
+            if group.len() > 1 {
+                return Self::rollback_group_for_home(paths, pool, runtime, home, source_snapshot_id, group).await;
+            }
+        }
         let path_context = route_config_path_context(paths).await?;
         validate_snapshot_path(&source, adapter.as_ref(), home, &path_context)?;
         let path = PathBuf::from(&source.path);
@@ -543,6 +540,230 @@ impl ConfigWriteCoordinator {
                 Err(public_error)
             }
         }
+    }
+
+    async fn rollback_group_for_home(
+        paths: &AppPaths,
+        pool: &SqlitePool,
+        runtime: &ConfigWriteRuntimeState,
+        home: &Path,
+        source_snapshot_id: &str,
+        sources: Vec<ConfigSnapshotRecord>,
+    ) -> Result<ConfigWriteOutcome, AppError> {
+        let path_context = route_config_path_context(paths).await?;
+        let mut paths_to_lock = Vec::with_capacity(sources.len());
+        let mut entries = Vec::with_capacity(sources.len());
+
+        for source in sources {
+            let (target, platform, adapter) = validate_rollback_source(pool, &source).await?;
+            validate_snapshot_path(&source, adapter.as_ref(), home, &path_context)?;
+            let path = PathBuf::from(&source.path);
+            let normalized = normalized_absolute_path(&path)?;
+            paths_to_lock.push(normalized);
+            entries.push((source, target, platform, path));
+        }
+
+        paths_to_lock.sort();
+        paths_to_lock.dedup();
+        let mut locks = Vec::with_capacity(paths_to_lock.len());
+        for path in paths_to_lock {
+            locks.push(runtime.lock_for_path(&path).await?);
+        }
+        let mut _guards = Vec::with_capacity(locks.len());
+        for lock in locks {
+            _guards.push(lock.lock_owned().await);
+        }
+
+        let mut rollback_entries = Vec::with_capacity(entries.len());
+        for (source, target, platform, path) in entries {
+            let source_after_hash = source.after_hash.as_deref().ok_or_else(|| {
+                rollback_unavailable(&source.id, "source snapshot has no after hash")
+            })?;
+            let current = ConfigWriter::inspect(&path).await?;
+            if !current.existed || current.hash.as_deref() != Some(source_after_hash) {
+                return Err(rollback_conflict(&path));
+            }
+            let restore_bytes = if source.original_file_existed != 0 {
+                Some(load_source_backup(paths, &source).await?)
+            } else {
+                None
+            };
+            rollback_entries.push(RollbackGroupEntry {
+                intended_after_hash: if source.original_file_existed != 0 {
+                    source.before_hash.clone()
+                } else {
+                    None
+                },
+                rollback_snapshot_id: Uuid::new_v4().to_string(),
+                source,
+                target,
+                platform,
+                path,
+                current,
+                restore_bytes,
+            });
+        }
+
+        let operation_id = Uuid::new_v4().to_string();
+        let mut prepared_indices: Vec<usize> = Vec::with_capacity(rollback_entries.len());
+        for index in 0..rollback_entries.len() {
+            let entry = &rollback_entries[index];
+            let current_bytes = entry.current.bytes.as_deref().ok_or_else(|| {
+                invalid_file_state(&entry.path, "rollback source has no captured bytes")
+            })?;
+            let rollback_backup = backup_path(paths, &entry.rollback_snapshot_id);
+            ConfigWriter::write_private_backup(&rollback_backup, current_bytes).await?;
+            let prepared = ConfigSnapshotRepository::prepare_with_id(
+                pool,
+                &entry.rollback_snapshot_id,
+                NewConfigSnapshot {
+                    target_app_id: Some(entry.target.id.clone()),
+                    platform: Some(entry.platform.as_str().to_string()),
+                    operation: "rollback".to_string(),
+                    operation_group_id: Some(operation_id.clone()),
+                    source_snapshot_id: Some(entry.source.id.clone()),
+                    path: entry.path.display().to_string(),
+                    before_hash: entry.current.hash.clone(),
+                    after_hash: entry.intended_after_hash.clone(),
+                    backup_path: Some(rollback_backup.display().to_string()),
+                    original_file_existed: true,
+                    metadata_json: safe_metadata_json(&entry.target.key, "rollback"),
+                },
+            )
+            .await;
+            if let Err(error) = prepared {
+                for prepared_index in prepared_indices {
+                    let backup = backup_path(paths, &rollback_entries[prepared_index].rollback_snapshot_id);
+                    let _ = cleanup_backup(Some(&backup), rollback_entries[prepared_index].current.hash.as_deref()).await;
+                    let _ = ConfigSnapshotRepository::mark_status(
+                        pool,
+                        &rollback_entries[prepared_index].rollback_snapshot_id,
+                        "failed",
+                        None,
+                        Some("config.group_aborted"),
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+            prepared_indices.push(index);
+        }
+
+        let mut applied = Vec::with_capacity(rollback_entries.len());
+        for index in 0..rollback_entries.len() {
+            let entry = &rollback_entries[index];
+            let mutation: Result<Option<String>, AppError> = match entry.restore_bytes.as_deref() {
+                Some(bytes) => ConfigWriter::write_atomic_if_unchanged(&entry.path, bytes, &entry.current)
+                    .await
+                    .map(|write| write.after_hash),
+                None => {
+                    async {
+                        ConfigWriter::remove_if_hash_matches(
+                            &entry.path,
+                            entry.source.after_hash.as_deref().unwrap_or_default(),
+                        )
+                        .await?;
+                        let final_state = ConfigWriter::inspect(&entry.path).await?;
+                        if final_state.existed {
+                            Err(rollback_conflict(&entry.path))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    .await
+                }
+            };
+            match mutation {
+                Ok(after_hash) => {
+                    ConfigSnapshotRepository::mark_status(
+                        pool,
+                        &entry.rollback_snapshot_id,
+                        "succeeded",
+                        after_hash.as_deref(),
+                        None,
+                    )
+                    .await?;
+                    record_target_state(pool, &entry.target.id, "succeeded", None).await?;
+                    applied.push(index);
+                }
+                Err(error) => {
+                    let code = app_error_code(&error);
+                    for applied_index in applied.iter().copied().rev() {
+                        let applied_entry = &rollback_entries[applied_index];
+                        let restored = match ConfigWriter::inspect(&applied_entry.path).await {
+                            Ok(current) if current.hash == applied_entry.intended_after_hash => {
+                                match applied_entry.current.bytes.as_deref() {
+                                    Some(bytes) => ConfigWriter::write_atomic_if_unchanged(
+                                        &applied_entry.path,
+                                        bytes,
+                                        &current,
+                                    )
+                                    .await
+                                    .is_ok(),
+                                    None => false,
+                                }
+                            }
+                            _ => false,
+                        };
+                        let status_code = if restored {
+                            "config.group_rolled_back"
+                        } else {
+                            "config.rollback_conflict"
+                        };
+                        let status = if restored { "failed" } else { "conflict" };
+                        let _ = ConfigSnapshotRepository::mark_status(
+                            pool,
+                            &applied_entry.rollback_snapshot_id,
+                            status,
+                            None,
+                            Some(status_code),
+                        )
+                        .await;
+                        let _ = record_target_state(
+                            pool,
+                            &applied_entry.target.id,
+                            status,
+                            Some(status_code),
+                        )
+                        .await;
+                    }
+                    for remaining in (index..rollback_entries.len()).filter(|candidate| !applied.contains(candidate)) {
+                        let entry = &rollback_entries[remaining];
+                        let _ = ConfigSnapshotRepository::mark_status(
+                            pool,
+                            &entry.rollback_snapshot_id,
+                            if remaining == index { status_for_error(code) } else { "failed" },
+                            None,
+                            Some(if remaining == index { code } else { "config.group_aborted" }),
+                        )
+                        .await;
+                    }
+                    return Err(if matches!(code, "config.concurrent_modification" | "config.rollback_conflict") {
+                        rollback_conflict(&entry.path)
+                    } else {
+                        error
+                    });
+                }
+            }
+        }
+
+        let primary_index = rollback_entries
+            .iter()
+            .position(|entry| entry.source.id == source_snapshot_id)
+            .unwrap_or(0);
+        let primary = &rollback_entries[primary_index];
+        Ok(ConfigWriteOutcome {
+            operation_id,
+            snapshot_id: Some(primary.rollback_snapshot_id.clone()),
+            target_app_id: Some(primary.target.id.clone()),
+            target_key: primary.target.key.clone(),
+            platform: primary.platform.as_str().to_string(),
+            path: primary.path.display().to_string(),
+            status: "succeeded".to_string(),
+            before_hash: primary.current.hash.clone(),
+            after_hash: primary.intended_after_hash.clone(),
+            error_code: None,
+        })
     }
 
     pub async fn reconcile_prepared(
@@ -1927,4 +2148,72 @@ unknown_fixture_field = "keep-me"
         let mut entries = tokio::fs::read_dir(path).await.unwrap();
         assert!(entries.next_entry().await.unwrap().is_none());
     }
+    #[tokio::test]
+    async fn restore_native_restores_gemini_settings_and_companion_env_as_one_group() {
+        let fixture = Fixture::new().await;
+        let settings_path = fixture.home.join(".gemini").join("settings.json");
+        let env_path = fixture.home.join(".gemini").join(".env");
+        tokio::fs::create_dir_all(settings_path.parent().unwrap())
+            .await
+            .unwrap();
+        let original_settings = br#"{"security":{"auth":{"selectedType":"oauth-personal"}},"sentinel":true}"#;
+        let original_env = b"# keep this comment
+OTHER=value
+";
+        tokio::fs::write(&settings_path, original_settings).await.unwrap();
+        tokio::fs::write(&env_path, original_env).await.unwrap();
+
+        let registry = TargetAdapterRegistry::new();
+        let input = RouteConfigInput {
+            base_url: BASE_URL.to_string(),
+            route_proxy_key: ROUTE_PROXY_KEY.to_string(),
+            route_proxy_key_aliases: Vec::new(),
+            claude_env: Default::default(),
+            codex_keep_login_state: false,
+            codex_default_model: None,
+            client_models: Vec::new(),
+        };
+        let requests = ["gemini_cli", "gemini_cli_env"]
+            .into_iter()
+            .map(|target_key| ConfigWriteRequest {
+                adapter: registry.by_target_key(target_key).expect("Gemini adapter"),
+                home: fixture.home.clone(),
+                path_context: RouteConfigPathContext::default(),
+                input: input.clone(),
+            })
+            .collect();
+        let outcomes = ConfigWriteCoordinator::write_group(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            requests,
+        )
+        .await
+        .expect("group write");
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(
+                &tokio::fs::read(&settings_path).await.unwrap(),
+            )
+            .unwrap()["security"]["auth"]["selectedType"],
+            "gemini-api-key"
+        );
+        assert!(String::from_utf8(tokio::fs::read(&env_path).await.unwrap())
+            .unwrap()
+            .contains("GEMINI_API_KEY"));
+
+        ConfigWriteCoordinator::restore_native_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            &fixture.home,
+            "gemini_cli",
+        )
+        .await
+        .expect("restore native");
+
+        assert_eq!(tokio::fs::read(&settings_path).await.unwrap(), original_settings);
+        assert_eq!(tokio::fs::read(&env_path).await.unwrap(), original_env);
+    }
+
 }

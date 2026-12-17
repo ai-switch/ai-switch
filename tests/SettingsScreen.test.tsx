@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -81,6 +81,9 @@ vi.mock("../src/lib/api/client", () => ({
   uninstallPluginPack: vi.fn(async () => {}),
   pluginPackUninstall: vi.fn(async () => {}),
   getPiiModelStatus: vi.fn(async () => ({
+    supported: true,
+    file_state: "missing",
+    runtime_state: "stopped",
     installed: false,
     runtime_available: false,
     download: "idle",
@@ -90,6 +93,9 @@ vi.mock("../src/lib/api/client", () => ({
   cancelPiiModelDownload: vi.fn(async () => {}),
   deletePiiModel: vi.fn(async () => {}),
   warmPiiModel: vi.fn(async () => ({
+    supported: true,
+    file_state: "missing",
+    runtime_state: "stopped",
     installed: false,
     runtime_available: false,
     download: "idle",
@@ -143,6 +149,16 @@ const httpsOutcomeFixture = {
 };
 
 describe("SettingsScreen", () => {
+  it("exposes the standalone Updates tab and mounts the existing updater", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen updatesContent={<div>Updates tab content</div>} /></I18nProvider></QueryClientProvider>);
+
+    const updatesTab = await screen.findByRole("tab", { name: "Updates" });
+    expect(updatesTab).toBeInTheDocument();
+    await userEvent.click(updatesTab);
+    expect(screen.getByText("Updates tab content")).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     vi.mocked(createMobilePairing).mockReset();
@@ -909,16 +925,30 @@ describe("SettingsScreen", () => {
     expect(input).toHaveValue("null");
   });
 
+  it("opens the plugin center without duplicating the installer or hiding host settings", async () => {
+    vi.mocked(getSettings).mockResolvedValue(settingsFixture);
+    const onOpenFeature = vi.fn();
+    render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="zh-CN">
+      <SettingsScreen onOpenFeature={onOpenFeature} />
+    </I18nProvider></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("tab", { name: "插件" }));
+    await userEvent.click(screen.getByRole("button", { name: "打开插件中心" }));
+    expect(onOpenFeature).toHaveBeenCalledWith("Plugins");
+    expect(screen.queryByLabelText("从文件夹安装")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("启用生图插件")).toBeInTheDocument();
+  });
+
   it("persists the local PII switch independently from regex rules", async () => {
     vi.mocked(getSettings).mockResolvedValue({ ...settingsFixture, privacy_masking_enabled: false });
     vi.mocked(saveSettings).mockImplementation(async (value) => value);
     render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
     await userEvent.click(await screen.findByRole("tab", { name: "Privacy" }));
-    const toggle = screen.getByRole("checkbox", { name: "启用本地 PII 模型识别" });
+    const toggle = screen.getByRole("checkbox", { name: "启用本地 PII 模型" });
     await userEvent.click(toggle);
     await waitFor(() => expect(toggle).toBeChecked());
     expect(vi.mocked(saveSettings).mock.calls[0][0]).toMatchObject({ pii_model_enabled: true, privacy_masking_enabled: false });
     expect(screen.getByText("PII 模型未安装")).toBeInTheDocument();
+    expect(screen.getByText(/模型文件尚未就绪.*请求会被拦截/)).toBeInTheDocument();
   });
 
   it("validates and saves PII threshold and mirror without losing other settings", async () => {
@@ -926,14 +956,18 @@ describe("SettingsScreen", () => {
     vi.mocked(saveSettings).mockImplementation(async (value) => value);
     render(<QueryClientProvider client={createQueryClient()}><I18nProvider initialLanguage="en"><SettingsScreen /></I18nProvider></QueryClientProvider>);
     await userEvent.click(await screen.findByRole("tab", { name: "Privacy" }));
-    const threshold = screen.getByRole("spinbutton", { name: "PII 识别置信度（%）" });
-    await userEvent.clear(threshold); await userEvent.type(threshold, "49");
-    await userEvent.click(screen.getByRole("button", { name: "保存模型设置" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("50–99");
+    const threshold = screen.getByRole("slider", { name: "模型置信度阈值" });
+    expect(threshold).toHaveAttribute("min", "50");
+    expect(threshold).toHaveAttribute("max", "99");
+    fireEvent.change(threshold, { target: { value: "85" } });
+    const mirror = screen.getByRole("textbox", { name: "下载镜像地址" });
+    await userEvent.type(mirror, "https://user:pass@mirror.example/");
+    await userEvent.click(screen.getByRole("button", { name: "保存镜像与阈值" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("不含凭据");
     expect(saveSettings).not.toHaveBeenCalled();
-    await userEvent.clear(threshold); await userEvent.type(threshold, "85");
-    await userEvent.type(screen.getByRole("textbox", { name: "PII 模型下载镜像" }), "https://mirror.example/model/");
-    await userEvent.click(screen.getByRole("button", { name: "保存模型设置" }));
+    await userEvent.clear(mirror);
+    await userEvent.type(mirror, "https://mirror.example/model/");
+    await userEvent.click(screen.getByRole("button", { name: "保存镜像与阈值" }));
     await waitFor(() => expect(vi.mocked(saveSettings).mock.calls[0]?.[0]).toMatchObject({
       pii_model_threshold_percent: 85, pii_model_mirror_base_url: "https://mirror.example/model/", language: settingsFixture.language,
     }));

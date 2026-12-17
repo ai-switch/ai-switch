@@ -7,11 +7,22 @@ import {
   getRouteProxyKey,
   getRouteProxyStatus,
   routePoolTestModel,
+  saveRouteProxyDiagnosticsExport,
   startRouteProxy,
   stopRouteProxy,
   watchRouteProxyLiveLog,
 } from "../lib/api/client";
 import type { RoutePoolModelTestOutcome, RouteProxyLiveLogEntry } from "../lib/api/types";
+import { isDesktop } from "../lib/transport";
+import { copySensitiveText } from "../lib/routeCredentialTransfer";
+import { gatewayProbeCommand, type ModelTestCurlShell } from "../lib/gatewayProbe";
+import { loadModelTestModels, poolModelTestKey, saveModelTestModel } from "../lib/modelTestModels";
+import {
+  codexModelTestInterfaceFormat,
+  loadCodexModelTestEndpoint,
+  saveCodexModelTestEndpoint,
+  type CodexModelTestEndpoint,
+} from "../lib/codexModelTestEndpoint";
 import { copyPlainText } from "../lib/copyToClipboard";
 import { useI18n } from "../lib/i18n";
 import {
@@ -22,6 +33,13 @@ import {
 import { fetchRouteProxyModels } from "../lib/routeProxyModels";
 
 const PLATFORM = "codex";
+const POOL_TEST_KEY = poolModelTestKey(PLATFORM);
+const logStageLabels: Record<string, string> = {
+  client_request: "原始请求",
+  upstream_request: "发往上游",
+  upstream_response: "上游原始返回",
+  final_response: "最终返回",
+};
 const cardClass = "space-y-4 rounded-2xl border border-stone-200 bg-white/82 p-4 shadow-sm";
 const buttonClass =
   "inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-[12px] font-semibold text-stone-700 motion-control hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50";
@@ -79,7 +97,8 @@ function LogDetailRow({ label, value }: { label: string; value: string }) {
 export function GatewayScreen() {
   const queryClient = useQueryClient();
   const { t } = useI18n();
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState(() => loadModelTestModels()[POOL_TEST_KEY]?.model ?? "");
+  const [endpoint, setEndpoint] = useState<CodexModelTestEndpoint>(() => loadCodexModelTestEndpoint());
   const [toolCall, setToolCall] = useState(false);
   const [outcome, setOutcome] = useState<RoutePoolModelTestOutcome | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -126,22 +145,38 @@ export function GatewayScreen() {
     queryFn: getRouteProxyStatus,
     refetchInterval: 5000,
   });
+  const status = statusQuery.data;
+  const running = status?.running ?? false;
+  // The Web host can keep listening after model routing is disabled.
+  const routing = running && status?.route_access_enabled === true;
   const keyQuery = useQuery({
     queryKey: ["gateway-api-key"],
     queryFn: () => getRouteProxyKey(PLATFORM),
+    enabled: routing,
   });
-  const startMutation = useMutation({
-    mutationFn: startRouteProxy,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["gateway-status"] }),
+  const serviceMutation = useMutation({
+    mutationFn: (enable: boolean) => enable ? startRouteProxy() : stopRouteProxy(),
+    onSuccess: async (next) => {
+      queryClient.setQueryData(["gateway-status"], next);
+      await Promise.all([
+        "gateway-status", "web-server-status", "tailscale-funnel-status", "route-proxy-https-status",
+        "route-proxy-status", "gateway-models", "gateway-api-key",
+      ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
+    },
   });
-  const stopMutation = useMutation({
-    mutationFn: stopRouteProxy,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["gateway-status"] }),
+  const exportMutation = useMutation({
+    mutationFn: async () => {
+      const result = await saveRouteProxyDiagnosticsExport();
+      if (result.cancelled) return "已取消导出。";
+      const size = result.byte_size;
+      const bytes = size < 1024 ? `${size} B` : size < 1024 * 1024
+        ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`;
+      return `已导出 ${result.entries} 条日志（${bytes}）${result.file_name ? `：${result.file_name}` : ""}`;
+    },
   });
   const modelsQuery = useQuery({
     queryKey: ["gateway-models"],
-    queryFn: () => fetchRouteProxyModels(statusQuery.data?.base_url ?? "", keyQuery.data ?? "", PLATFORM),
-    enabled: !!statusQuery.data?.running && !!statusQuery.data?.base_url && !!keyQuery.data,
+    queryFn: () => fetchRouteProxyModels(PLATFORM),
   });
   const [logs, setLogs] = useState<RouteProxyLiveLogEntry[]>([]);
   const [logsLoading, setLogsLoading] = useState(true);
@@ -169,12 +204,16 @@ export function GatewayScreen() {
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
 
   const testMutation = useMutation({
-    mutationFn: () =>
-      routePoolTestModel({
+    mutationFn: () => {
+      const requested = model.trim();
+      saveModelTestModel(POOL_TEST_KEY, requested, PLATFORM);
+      return routePoolTestModel({
         platform: PLATFORM,
-        model: model.trim() || null,
+        model: requested || null,
+        interface_format: codexModelTestInterfaceFormat(endpoint),
         test_tool_call: toolCall,
-      }),
+      });
+    },
     onSuccess: (result) => {
       setOutcome(result);
       setTestError(null);
@@ -185,11 +224,17 @@ export function GatewayScreen() {
     },
   });
 
-  const status = statusQuery.data;
-  const running = status?.running ?? false;
-  const busy = startMutation.isPending || stopMutation.isPending;
+  const busy = serviceMutation.isPending;
   const baseUrl = status?.base_url ?? "";
   const codexBase = routeProxyEndpointForPlatform(baseUrl, PLATFORM);
+
+  const probeMutation = useMutation({
+    mutationFn: async (shell: ModelTestCurlShell) => {
+      if (!routing || !codexBase || !keyQuery.data) return;
+      const command = gatewayProbeCommand(codexBase, endpoint, model, keyQuery.data, shell);
+      await copySensitiveText(command);
+    },
+  });
 
   const endpoints = useMemo(
     () =>
@@ -233,27 +278,27 @@ export function GatewayScreen() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {running ? (
+          {routing ? (
             <button
-              aria-label="停止 AI 服务"
+              aria-label={status?.shared_listener ? "关闭算力池路由接入" : "停止 AI 服务"}
               className="inline-flex items-center gap-1.5 rounded-xl border border-red-700 bg-red-600 px-3 py-2 text-[12px] font-semibold text-white motion-control hover:bg-red-700 disabled:opacity-50"
               disabled={busy || statusQuery.isPending || statusQuery.isError}
-              onClick={() => stopMutation.mutate()}
+              onClick={() => serviceMutation.mutate(false)}
               type="button"
             >
               <Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
-              停止
+              {status?.shared_listener ? "关闭路由" : "停止"}
             </button>
           ) : (
             <button
-              aria-label="启动 AI 服务"
+              aria-label={running ? "启用算力池路由接入" : "启动 AI 服务"}
               className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-700 bg-emerald-600 px-3 py-2 text-[12px] font-semibold text-white motion-control hover:bg-emerald-700 disabled:opacity-50"
               disabled={busy || statusQuery.isPending || statusQuery.isError}
-              onClick={() => startMutation.mutate()}
+              onClick={() => serviceMutation.mutate(true)}
               type="button"
             >
               <Play aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
-              启动
+              {running ? "启用路由" : "启动"}
             </button>
           )}
           <button
@@ -302,11 +347,11 @@ export function GatewayScreen() {
           <EndpointRow
             label="API Key"
             secret
-            value={keyQuery.data ?? null}
+            value={routing ? keyQuery.data ?? null : null}
           />
         </div>
         {copyError && <p role="alert" className="text-[12px] text-red-700">复制失败，请手动复制。</p>}
-        {(startMutation.isError || stopMutation.isError) && <p role="alert" className="text-[12px] text-red-700">网关操作失败，请重试。</p>}
+        {serviceMutation.isError && <p role="alert" className="text-[12px] text-red-700">网关操作失败，请重试。</p>}
         {statusQuery.isError ? (
           <p className="text-[12px] text-red-700" role="alert">读取网关状态失败。</p>
         ) : null}
@@ -336,6 +381,15 @@ export function GatewayScreen() {
               ))}
             </datalist>
           </label>
+          <div className="flex rounded-xl bg-stone-100 p-1" aria-label="测试接口" role="group">
+            {(["/responses", "/chat/completions"] as const).map((path) => (
+              <button type="button" key={path} aria-label={`测试接口 ${path}`} aria-pressed={endpoint === path}
+                className={`rounded-lg px-2 py-1.5 font-mono text-[11px] ${endpoint === path ? "bg-white text-stone-950 shadow-sm" : "text-stone-600"}`}
+                onClick={() => { setEndpoint(path); saveCodexModelTestEndpoint(path); }}>
+                {path}
+              </button>
+            ))}
+          </div>
           <label className="flex items-center gap-2 pb-2 text-[12px] font-medium text-stone-700">
             <input
               aria-label="测试工具调用能力"
@@ -349,15 +403,28 @@ export function GatewayScreen() {
           <button
             aria-label="模型测试"
             className={primaryClass}
-            disabled={!running || testMutation.isPending}
+            disabled={!routing || statusQuery.isError || busy || testMutation.isPending}
             onClick={() => testMutation.mutate()}
-            title={!running ? "请先启动网关" : undefined}
+            title={!routing ? "请先启动网关并启用路由接入" : undefined}
             type="button"
           >
             <Send aria-hidden="true" className="h-3.5 w-3.5" />
             {testMutation.isPending ? "测试中…" : "模型测试"}
           </button>
         </div>
+        <details className="text-[12px] text-stone-600">
+          <summary className="cursor-pointer">复制连通性测试命令（含网关密钥）</summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {([["posix", "Bash"], ["powershell", "PowerShell"], ["cmd", "CMD"]] as const).map(([shell, label]) => (
+              <button type="button" key={shell} className={buttonClass}
+                aria-label={`复制 ${shell === "posix" ? "" : `${label} `}curl 执行语句`}
+                disabled={!routing || !codexBase || !keyQuery.data || keyQuery.isError || probeMutation.isPending}
+                onClick={() => probeMutation.mutate(shell)}>复制 curl（{label}）</button>
+            ))}
+            {probeMutation.isError && <span role="alert">复制失败，请检查剪贴板权限。</span>}
+            {probeMutation.isSuccess && <span role="status">已复制，请勿分享含密钥的命令。</span>}
+          </div>
+        </details>
         {testError ? <p className="text-[12px] text-red-700" role="alert">{testError}</p> : null}
         {outcome ? (
           <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-[12px] text-stone-700">
@@ -372,6 +439,22 @@ export function GatewayScreen() {
               {outcome.duration_ms} ms · {outcome.success ? "成功" : "失败"}
               {outcome.response_status ? ` · HTTP ${outcome.response_status}` : ""}
             </p>
+            {outcome.response_text && <p className="mt-1 whitespace-pre-wrap break-all">{outcome.response_text}</p>}
+            {outcome.via_route_proxy && (
+              <dl className="mt-2" aria-label="算力池请求链路">
+                <LogDetailRow label="算力池入口" value={outcome.route_proxy_entry_url ?? outcome.route_proxy_entry_path ?? outcome.request_path} />
+                <LogDetailRow label="命中账号" value={`${outcome.selected_account_name} · ${outcome.selected_account_id}`} />
+                <LogDetailRow label="上游接口" value={outcome.target_url ?? outcome.request_path} />
+                {outcome.route_proxy_trace_id && <LogDetailRow label="Trace" value={outcome.route_proxy_trace_id} />}
+              </dl>
+            )}
+            <details className="mt-2">
+              <summary className="cursor-pointer">请求和响应详情</summary>
+              <dl className="max-h-64 overflow-y-auto">
+                <LogDetailRow label="请求体" value={outcome.request_body_json} />
+                <LogDetailRow label="响应体" value={outcome.response_body} />
+              </dl>
+            </details>
             {outcome.error_message ? (
               <p className="mt-1 break-all font-mono text-[11px] text-red-700">{outcome.error_message}</p>
             ) : null}
@@ -419,6 +502,15 @@ export function GatewayScreen() {
                     {item.owned_by || "算力池"}
                     {item.context_window ? ` · ${Math.round(item.context_window / 1000)}K 上下文` : ""}
                   </span>
+                  {item.upstream_models?.length && (item.upstream_models.length > 1 || item.upstream_models[0] !== item.id) ? (
+                    <span className="block break-all text-[11px] text-sky-700">映射的上游模型：{item.upstream_models.join("、")}</span>
+                  ) : null}
+                  {item.supported_reasoning_levels?.length ? (
+                    <span className="block break-words text-[11px] text-violet-700">
+                      推理等级：{item.supported_reasoning_levels.map((level) => level.effort).join("、")}
+                      {item.default_reasoning_level ? ` · 默认 ${item.default_reasoning_level}` : ""}
+                    </span>
+                  ) : null}
                 </span>
                 <button
                   aria-label={`复制 ${item.id}`}
@@ -447,6 +539,11 @@ export function GatewayScreen() {
             <ScrollText aria-hidden="true" className="h-4 w-4" />
             实时日志
           </h2>
+          <div className="flex flex-wrap gap-2">
+          {isDesktop() && (
+            <button type="button" className={buttonClass} disabled={exportMutation.isPending}
+              onClick={() => exportMutation.mutate()}>{exportMutation.isPending ? "导出中…" : "导出排错数据"}</button>
+          )}
           <button
             aria-label="刷新实时日志"
             className={buttonClass}
@@ -460,7 +557,10 @@ export function GatewayScreen() {
             />
             刷新
           </button>
+          </div>
         </div>
+        {exportMutation.data && <p className="text-[12px] text-stone-600" role="status">{exportMutation.data}</p>}
+        {exportMutation.isError && <p className="text-[12px] text-red-700" role="alert">导出排错数据失败，请重试。</p>}
         {logsError && <p role="alert" className="text-[12px] text-red-700">读取实时日志失败，请重试。</p>}
         {logsLoading && <p role="status" className="text-[12px] text-stone-500">正在读取实时日志…</p>}
         {logs.length === 0 ? (
@@ -539,13 +639,20 @@ export function GatewayScreen() {
                 <LogDetailRow label="错误" value={selectedLog.error_message} />
               ) : null}
               <LogDetailRow label="客户端请求" value={selectedLog.client_request ?? "—"} />
+              {selectedLog.upstream_headers && <LogDetailRow label="上游请求头" value={selectedLog.upstream_headers} />}
+              {selectedLog.notes?.length ? <LogDetailRow label="提示" value={selectedLog.notes.join("\n")} /> : null}
+              {selectedLog.upstream_reasoning_deltas != null && (
+                <LogDetailRow label="推理统计" value={selectedLog.upstream_reasoning_deltas === 0
+                  ? "上游返回里没有任何思考内容（已完整观察整条流）"
+                  : `上游返回了 ${selectedLog.upstream_reasoning_deltas} 个思考增量`} />
+              )}
               <LogDetailRow label="上游请求" value={selectedLog.upstream_request ?? "—"} />
               <LogDetailRow label="上游响应" value={selectedLog.upstream_response ?? "—"} />
               <LogDetailRow label="最终响应" value={selectedLog.final_response ?? "—"} />
               {selectedLog.truncated ? (
                 <LogDetailRow
                   label="截断阶段"
-                  value={(selectedLog.truncated_stages ?? []).join("、") || "未知"}
+                  value={(selectedLog.truncated_stages ?? []).map((stage) => logStageLabels[stage] ?? stage).join("、") || "未知"}
                 />
               ) : null}
             </dl>

@@ -32,6 +32,25 @@ pub(crate) fn validate(mode: Option<&Value>) -> Result<(), crate::error::AppErro
     })
 }
 
+pub(crate) fn automatic_origin(target: &Url) -> bool {
+    static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
+    let hosts = HOSTS.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../src/lib/requestCompressionHosts.json"
+        ))
+        .expect("valid built-in request compression hosts")
+    });
+    target.scheme() == "https"
+        && target.port_or_known_default() == Some(443)
+        && target.username().is_empty()
+        && target.password().is_none()
+        && target.host_str().is_some_and(|host| {
+            hosts
+                .iter()
+                .any(|allowed| host.eq_ignore_ascii_case(allowed))
+        })
+}
+
 /// Return an encoded wire body, or leave both body and headers untouched.
 /// Call after JSON transformations and after capturing readable diagnostics and
 /// streaming flags. Response compression negotiation must not change.
@@ -54,27 +73,12 @@ pub(crate) fn encode_request_body(
     if !manual {
         // Automatic support was verified against these model endpoints on
         // 2026-10-08; don't implicitly enable unverified ports or sibling APIs.
-        if target.scheme() != "https"
-            || target.port_or_known_default() != Some(443)
+        if !automatic_origin(&target)
             || !matches!(
                 target.path().trim_end_matches('/'),
                 "/v1/responses" | "/v1/chat/completions" | "/v1/messages"
             )
         {
-            return None;
-        }
-        static HOSTS: OnceLock<Vec<String>> = OnceLock::new();
-        let hosts = HOSTS.get_or_init(|| {
-            serde_json::from_str(include_str!(
-                "../../../src/lib/requestCompressionHosts.json"
-            ))
-            .expect("valid built-in request compression hosts")
-        });
-        if !target.host_str().is_some_and(|host| {
-            hosts
-                .iter()
-                .any(|allowed| host.eq_ignore_ascii_case(allowed))
-        }) {
             return None;
         }
     }

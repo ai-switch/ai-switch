@@ -805,6 +805,7 @@ mod tests {
         let pool = crate::database::create_memory_pool().await.unwrap();
         crate::database::run_migrations(&pool).await.unwrap();
         AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(
                 std::env::temp_dir().join("ai-switch-video-routes-test"),
             ),

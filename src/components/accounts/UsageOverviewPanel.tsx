@@ -130,6 +130,11 @@ export function UsageOverviewPanel({
   onOpenLog,
 }: { standalone?: boolean; onOpenLog?: () => void } = {}) {
   const [period, setPeriod] = useState<Period>("today");
+  const [customSince, setCustomSince] = useState("");
+  const [customUntil, setCustomUntil] = useState("");
+  const customBounds = period === "custom" ? `${customSince}|${customUntil}` : null;
+  const customValid = period !== "custom" || (Boolean(customSince) && Boolean(customUntil)
+    && new Date(customSince).getTime() < new Date(customUntil).getTime());
   const [dimension, setDimension] = useState<GroupDimension | null>(null);
   const [groupView, setGroupView] = useState<GroupView>("list");
   const [pricingOpen, setPricingOpen] = useState(false);
@@ -143,10 +148,16 @@ export function UsageOverviewPanel({
     // `since` is deliberately not part of the key. The rolling presets derive it
     // from `now`, so a key carrying it changes on every render, and each
     // settling fetch renders into the next one — an unbounded request loop where
-    // every request is a full session-corpus scan. Recomputing it inside
-    // `queryFn` keeps the window fresh on every poll while the key stays stable.
-    queryKey: ["usage-overview", period, pageSize],
-    queryFn: () => getUsageOverview(periodSince(period), 1, pageSize),
+    // every request is a full session-corpus scan. Recomputing rolling windows
+    // inside `queryFn` keeps their key stable; explicit bounds belong in the key.
+    queryKey: ["usage-overview", period, pageSize, customBounds],
+    queryFn: () => getUsageOverview(
+      periodSince(period, customSince),
+      1,
+      pageSize,
+      period === "custom" && customUntil ? new Date(customUntil).toISOString() : null,
+    ),
+    enabled: customValid,
     placeholderData: keepPreviousData,
     refetchInterval: refreshMs,
   });
@@ -217,10 +228,14 @@ export function UsageOverviewPanel({
   }, [statsOpen]);
 
   async function handleExport() {
+    if (!customValid || exporting) return;
     setExporting(true);
     setExportNotice(null);
     try {
-      const csv = await exportUsageCsv(periodSince(period), null);
+      const csv = await exportUsageCsv(
+        periodSince(period, customSince),
+        period === "custom" && customUntil ? new Date(customUntil).toISOString() : null,
+      );
       const blob = new Blob([csv.content], { type: "text/csv;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -271,7 +286,7 @@ export function UsageOverviewPanel({
           <button
             aria-label="导出现用量为 CSV"
             className="grid h-8 w-8 place-items-center rounded-lg border border-stone-200 bg-white text-stone-500 motion-control hover:bg-stone-50 hover:text-stone-900 disabled:opacity-50"
-            disabled={exporting}
+            disabled={exporting || !customValid}
             onClick={handleExport}
             title="导出现用量为 CSV"
             type="button"
@@ -287,7 +302,7 @@ export function UsageOverviewPanel({
           >
             <Settings2 aria-hidden="true" className="h-4 w-4" />
           </button>
-          <div className="grid grid-cols-7 gap-1 rounded-xl bg-stone-100 p-1">
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-stone-100 p-1 sm:grid-cols-8">
           {periods.map((item) => (
             <button
               className={`rounded-lg px-2 py-1 text-[11px] font-semibold motion-control ${
@@ -306,10 +321,28 @@ export function UsageOverviewPanel({
         </div>
       </div>
 
+      {period === "custom" ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] text-stone-600">
+          <label className="flex items-center gap-2">
+            从
+            <input aria-label="自定义开始时间" className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[12px] outline-none focus:border-blue-400"
+              onChange={(event) => setCustomSince(event.target.value)} type="datetime-local" value={customSince} />
+          </label>
+          <label className="flex items-center gap-2">
+            到
+            <input aria-label="自定义结束时间" className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[12px] outline-none focus:border-blue-400"
+              onChange={(event) => setCustomUntil(event.target.value)} type="datetime-local" value={customUntil} />
+          </label>
+          {!customValid ? <span className="text-[11px] text-red-600">开始时间必须早于结束时间</span> : null}
+        </div>
+      ) : null}
+
       {query.isError ? (
         <p className="rounded-lg bg-red-50 px-3 py-2 text-[12px] text-red-700" role="alert">
           {errorMessage(query.error)}
         </p>
+      ) : !customValid ? (
+        <p className="text-[12px] text-stone-500" role="status">请选择有效的开始与结束时间。</p>
       ) : !overview ? (
         <p className="text-[12px] text-stone-500" role="status">
           正在读取本机会话记录…首次扫描较慢，之后会走缓存。

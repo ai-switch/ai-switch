@@ -83,7 +83,7 @@ export const CLAUDE_EXTRA_ROLES: readonly ClaudeRole[] = [
     label: "Subagent",
     editableLabel: false,
     supportsOneM: true,
-    hint: "不显示在 /model 菜单",
+    hint: "设置子代理默认模型",
     keywords: [],
   },
   {

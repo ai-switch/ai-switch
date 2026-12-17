@@ -1219,3 +1219,79 @@ async fn legacy_handle_contract_remains_compatible() {
     assert_eq!(value["response_tag"], "response");
     server.abort();
 }
+
+
+#[tokio::test]
+async fn installed_pack_examples_follow_account_lanes_and_install_lifecycle() {
+    let _guard = crate::services::plugin_middleware::test_lock();
+    use crate::services::plugin_service::PluginService;
+    use crate::services::{builtin_plugins, plugin_middleware};
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::from_data_dir(temp.path().to_owned());
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/middleware");
+    for dir in ["request-header", "response-transform", "retry-on-custom-error", "account-health"] {
+        let row = PluginService::install_folder(&paths, root.join(dir).to_str().unwrap()).await.unwrap();
+        let metadata = serde_json::to_value(&row).unwrap();
+        assert_eq!(metadata["source"], "local");
+        assert_eq!(metadata["author"], "AI Switch");
+        assert_eq!(metadata["has_middleware"], true);
+        assert_eq!(metadata["middleware_descriptor"]["id"], format!("pack:{}", row.id));
+        assert!(!metadata.to_string().contains("function on"));
+    }
+    let config = json!({"base_url":"https://example.test/v1", "interface_format":"openai", "pipeline":pipeline(
+        json!([{"id":"pack:request-header-example","enabled":true}]),
+        json!([{"id":"pack:response-transform-example","enabled":true}]),
+        json!([{"id":"pack:retry-on-custom-error-example","enabled":true},
+               {"id":"pack:example-account-health","enabled":true,"config":{"cooldown_enabled":true,"cooldown_seconds":23}}]))});
+    // This is the host startup binding shared by the desktop and server entry points.
+    let prepare = || PluginService::configure(&paths);
+    prepare();
+    let credential = api_credential_with_config("examples", &config.to_string());
+    let (_, headers, _) = build_upstream_request(&credential, "codex", "/v1/chat/completions", None,
+        HeaderMap::new(), br#"{"model":"test","messages":[]}"#).unwrap();
+    assert_eq!(headers.get("x-ai-switch-example").unwrap(), "docs");
+    let body = br#"{"debug":1,"ok":true}"#;
+    let transformed = |config: &Value| {
+        let credential = api_credential_with_config("example response", &config.to_string());
+        apply_plugin_buffered_response(&credential, "codex", "/v1/chat/completions", body,
+            &mut HeaderMap::new(), &Default::default())
+    };
+    assert_eq!(transformed(&config), br#"{"ok":true}"#);
+    let chain = explicit_plugin_pipeline(&config.to_string()).unwrap();
+    assert_eq!(builtin_plugins::effective_policy(&config.to_string()).retry_count, 1);
+    let actions = plugin_middleware::failure_actions(&chain,
+        &json!({"phase":"before_output","code":"TEMP_BUSY"}), &json!({}));
+    assert_eq!(actions[0].1["type"], "retry");
+    assert!(plugin_middleware::failure_actions(&chain,
+        &json!({"phase":"before_output","code":"OTHER"}), &json!({})).is_empty());
+    let health = crate::services::failure_rules::health_plan(&config.to_string(), Some(500), None, "test").unwrap();
+    assert!(health.cooldown_enabled);
+    assert_eq!(health.cooldown_seconds, 23);
+    let mut bypassed = config.clone();
+    bypassed["pipeline"]["response"]["mode"] = json!("passthrough");
+    assert_eq!(transformed(&bypassed), body);
+    let mut disabled = config.clone();
+    disabled["pipeline"]["response"]["chain"][0]["enabled"] = json!(false);
+    assert_eq!(transformed(&disabled), body);
+    let id = "response-transform-example";
+    PluginService::set_enabled(&paths,id,false).await.unwrap();
+    assert_eq!(transformed(&config), body);
+    prepare();
+    assert_eq!(transformed(&config), body);
+    PluginService::set_enabled(&paths,id,true).await.unwrap();
+    assert_eq!(transformed(&config), br#"{"ok":true}"#);
+    PluginService::uninstall(&paths,id).await.unwrap();
+    assert_eq!(transformed(&config), body);
+    let mut forged = config.clone();
+    forged["pipeline"]["response"]["chain"][0]["config"] = json!({"script":"function onResponse() {return {forged:true};}"});
+    assert_eq!(transformed(&forged), body);
+    let request_id = "request-header-example";
+    PluginService::set_enabled(&paths,request_id,false).await.unwrap();
+    std::fs::write(paths.data_dir.join("plugin-packs").join(request_id).join("middleware.js"), "function onRequestHeaders() {return null;}").unwrap();
+    assert!(PluginService::set_enabled(&paths,request_id,true).await.is_err());
+    assert!(!PluginService::get_detail(&paths,request_id).unwrap().summary.enabled);
+}
+
+mod account_events {
+    include!("plugin_account_event_tests.rs");
+}

@@ -496,6 +496,7 @@ mod tests {
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let state = Arc::new(AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
             pool,
             config_writes: ConfigWriteRuntimeState::default(),
@@ -536,6 +537,7 @@ mod tests {
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let state = Arc::new(AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
             pool,
             config_writes: ConfigWriteRuntimeState::default(),
@@ -575,6 +577,7 @@ mod tests {
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let state = Arc::new(AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
             pool,
             config_writes: ConfigWriteRuntimeState::default(),
@@ -853,6 +856,24 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_h5_preflight_headers(&response);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn management_catalog_requires_web_auth_without_starting_the_gateway() {
+        let (address, server, state, _temp) =
+            spawn_test_router_with_state(Arc::new(AtomicBool::new(false)), "fixture-panel-token").await;
+        let url = format!("http://{address}/api/list_route_proxy_catalog");
+        let client = reqwest::Client::new();
+        let args = json!({"platform": "codex"});
+
+        let anonymous = client.post(&url).json(&args).send().await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let authorized = client.post(&url).bearer_auth("fixture-panel-token")
+            .json(&args).send().await.unwrap();
+        assert_eq!(authorized.status(), StatusCode::OK);
+        assert!(authorized.json::<Value>().await.unwrap().is_array());
+        assert!(!RouteProxyService::status(&state.route_proxy).await.running);
         server.abort();
     }
 

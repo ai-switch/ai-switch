@@ -6,6 +6,11 @@ function recordFromUnknown(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+export function modelsFromProviderOutput(value: unknown): FetchedRouteModel[] {
+  const record = recordFromUnknown(value);
+  return record?.kind === "models" ? normalizeFetchedModels(record.value) : [];
+}
+
 export function normalizeFetchedModels(value: unknown): FetchedRouteModel[] {
   if (!Array.isArray(value)) {
     return [];

@@ -863,6 +863,7 @@ mod tests {
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let state = Arc::new(AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
             pool,
             config_writes: ConfigWriteRuntimeState::default(),
@@ -1143,6 +1144,7 @@ mod tests {
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let state = Arc::new(AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
             pool,
             config_writes: ConfigWriteRuntimeState::default(),
@@ -1214,6 +1216,7 @@ mod tests {
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let state = Arc::new(AppState {
+            provider_tasks: Default::default(),
             paths: crate::paths::AppPaths::from_data_dir(temp.path().join("app-data")),
             pool,
             config_writes: ConfigWriteRuntimeState::default(),

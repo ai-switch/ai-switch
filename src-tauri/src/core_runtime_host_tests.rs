@@ -10,6 +10,7 @@ async fn state() -> (tempfile::TempDir, AppState) {
     let pool = crate::database::create_memory_pool().await.unwrap();
     crate::database::run_migrations(&pool).await.unwrap();
     let state = AppState {
+        provider_tasks: Default::default(),
         paths,
         pool,
         route_proxy: Default::default(),

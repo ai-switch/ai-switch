@@ -10,10 +10,10 @@ vi.mock("../../src/components/auth/WebAuthGate",()=>({WebAuthGate:({onAuthentica
 vi.mock("../../src/components/deeplink/DeepLinkImportDialog",()=>({DeepLinkImportDialog:()=>null}));
 vi.mock("../../src/components/updates/AutoUpdatePrompt",()=>({AutoUpdatePrompt:()=>null}));
 vi.mock("../../src/components/system/LowDiskSpaceBanner",()=>({LowDiskSpaceBanner:()=>{state.calls.push("disk");return null;}}));
-vi.mock("../../src/screens/VibeScreen",()=>({VibeScreen:()=> <p>Vibe</p>}));
+vi.mock("../../src/screens/PluginsScreen",()=>({PluginsScreen:({onOpenProvider}:{onOpenProvider:(provider:string)=>void})=><button onClick={()=>onOpenProvider("demo:main")}>Open provider accounts</button>}));
 vi.mock("../../src/screens/UpdatesScreen",()=>({UpdatesScreen:()=> <p>Updates</p>}));
 vi.mock("../../src/saas/admin",()=>({SaasAdmin:()=> <p>SaaS management</p>}));
-vi.mock("../../src/app/screens/CoreScreens",()=>({createCoreScreens:({navigation}:{navigation:{navigate:(s:string)=>void}})=>[{id:"core:Suppliers",route:"Suppliers",access:{allowed:true},mount:"while-active",render:()=>{state.calls.push("core");return <button onClick={()=>navigation.navigate("SaaS")}>Manage via allowed route</button>;}}]}));
+vi.mock("../../src/app/screens/CoreScreens",()=>({createCoreScreens:({navigation}:{navigation:{navigate:(s:string)=>void}})=>[{id:"core:Suppliers",route:"Suppliers",access:{allowed:true},mount:"while-active",render:()=>{state.calls.push("core");return <><button onClick={()=>navigation.navigate("SaaS")}>Manage via allowed route</button><button onClick={()=>navigation.navigate("Plugins")}>Visit plugin center</button></>;}}]}));
 beforeEach(()=>{state.calls=[];state.desktop=false;window.localStorage.clear();});
 it("does not mount protected content before auth and clears cache before first protected requests",async()=>{
  const original=QueryClient.prototype.clear;const clear=vi.spyOn(QueryClient.prototype,"clear").mockImplementation(function(this:QueryClient){state.calls.push("clear");original.call(this);});
@@ -21,4 +21,14 @@ it("does not mount protected content before auth and clears cache before first p
 });
 it("keeps the SaaS management route accessible when its menu contribution is disabled",async()=>{
  state.desktop=true;render(<HostApp/>);expect(screen.queryByRole("button",{name:"SaaS"})).not.toBeInTheDocument();fireEvent.click(await screen.findByRole("button",{name:"Manage via allowed route"}));expect(await screen.findByText("SaaS management")).toBeInTheDocument();
+});
+it("mounts the plugin center from the host and routes back to supplier accounts",async()=>{
+ state.desktop=true;render(<HostApp/>);
+ fireEvent.click(await screen.findByRole("button",{name:"Visit plugin center"}));
+ fireEvent.click(await screen.findByRole("button",{name:"Open provider accounts"}));
+ expect(await screen.findByRole("button",{name:"Visit plugin center"})).toBeInTheDocument();
+});
+it("does not expose the legacy Vibe terminal entry in the host navigation",async()=>{
+ state.desktop=true;render(<HostApp/>);
+ expect(screen.queryByRole("button",{name:/Vibe|终端/})).not.toBeInTheDocument();
 });

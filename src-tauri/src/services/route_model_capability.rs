@@ -108,6 +108,8 @@ pub(crate) struct AdvertisedModel {
     /// matters to the advertised window: every source's default is resolved into
     /// `context_window` before the entries are folded together.
     pub(crate) upstream_model: String,
+    /// Actual targets folded into this alias. Only the management UI may see them.
+    pub(crate) upstream_models: Vec<String>,
     /// The window advertised for this alias: the largest window any source in
     /// the pool claims for it. `None` keeps the platform default, so a baseline
     /// (wildcard) model and a pre-existing mapping behave exactly as they did
@@ -117,6 +119,8 @@ pub(crate) struct AdvertisedModel {
     /// resolved before the maximum is taken — see
     /// [`contribution_context_window`].
     pub(crate) context_window: Option<u32>,
+    /// Full upstream window, independent of the auto-compact threshold above.
+    pub(crate) max_context_window: Option<u32>,
     /// Efforts advertised for this alias: only the ones every source that
     /// contributed it offers. `None` keeps the baseline profile for the model id.
     pub(crate) reasoning_levels: Option<Vec<String>>,
@@ -141,7 +145,7 @@ const TERRA_REASONING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max
 /// (their enum stops at `max`). The default effort is the last advertised tier,
 /// so this ladder must not carry `ultra` or a fresh account's first request
 /// 400s before the user can change anything.
-const GPT_6_1_SOL_REASONING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const GPT_SOL_REASONING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const LUNA_REASONING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const GPT_55_REASONING_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 const DEFAULT_REASONING_LEVELS: &[&str] = &["low", "medium", "high"];
@@ -159,7 +163,7 @@ const DEEPSEEK_V4_REASONING_LEVELS: &[&str] = &["low", "medium", "high", "max"];
 pub(crate) fn baseline_reasoning_levels(model: &str) -> Option<&'static [&'static str]> {
     match model.trim().to_ascii_lowercase().as_str() {
         "gpt-6-astra" => Some(GPT_6_ASTRA_REASONING_LEVELS),
-        "gpt-6.1-sol" => Some(GPT_6_1_SOL_REASONING_LEVELS),
+        "gpt-6.1-sol" | "gpt-6.2-astra" | "gpt-6.2-sol" => Some(GPT_SOL_REASONING_LEVELS),
         "gpt-5.6-sol" => Some(SOL_REASONING_LEVELS),
         "gpt-5.6-terra" => Some(TERRA_REASONING_LEVELS),
         "gpt-5.6-luna" => Some(LUNA_REASONING_LEVELS),
@@ -276,6 +280,8 @@ const CODEX_ONE_M_UPSTREAM_PREFIXES: &[&str] = &[
 const CODEX_BASELINE_CONTEXT_WINDOWS: &[(&str, u32)] = &[
     ("gpt-6-astra", 1_050_000),
     ("gpt-6.1-sol", CODEX_ONE_M_CONTEXT_WINDOW),
+    ("gpt-6.2-astra", CODEX_ONE_M_CONTEXT_WINDOW),
+    ("gpt-6.2-sol", CODEX_ONE_M_CONTEXT_WINDOW),
     ("gpt-5.6-sol", 272_000),
     ("gpt-5.6-terra", 272_000),
     ("gpt-5.6-luna", 272_000),
@@ -497,7 +503,7 @@ pub(crate) fn codex_model_catalog_payload_with_baseline(
                 "effective_context_window_percent": 95,
                 "experimental_supported_tools": [],
                 "input_modalities": input_modalities,
-                "max_context_window": context_window,
+                "max_context_window": model.max_context_window.unwrap_or(context_window),
                 "priority": index as i32 + 1,
                 "service_tiers": [],
                 "shell_type": "shell_command",
@@ -605,9 +611,11 @@ pub(crate) fn model_matches_with_baseline(
     };
 
     if capability.mappings.is_empty() {
-        return effective_baseline_models(platform, baseline_models)
-            .iter()
-            .any(|model| model.eq_ignore_ascii_case(requested_model));
+        // Claude Code role slots are opt-in, not pass-through model names.
+        return platform != "claude"
+            && effective_baseline_models(platform, baseline_models)
+                .iter()
+                .any(|model| model.eq_ignore_ascii_case(requested_model));
     }
 
     specific_mapping_for_request(&capability.mappings, requested_model, mode).is_some()
@@ -970,6 +978,7 @@ pub(crate) fn advertised_model_catalog_entries_with_baseline_and_capability(
                     // upstream.
                     upstream_model: fallback_target.unwrap_or(model),
                     context_window: None,
+                    max_context_window: None,
                     reasoning_levels: None,
                     supports_one_m: None,
                     supports_image_input: default_supports_image_input(
@@ -1005,6 +1014,7 @@ pub(crate) fn advertised_model_catalog_entries_with_baseline_and_capability(
                 description: &description,
                 upstream_model: to,
                 context_window: mapping.context_window,
+                max_context_window: mapping.max_context_window,
                 reasoning_levels: mapping.reasoning_levels.as_deref(),
                 supports_one_m: None,
                 supports_image_input: mapping
@@ -1088,6 +1098,7 @@ pub(crate) fn client_facing_model_catalog_entries(
                     description: &description,
                     upstream_model: to,
                     context_window: mapping.context_window,
+                    max_context_window: mapping.max_context_window,
                     reasoning_levels: mapping.reasoning_levels.as_deref(),
                     supports_one_m: (platform == "claude")
                         .then_some(mapping.supports_1m == Some(true)),
@@ -1127,13 +1138,7 @@ fn effective_baseline_models(platform: &str, baseline_models: Option<&[String]>)
 
 fn default_client_models(platform: &str) -> &'static [&'static str] {
     match platform {
-        "codex" => &[
-            "gpt-6-astra",
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-5.6-luna",
-            "gpt-5.5",
-        ],
+        "codex" => super::route_pool_baseline_models::DEFAULT_CODEX_BASELINE_MODELS,
         "claude" => &[
             "claude-sonnet-alias",
             "claude-opus-alias",
@@ -1157,6 +1162,7 @@ struct ModelContribution<'a> {
     description: &'a str,
     upstream_model: &'a str,
     context_window: Option<u32>,
+    max_context_window: Option<u32>,
     reasoning_levels: Option<&'a [String]>,
     supports_image_input: bool,
     supports_one_m: Option<bool>,
@@ -1203,6 +1209,7 @@ fn push_unique_model(
         return;
     }
     let claimed_window = contribution_context_window(platform, &contribution);
+    let claimed_max = contribution.max_context_window.filter(|window| *window > 0);
     let key = trimmed.to_ascii_lowercase();
     if seen.insert(key) {
         models.push(AdvertisedModel {
@@ -1210,7 +1217,9 @@ fn push_unique_model(
             base_id: contribution.base_id.trim().to_string(),
             description: contribution.description.to_string(),
             upstream_model: contribution.upstream_model.trim().to_string(),
+            upstream_models: vec![contribution.upstream_model.trim().to_string()],
             context_window: claimed_window,
+            max_context_window: claimed_max,
             reasoning_levels: contribution.reasoning_levels.map(<[String]>::to_vec),
             supports_image_input: contribution.supports_image_input,
             supports_one_m: contribution.supports_one_m,
@@ -1219,6 +1228,10 @@ fn push_unique_model(
         .iter_mut()
         .find(|entry| entry.id.eq_ignore_ascii_case(trimmed))
     {
+        let target = contribution.upstream_model.trim();
+        if !existing.upstream_models.iter().any(|model| model == target) {
+            existing.upstream_models.push(target.to_string());
+        }
         if existing.description == existing.base_id && contribution.description != trimmed {
             existing.description = contribution.description.to_string();
         }
@@ -1259,6 +1272,7 @@ fn push_unique_model(
                 (current, incoming) => current.or(incoming),
             }
         };
+        existing.max_context_window = existing.max_context_window.max(claimed_max);
         existing.supports_image_input =
             existing.supports_image_input && contribution.supports_image_input;
         existing.reasoning_levels = match (
@@ -1459,6 +1473,8 @@ mod tests {
             ),
             vec![
                 "gpt-6-astra",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
                 "gpt-5.6-sol",
                 "gpt-5.6-terra",
                 "gpt-5.6-luna",
@@ -1668,6 +1684,8 @@ mod tests {
             super::advertised_model_ids("codex", &[wildcard, sol], PoolModelMode::Aggregate),
             vec![
                 "gpt-6-astra",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
                 "gpt-5.6-sol",
                 "gpt-5.6-terra",
                 "gpt-5.6-luna",
@@ -1845,7 +1863,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_mapping_can_split_compact_threshold_from_full_window() {
         let capability = parse_model_capability(
             r#"{"model_mappings":[{"from":"gpt-5.6-sol","to":"upstream-sol","context_window":272000,"max_context_window":1000000}]}"#,
@@ -1853,9 +1870,48 @@ mod tests {
         let catalog = codex_model_catalog_payload(&[capability]);
         let models = catalog["models"].as_array().expect("catalog models");
         assert_eq!(models[0]["context_window"], 272_000);
-        assert_eq!(models[0]["max_context_window"], 272_000);
+        assert_eq!(models[0]["max_context_window"], 1_000_000);
     }
 
+    #[test]
+    fn unified_mappings_merge_full_windows_independently_of_compaction() {
+        let a = parse_model_capability(
+            r#"{"model_mappings":[{"from":"shared","to":"a","context_window":300000,"max_context_window":900000}]}"#,
+        );
+        let b = parse_model_capability(
+            r#"{"model_mappings":[{"from":"shared","to":"b","context_window":400000,"max_context_window":600000}]}"#,
+        );
+        for order in [[a.clone(), b.clone()], [b, a]] {
+            let model = &codex_model_catalog_payload(&order)["models"][0];
+            assert_eq!(model["context_window"], 400_000);
+            assert_eq!(model["max_context_window"], 900_000);
+        }
+    }
+
+    #[test]
+    fn unified_mappings_require_an_explicit_claude_slot_or_fallback() {
+        let empty = parse_model_capability("{}");
+        let slot = parse_model_capability(
+            r#"{"model_mappings":[{"from":"claude-sonnet-alias","to":"upstream","supports_1m":true}]}"#,
+        );
+        let fallback =
+            parse_model_capability(r#"{"model_mappings":[{"from":"claude-model","to":"any"}]}"#);
+        let sonnet = Some("claude-sonnet-alias");
+        assert!(!supports_requested_model("claude", &empty, sonnet));
+        assert!(supports_requested_model(
+            "claude",
+            &slot,
+            Some("claude-sonnet-alias[1m]")
+        ));
+        assert!(!supports_requested_model(
+            "claude",
+            &slot,
+            Some("claude-opus-alias")
+        ));
+        assert!(supports_requested_model("claude", &fallback, sonnet));
+    }
+
+    #[test]
     fn codex_catalog_honours_per_mapping_context_and_reasoning_overrides() {
         let capability = parse_model_capability(
             r#"{"model_mappings":[
@@ -2055,12 +2111,10 @@ mod tests {
     /// either — the editor would offer an effort the catalog then filters out, or
     /// show "default" for a window the catalog sizes differently.
     #[test]
-    #[ignore = "source model capability fixture is not shipped in the standalone build"]
     fn the_capability_tables_match_the_shared_fixture() {
         let raw = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("resources")
-                .join("codex-model-capability.json"),
+                .join("../fixtures/codex-model-capability.json"),
         )
         .expect("read fixture");
         let fixture: Value = serde_json::from_str(&raw).expect("fixture json");
@@ -2360,6 +2414,8 @@ mod tests {
             advertised_model_ids("codex", &[capability.clone()]),
             vec![
                 "gpt-6-astra",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
                 "gpt-5.6-sol",
                 "gpt-5.6-terra",
                 "gpt-5.6-luna",
@@ -2692,6 +2748,8 @@ mod tests {
             ids,
             vec![
                 "openai/gpt-6-astra",
+                "openai/gpt-6.2-astra",
+                "openai/gpt-6.2-sol",
                 "openai/gpt-5.6-sol",
                 "openai/gpt-5.6-terra",
                 "openai/gpt-5.6-luna",

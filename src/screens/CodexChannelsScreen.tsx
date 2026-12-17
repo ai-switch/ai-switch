@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { AgentIcon, type AgentIconPlatform } from "../components/brand/AgentIcon";
+import { SupplierFilterSelect } from "../components/accounts/SupplierFilterSelect";
 import type { AccountModality } from "../lib/accountModalities";
-import type { PlatformId } from "../lib/api/types";
 import { useI18n, type TranslationKey } from "../lib/i18n";
 import { AUDIO_CAPABILITY } from "../lib/audioPlatforms";
 import { VIDEO_CAPABILITY } from "../lib/videoPlatforms";
@@ -41,15 +40,6 @@ const SEGMENT_LABEL_KEYS: Record<CodexSegment, TranslationKey> = {
   vector: "codex.segment.vector",
 };
 
-/// 段图标。「通用」用的是 codex 的图标——那一段**就是** codex 池。
-const SEGMENT_ICONS: Record<CodexSegment, AgentIconPlatform> = {
-  general: "codex",
-  image: "image",
-  video: "video",
-  audio: "audio",
-  vector: "vector",
-};
-
 /// 记住上次选的段：常切的人不用每次重新点，也不至于每次进 codex 都被弹到别的段。
 function readStoredSegment(): CodexSegment {
   try {
@@ -72,9 +62,7 @@ function storeSegment(segment: CodexSegment) {
 }
 
 export function CodexChannelsScreen({
-  onOpenSessions,
   onOpenClientSetup,
-  onOpenTraffic,
   sidebarCollapsed,
   onPoolScopeFocusConsumed,
   onProviderFilterFocusConsumed,
@@ -84,9 +72,7 @@ export function CodexChannelsScreen({
   modality,
   hideSegmentTabs = false,
 }: {
-  onOpenSessions?: (platform: PlatformId) => void;
   onOpenClientSetup?: (platform: string, clientKey?: string) => void;
-  onOpenTraffic?: () => void;
   sidebarCollapsed?: boolean;
   onPoolScopeFocusConsumed?: (nonce: number) => void;
   onProviderFilterFocusConsumed?: (nonce: number) => void;
@@ -104,7 +90,7 @@ export function CodexChannelsScreen({
 }) {
   const { t } = useI18n();
   const [storedSegment, setSegment] = useState<CodexSegment>(() =>
-    initialSegment ?? readStoredSegment(),
+    providerFilterFocus ? "general" : initialSegment ?? readStoredSegment(),
   );
   const segment = modality ?? storedSegment;
 
@@ -113,45 +99,30 @@ export function CodexChannelsScreen({
     storeSegment(next);
   };
 
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      {!hideSegmentTabs && <div
-        aria-label={t("codex.segments")}
-        className="flex shrink-0 flex-wrap items-center gap-1 border-b border-stone-200 px-1 pb-2"
-        role="tablist"
-      >
-        {SEGMENTS.map((item) => (
-          <button
-            aria-selected={segment === item}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-semibold motion-control ${
-              segment === item
-                ? "bg-stone-900 text-white"
-                : "text-stone-600 hover:bg-stone-100"
-            }`}
-            key={item}
-            onClick={() => select(item)}
-            role="tab"
-            type="button"
-          >
-            <AgentIcon className="h-3.5 w-3.5" platform={SEGMENT_ICONS[item]} />
-            {t(SEGMENT_LABEL_KEYS[item])}
-          </button>
-        ))}
-      </div>}
+  const typeFilter = (
+    <SupplierFilterSelect
+      ariaLabel={t("codex.segments")}
+      label={t("suppliers.typeLabel")}
+      onChange={(value) => select(value as CodexSegment)}
+      options={SEGMENTS.map((item) => ({ value: item, label: t(SEGMENT_LABEL_KEYS[item]) }))}
+      value={segment}
+    />
+  );
 
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <AccountsScreen
         key={segment}
         modality={segment}
         capabilityFilter={SEGMENT_CAPABILITIES[segment]}
-        onOpenSessions={onOpenSessions}
         onOpenClientSetup={onOpenClientSetup}
-        onOpenTraffic={onOpenTraffic}
         onPoolScopeFocusConsumed={segment === "general" ? onPoolScopeFocusConsumed : undefined}
         onProviderFilterFocusConsumed={segment === "general" ? onProviderFilterFocusConsumed : undefined}
         platform="codex"
         poolScopeFocus={segment === "general" ? poolScopeFocus : undefined}
         providerFilterFocus={segment === "general" ? providerFilterFocus : undefined}
         sidebarCollapsed={sidebarCollapsed}
+        toolbarLeading={hideSegmentTabs ? undefined : typeFilter}
       />
     </div>
   );

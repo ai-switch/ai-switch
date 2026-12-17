@@ -28,6 +28,7 @@ const MAX_PAGE_SIZE: i64 = 100;
 pub async fn get_usage_overview_core(
     pool: &SqlitePool,
     since: Option<String>,
+    until: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
     utc_offset_minutes: Option<i32>,
@@ -35,14 +36,14 @@ pub async fn get_usage_overview_core(
     client_key: Option<String>,
     account_key: Option<String>,
 ) -> Result<UsageOverview, AppError> {
-    let window = super::usage_stats::parse_window(since.as_deref())?;
+    let since = since.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let until = until.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let window = super::usage_stats::parse_window_bounded(since, until)?;
     let (page, page_size) = normalize_pagination(page, page_size);
     usage_overview_service::build_usage_overview(
         pool,
-        since
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty()),
+        since,
+        until,
         page,
         page_size,
         window,
@@ -124,6 +125,7 @@ mod tests {
         let error = get_usage_overview_core(
             &pool,
             Some("last tuesday".to_string()),
+            None,
             None,
             None,
             None,

@@ -98,6 +98,7 @@ pub(crate) fn setup_core_runtime(
 }
 
 pub(crate) async fn shutdown_runtime(state: &crate::app_state::AppState, owner: &CoreRuntimeOwner) {
+    state.provider_tasks.shutdown();
     // Serialize the entire host teardown, not just the final guard wait.
     let mut core = owner.lock().await;
     if let Err(error) = crate::services::web_service::WebService::shutdown_for_exit(state).await {

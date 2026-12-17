@@ -245,7 +245,10 @@ mod tests {
             .await
             .expect("backfill");
         assert_eq!(summary.filled, 1);
-        assert_eq!(stored_id(&pool, &id).await.as_deref(), Some("resp_plain_123"));
+        assert_eq!(
+            stored_id(&pool, &id).await.as_deref(),
+            Some("resp_plain_123")
+        );
     }
 
     #[tokio::test]
@@ -293,7 +296,10 @@ mod tests {
             .await
             .expect("backfill");
         assert_eq!(summary.filled, 0);
-        assert_eq!(stored_id(&pool, &id).await.as_deref(), Some("resp_existing"));
+        assert_eq!(
+            stored_id(&pool, &id).await.as_deref(),
+            Some("resp_existing")
+        );
     }
 
     #[tokio::test]

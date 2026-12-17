@@ -179,7 +179,7 @@ impl RouteModelTestService {
                 recoverable: true,
             })?;
         let failure_policy =
-            RouteCredentialFailurePolicy::from_config_json(&credential.config_json);
+            crate::services::builtin_plugins::effective_policy(&credential.config_json);
         let start = Instant::now();
 
         let parts = match build_model_test_request_with_tool_call(
@@ -479,7 +479,7 @@ impl RouteModelTestService {
         let credential = credentials[selected_index].clone();
         validate_model_test_credential(platform_id, &credential)?;
         let failure_policy =
-            RouteCredentialFailurePolicy::from_config_json(&credential.config_json);
+            crate::services::builtin_plugins::effective_policy(&credential.config_json);
         let start = Instant::now();
         let parts = match build_model_test_request_with_tool_call(
             &credential,
@@ -1804,20 +1804,22 @@ async fn finish_outcome(
                 .as_deref()
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("upstream returned {}", status.as_u16()));
-            RouteCredentialRepository::record_transient_failure(
+            RouteCredentialRepository::record_transient_failure_with_status(
                 pool,
                 &credential.id,
                 "model_test_status",
+                Some(status.as_u16()),
                 &message,
                 Some(response_body.as_bytes()),
                 scope_for("model_test_status", Some(status.as_u16())),
             )
             .await?;
         } else if let Some(failure) = semantic_failure.as_ref() {
-            RouteCredentialRepository::record_transient_failure(
+            RouteCredentialRepository::record_transient_failure_with_status(
                 pool,
                 &credential.id,
                 "semantic_response_transient",
+                response_status,
                 &failure.message,
                 Some(response_body.as_bytes()),
                 scope_for("semantic_response_transient", Some(200)),
@@ -3331,6 +3333,57 @@ mod tests {
         assert_eq!(credential.status, "ok");
         assert_eq!(credential.transient_failure_count, 0);
         assert!(credential.next_retry_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn v2_policy_model_test_ignores_stale_flat_retry_count() {
+        let pool = create_memory_pool().await.expect("pool");
+        run_migrations(&pool).await.expect("migrations");
+        let (base_url, calls) = start_flaky_body_test_server(
+            1,
+            r#"{"choices":[{"message":{"content":"ai-switch-ok"}}]}"#,
+        )
+        .await;
+        let credential_id = create_api_credential_with_config(
+            &pool,
+            &base_url,
+            json!({
+                "failure_policy": {"retry_count": 0},
+                "pipeline": {
+                    "version": 2,
+                    "request": {"mode": "process", "chain": []},
+                    "response": {"mode": "process", "chain": []},
+                    "recovery": {"mode": "process", "chain": [{
+                        "id": "builtin.recovery.retry", "enabled": true,
+                        "config": {"retry_count": 1, "retry_interval_ms": 0}
+                    }]}
+                }
+            }),
+        )
+        .await;
+        RoutePoolService::set_members(
+            &pool,
+            SetRoutePoolMembersInput {
+                platform: "codex".to_string(),
+                account_ids: vec![credential_id],
+            },
+        )
+        .await
+        .expect("members");
+        let outcome = RouteModelTestService::test_model(
+            &pool,
+            RoutePoolModelTestRequest {
+                platform: "codex".to_string(),
+                account_id: None,
+                model: None,
+                interface_format: None,
+                test_tool_call: false,
+            },
+        )
+        .await
+        .expect("outcome");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(outcome.success);
     }
 
     #[tokio::test]

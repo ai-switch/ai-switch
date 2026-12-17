@@ -38,13 +38,19 @@ describe("agent setup", () => {
     const settings = readFileSync("src/screens/SettingsScreen.tsx", "utf8");
     const accounts = readFileSync("src/screens/AccountsScreen.tsx", "utf8");
     const apiTypes = readFileSync("src/lib/api/types.ts", "utf8");
-    for (const label of ["Terminal", "Web", "Tailscale", "SaaS", "Update"]) {
-      const found = [layout, settings, accounts].some((source) =>
+    const host = readFileSync("src/host/HostApp.tsx", "utf8");
+    const slots = readFileSync("src/host/settings.tsx", "utf8");
+    const web = readFileSync("src/components/settings/web-service-settings.tsx", "utf8");
+    expect(settings).toContain('renderContributions("network.host")');
+    expect(slots).toMatch(/slot:\s*"network.host"[^}]*<WebServiceSettings/);
+    expect(web).toContain("<TailscaleFunnelSettings");
+    for (const label of ["Terminal", "Web", "SaaS", "Update"]) {
+      const found = [layout, settings, accounts, host, slots, web].some((source) =>
         source.toLowerCase().includes(label.toLowerCase()),
       );
       expect(found, `${label} entry must survive`).toBe(true);
     }
-    expect(readFileSync("src/host/settings.tsx", "utf8")).toContain("plugin-management-settings");
+    expect(slots).toContain("plugin-management-settings");
     expect(settings).toContain("renderContributions(\"plugins.cards\")");
     expect(settings).not.toContain("plugin-management-settings");
     expect(settings).toContain("PluginsSettings");

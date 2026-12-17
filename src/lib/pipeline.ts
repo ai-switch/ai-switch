@@ -1,6 +1,7 @@
 //! Pipeline contract and v1 -> v2 migration, adapted from otools-ai-switch v0.6.2.
 //! Unknown config keys and disabled instance order/ids are preserved.
 
+import defaultRules from "../../src-tauri/src/services/builtin_plugins/scripts/failure-rules.json";
 import type { PipelineConfig, PluginInstance, RouteCredentialFailurePolicy } from "./api/types";
 import { plaintextReasoningMatchedHost } from "./responsesPlaintextReasoning";
 import { crossResourceStripMatchedHost } from "./responsesCrossResourceStrip";
@@ -94,7 +95,7 @@ function recoveryPlugins(policy: RouteCredentialFailurePolicy, legacy = false): 
     plug("builtin.recovery.retry", retry_count > 0 || failover_enabled || stream_prelude_wait_ms > 0, {
       retry_count, retry_interval_ms, max_retry_elapsed_seconds, capacity_retry_interval_ms,
       retry_class_limits, failover_enabled, stream_prelude_wait_ms,
-      ...(legacy ? { legacy_matching: true } : { rules: [] }),
+      ...(legacy ? { legacy_matching: true } : { rules: structuredClone(defaultRules) }),
     }),
     plug("builtin.recovery.accountHealth", cooldown_enabled || error_status_enabled, {
       cooldown_enabled, cooldown_seconds, semantic_error_threshold, error_status_enabled,
@@ -253,7 +254,10 @@ export function resolvePipeline(configJson: string, baseUrl = ""): PipelineConfi
       const id = `builtin.request.${suffix}`;
       pipeline.request.chain = pipeline.request.chain.filter((item) => item.id !== id);
       if (config[key] !== off && config[key] !== false) {
-        pipeline.request.chain.push(plug(id, true, field ? { [field]: config[key] } : {}));
+        const value = suffix === "encryptedContentCleanup"
+          ? config.responses_encrypted_content_aggressive_strip === true
+          : config[key];
+        pipeline.request.chain.push(plug(id, true, field ? { [field]: value } : {}));
       }
     }
     if (config.turn_reminder === true) {
@@ -343,4 +347,40 @@ export function writePipelineToConfig(
 ): void {
   config.pipeline = pipeline;
   if ((pipeline.catalog_revision ?? 0) >= 1) delete config.headers;
+}
+
+// Validate active instances separately: stream and pre-output retries have
+// independent budgets, and invalid runtime policy patches are ignored.
+const recoveryLimits: Record<string, [number, number, string]> = {
+  retry_count: [0, 10, "额外重试次数必须是 0-10 的整数"],
+  retry_interval_ms: [0, 60_000, "重试间隔必须是 0-60000 毫秒的整数"],
+  semantic_error_threshold: [1, 1_000, "异常触发次数必须是 1-1000 的整数"],
+  cooldown_seconds: [1, 86_400, "失败冷却需在 1 到 86400 秒之间。"],
+  stream_continue_max: [0, 10, "最多续写轮次必须是 0-10 的整数"],
+  capacity_retry_interval_ms: [0, 60_000, "容量类重试间隔必须是 0-60000 毫秒的整数"],
+  max_retry_elapsed_seconds: [0, 86_400, "重试总时长上限必须是 0-86400 秒的整数"],
+  stream_prelude_wait_ms: [0, 600_000, "建流等待窗口必须是 0-600000 毫秒的整数"],
+};
+
+export function recoveryValidationError(pipeline: PipelineConfig): string | null {
+  if (pipeline.recovery?.mode !== "process") return null;
+  for (const item of pipeline.recovery.chain) {
+    if (!item.enabled || !builtinPolicyDomains[item.id]) continue;
+    for (const [key, [min, max, message]] of Object.entries(recoveryLimits)) {
+      const value = item.config[key];
+      if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)) return message;
+    }
+    const limits = item.config.retry_class_limits;
+    if (!limits || typeof limits !== "object") continue;
+    for (const [key, label] of Object.entries({
+      transport: "网络连接 / 超时", server_error: "上游 5xx / 408", rate_limit: "限流 429",
+      capacity: "容量不足 / 高负载", semantic: "其它响应内错误",
+    })) {
+      const value = (limits as Record<string, unknown>)[key];
+      if (value != null && (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 1_000)) {
+        return `「${label}」的额外重试次数必须是 0-1000 的整数，留空表示跟随通用`;
+      }
+    }
+  }
+  return null;
 }

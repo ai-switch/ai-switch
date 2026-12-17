@@ -3,6 +3,8 @@ use std::collections::HashSet;
 
 pub(crate) const DEFAULT_CODEX_BASELINE_MODELS: &[&str] = &[
     "gpt-6-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
     "gpt-5.6-sol",
     "gpt-5.6-terra",
     "gpt-5.6-luna",

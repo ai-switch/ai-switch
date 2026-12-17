@@ -18,6 +18,7 @@ use std::sync::{
 /// read on the code paths under test; the rest are inert defaults.
 fn test_app_state(pool: SqlitePool) -> AppState {
     AppState {
+        provider_tasks: Default::default(),
         paths: crate::paths::AppPaths::from_data_dir(
             std::env::temp_dir().join(format!("ai-switch-saas-proxy-test-{}", uuid::Uuid::new_v4())),
         ),

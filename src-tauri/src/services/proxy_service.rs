@@ -10,6 +10,11 @@ const PROXY_ENV_KEYS: [&str; 6] = [
     "all_proxy",
 ];
 
+/// A provider feature requires direct HTTPS. Never bypass an application or environment proxy.
+pub(crate) fn proxy_configured() -> bool {
+    PROXY_ENV_KEYS.iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
 /// The proxy URL the user typed, trimmed; `None` when it is missing or blank.
 pub fn normalized_proxy_url(settings: &AppSettings) -> Option<&str> {
     settings

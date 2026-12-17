@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { containDialogTab } from "./accountDialogFocus";
 import { useEffect, useRef, type FormEvent, type ReactNode } from "react";
 
 export type QuickEditDialogProps = {
@@ -8,6 +9,8 @@ export type QuickEditDialogProps = {
   children: ReactNode;
   error?: string | null;
   saving?: boolean;
+  submitLabel?: string;
+  submitDisabled?: boolean;
   onClose: () => void;
   onSubmit: () => void;
 };
@@ -27,6 +30,8 @@ export function QuickEditDialog({
   children,
   error,
   saving = false,
+  submitLabel = "保存",
+  submitDisabled = false,
   onClose,
   onSubmit,
 }: QuickEditDialogProps) {
@@ -63,7 +68,7 @@ export function QuickEditDialog({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    onSubmit();
+    if (!saving && !submitDisabled) onSubmit();
   };
 
   return (
@@ -83,6 +88,7 @@ export function QuickEditDialog({
         // native interactive validation would silently swallow the submit and pop
         // a browser bubble instead of the message this dialog renders.
         noValidate
+        onKeyDown={containDialogTab}
         onSubmit={submit}
         ref={dialogRef}
         role="dialog"
@@ -134,10 +140,10 @@ export function QuickEditDialog({
           </button>
           <button
             className="rounded-lg bg-stone-900 px-3 py-1.5 text-[12px] font-semibold text-white motion-control hover:bg-stone-800 disabled:opacity-50"
-            disabled={saving}
+            disabled={saving || submitDisabled}
             type="submit"
           >
-            {saving ? "保存中…" : "保存"}
+            {saving ? "保存中…" : submitLabel}
           </button>
         </footer>
       </form>

@@ -95,6 +95,20 @@ pnpm build
 pnpm tauri:build
 ```
 
+### 双仓共享代码检查
+
+```sh
+pnpm shared-core:test
+pnpm shared-core:check
+pnpm shared-core:pair --peer "../另一仓库"
+```
+
+两仓都安装依赖后，可从任一仓运行 `pair`，`--peer` 指向另一仓的本地 checkout。`check` 只验证当前仓是否符合记录的基线，不代表另一仓一致。需要机器可读输出时，用 `pnpm --silent shared-core:check --format json` 查看实测 HEAD、受管文件哈希和问题列表。
+
+`config/shared-core.json` 区分必须同步的 `shared`、允许不同的 `host-adapter` 和待收敛的 `pending`，只检查清单声明的范围。文本只统一 CRLF/LF。前端检查会沿导入链检查宿主依赖；Rust 检查只检查清单列出的源码中的显式模块路径，不能替代两仓编译和测试。
+
+修改公共代码时，先在两端验证行为，再一起审查并更新清单中的共享哈希和快照。`baselineEvidence` 是登记时的工作区快照，不是 Git 提交内容的证明。工具不会复制文件、自动更新基线或联网。
+
 ## 发布自动化
 
 推送版本 tag 后，GitHub Actions 会自动构建并发布跨平台的 Release 资产。

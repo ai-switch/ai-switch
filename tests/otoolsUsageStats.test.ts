@@ -46,6 +46,26 @@ describe("usage stats and CSV export contracts", () => {
     expect(csv.content).not.toContain("sk-synthetic");
   });
 
+  it("forwards the exclusive end boundary before request-log filters", async () => {
+    invoke.mockResolvedValueOnce({ totals: {}, speed: {}, rows: [] });
+    await getUsageOverview(
+      "2026-11-20T12:00:00Z",
+      1,
+      20,
+      "2026-11-20T13:00:00Z",
+      false,
+      "cursor",
+      null,
+    );
+    expect(invoke.mock.calls[0][1]).toMatchObject({
+      since: "2026-11-20T12:00:00Z",
+      until: "2026-11-20T13:00:00Z",
+      include_session_only: false,
+      client_key: "cursor",
+      account_key: null,
+    });
+  });
+
   it("keeps the existing overview contract intact", async () => {
     invoke.mockResolvedValueOnce({ totals: {}, speed: {}, rows: [] });
     await getUsageOverview(null, 1, 20);
@@ -54,14 +74,14 @@ describe("usage stats and CSV export contracts", () => {
   });
   it("forwards request log filters without changing the statistics default", async () => {
     invoke.mockResolvedValue({ totals: {}, rows: [] });
-    await getUsageOverview(null, 2, 20, false, "gemini_cli", "credential-stable-id");
+    await getUsageOverview(null, 2, 20, null, false, "gemini_cli", "credential-stable-id");
     expect(invoke.mock.calls[0][1]).toMatchObject({
       include_session_only: false,
       client_key: "gemini_cli",
       account_key: "credential-stable-id",
       page: 2,
     });
-    await getUsageOverview(null, 1, 20);
+    await getUsageOverview(null, 1, 20, null);
     expect(invoke.mock.calls[1][1]).toMatchObject({
       include_session_only: true,
       client_key: null,

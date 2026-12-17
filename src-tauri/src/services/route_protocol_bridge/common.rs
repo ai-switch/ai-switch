@@ -434,10 +434,7 @@ fn repair_call_id_in_item(
             let existing = non_blank_str(object.get("call_id")).map(str::to_string);
             match existing {
                 Some(call_id) => {
-                    if let Some(index) = pending
-                        .iter()
-                        .position(|entry| entry.call_id == call_id)
-                    {
+                    if let Some(index) = pending.iter().position(|entry| entry.call_id == call_id) {
                         pending.remove(index);
                     }
                 }
@@ -1243,7 +1240,10 @@ mod tests {
 
         let repaired = repair_blank_responses_call_ids(&serde_json::to_vec(&body).unwrap())
             .expect("repair runs");
-        assert!(repaired.is_none(), "nothing was wrong, so no bytes are spent");
+        assert!(
+            repaired.is_none(),
+            "nothing was wrong, so no bytes are spent"
+        );
     }
 
     #[test]
@@ -1308,7 +1308,10 @@ mod tests {
 
         let repaired = repair_blank_responses_call_ids(&serde_json::to_vec(&body).unwrap())
             .expect("repair runs");
-        assert!(repaired.is_none(), "an ambiguous pairing must not be rewritten");
+        assert!(
+            repaired.is_none(),
+            "an ambiguous pairing must not be rewritten"
+        );
     }
 
     #[test]

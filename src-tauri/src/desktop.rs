@@ -36,7 +36,7 @@ use commands::platform_commands::list_platform_capabilities;
 use commands::plugin_commands::{
     get_plugin_pack_detail, install_plugin_pack_folder, install_plugin_pack_url,
     list_builtin_plugins, list_enabled_plugin_presets, list_plugin_packs, set_plugin_pack_enabled,
-    uninstall_plugin_pack,
+    plugin_account_usage, plugin_registry_read, set_builtin_account_plugin, uninstall_plugin_pack,
 };
 use commands::route_credential_commands::{
     archive_route_credentials, clear_route_credential_failure_state,
@@ -64,8 +64,8 @@ use commands::route_pool_commands::{
 use commands::route_proxy_commands::{
     get_claude_slot_plan, get_route_proxy_active_attempts, get_route_proxy_key,
     get_route_proxy_pool_member_ids, get_route_proxy_status, list_route_proxy_account_summaries,
-    list_route_proxy_models, route_config_write_is_stale, start_route_proxy, stop_route_proxy,
-    write_route_proxy_configs,
+    list_route_proxy_catalog, list_route_proxy_models, route_config_write_is_stale,
+    start_route_proxy, stop_route_proxy, write_route_proxy_configs,
 };
 use commands::route_proxy_diagnostics_commands::save_route_proxy_diagnostics_export;
 use commands::route_proxy_https_commands::{
@@ -364,6 +364,7 @@ pub fn run() {
     // Apply the user's proxy before any HTTP client is built, so reqwest picks
     // it up for the process's lifetime. A disabled setting leaves externally
     // set proxy env vars untouched.
+    crate::services::plugin_service::PluginService::configure(&paths);
     let route_proxy = RouteProxyRuntimeState::default();
     services::core_runtime::prepare_core(
         &paths,
@@ -390,6 +391,7 @@ pub fn run() {
     }
 
     let state = AppState {
+        provider_tasks: Default::default(),
         paths,
         pool,
         config_writes: ConfigWriteRuntimeState::default(),
@@ -662,6 +664,7 @@ pub fn run() {
             get_route_proxy_pool_member_ids,
             get_route_proxy_active_attempts,
             list_route_proxy_account_summaries,
+            list_route_proxy_catalog,
             list_route_proxy_models,
             get_claude_slot_plan,
             write_route_proxy_configs,
@@ -704,6 +707,18 @@ pub fn run() {
             set_plugin_pack_enabled,
             list_enabled_plugin_presets,
             list_builtin_plugins,
+            commands::plugin_commands::account_provider_catalog,
+            commands::plugin_commands::account_provider_match,
+            commands::plugin_commands::account_provider_preview,
+            commands::plugin_commands::account_provider_apply,
+            commands::plugin_commands::account_provider_grant,
+            commands::plugin_commands::account_provider_consent,
+            commands::plugin_commands::account_provider_revoke,
+            commands::plugin_commands::account_provider_run,
+            commands::plugin_commands::account_provider_cancel,
+            plugin_account_usage,
+            set_builtin_account_plugin,
+            plugin_registry_read,
             start_subscription_oauth,
             get_subscription_oauth_status,
             cancel_subscription_oauth,

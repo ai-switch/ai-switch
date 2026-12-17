@@ -160,7 +160,7 @@ pub struct StageOutcome {
     pub headers: Vec<(String, Option<String>)>,
 }
 
-fn merged_config(id: &str, config: &Value) -> Value {
+pub(super) fn merged_config(id: &str, config: &Value) -> Value {
     let mut merged = super::builtin_plugins::get(id)
         .map(|d| d.defaults)
         .unwrap_or_default();
@@ -177,12 +177,22 @@ fn merged_config(id: &str, config: &Value) -> Value {
     if let Some(config) = config.as_object() {
         merged.extend(config.clone());
     }
+    if config["legacy_matching"].as_bool() == Some(true) && config.get("rules").is_none() {
+        merged.remove("rules");
+    }
     if !merged.contains_key("script") {
         if let Some(script) = super::builtin_plugins::embedded_script(id) {
             merged.insert("script".into(), Value::String(script.into()));
         }
     }
     Value::Object(merged)
+}
+
+pub(super) fn descriptor(id: &str) -> Option<super::builtin_plugins::BuiltinPluginDescriptor> {
+    if id.starts_with("pack:") {
+        return super::plugin_service::loaded(id).map(|p| p.descriptor.clone());
+    }
+    super::builtin_plugins::get(id)
 }
 
 fn declares_hook(id: &str, hook: &str) -> bool {
@@ -194,6 +204,11 @@ fn declares_hook(id: &str, hook: &str) -> bool {
 }
 
 pub fn lifecycle_hook(id: &str, hook: &str, event: &Value, context: &Value) -> Option<Value> {
+    if id.starts_with("pack:") {
+        let package = super::plugin_service::loaded(id)?;
+        let result = package.invoke(hook, event, context, &context["config"])?;
+        return (result.body != *event).then_some(result.body);
+    }
     if !declares_hook(id, hook) {
         return None;
     }
@@ -218,39 +233,66 @@ pub fn failure_actions(
         if !seen.insert(&entry.id) {
             continue;
         }
-        let Some(descriptor) = super::builtin_plugins::get(&entry.id) else {
-            continue;
+        let (caps, result) = if entry.id.starts_with("pack:") {
+            let Some(package) = super::plugin_service::loaded(&entry.id) else {
+                continue;
+            };
+            let mut context = context.as_object().cloned().unwrap_or_default();
+            context.insert("phase".into(), "onFailure".into());
+            context.insert("plugin_id".into(), entry.id.clone().into());
+            let Some(result) = package.invoke(
+                "onFailure",
+                event,
+                &Value::Object(context),
+                &Value::Object(entry.config.clone()),
+            ) else {
+                continue;
+            };
+            if result.body == *event {
+                continue;
+            }
+            (
+                package.descriptor.capabilities.clone().unwrap_or_default(),
+                result.body,
+            )
+        } else {
+            let Some(descriptor) = super::builtin_plugins::get(&entry.id) else {
+                continue;
+            };
+            let config = merged_config(&entry.id, &Value::Object(entry.config.clone()));
+            if config["script"].as_str() != super::builtin_plugins::embedded_script(&entry.id) {
+                continue;
+            }
+            let mut context = context.as_object().cloned().unwrap_or_default();
+            context.insert("config".into(), config);
+            context.insert("phase".into(), "onFailure".into());
+            context.insert("plugin_id".into(), entry.id.clone().into());
+            let Some(result) =
+                lifecycle_hook(&entry.id, "onFailure", event, &Value::Object(context))
+            else {
+                continue;
+            };
+            (descriptor.capabilities.unwrap_or_default(), result)
         };
-        let config = merged_config(&entry.id, &Value::Object(entry.config.clone()));
-        if config["script"].as_str() != super::builtin_plugins::embedded_script(&entry.id) {
-            continue;
-        }
-        let mut context = context.as_object().cloned().unwrap_or_default();
-        context.insert("config".into(), config);
-        let Some(result) = lifecycle_hook(&entry.id, "onFailure", event, &Value::Object(context))
+        let Some(commands) =
+            plugin_host::checked_actions(&entry.id, &caps, "onFailure", phase, &result)
         else {
             continue;
         };
-        let Some(commands) = result.get("actions").and_then(Value::as_array) else {
-            continue;
-        };
-        if commands.len() > super::plugin_actions::MAX_EFFECTS_PER_HOOK {
-            continue;
-        }
-        let caps = descriptor.capabilities.unwrap_or_default();
         for command in commands {
-            let required = match (command["type"].as_str(), phase) {
-                (Some("retry" | "next_account" | "return"), "before_output" | "stream") => {
-                    "retry.request"
-                }
-                (Some("continue"), "stream") => "stream.continue",
-                (Some("request.replace"), "request_recovery") if command["body"].is_object() => {
-                    "request.transform"
-                }
-                (Some("account.failure"), "account_failure") => "account.write",
-                _ => continue,
-            };
-            if caps.iter().any(|cap| cap == required) {
+            // Only recovery decisions are consumed here. Persistent commands
+            // belong exclusively to AccountHooks and its transaction.
+            if matches!(
+                command["type"].as_str(),
+                Some(
+                    "retry"
+                        | "next_account"
+                        | "return"
+                        | "continue"
+                        | "request.replace"
+                        | "account.failure"
+                )
+            ) {
                 actions.push((entry.id.clone(), command.clone()));
             }
         }
@@ -259,6 +301,11 @@ pub fn failure_actions(
 }
 
 pub fn policy_hook(id: &str, config: &Value, context: &Value) -> Option<Value> {
+    if id.starts_with("pack:") {
+        let package = super::plugin_service::loaded(id)?;
+        let result = package.invoke("policy", &serde_json::json!({}), context, config)?;
+        return result.body.is_object().then_some(result.body);
+    }
     let descriptor = super::builtin_plugins::get(id)?;
     if !descriptor
         .capabilities
@@ -333,8 +380,11 @@ pub fn apply_chain(
     };
     let entries = direction.chain.iter().filter(|entry| entry.enabled);
     for entry in entries {
-        let descriptor = super::builtin_plugins::get(&entry.id);
-        let matches = descriptor.as_ref().map_or(
+        let package = super::plugin_service::loaded(&entry.id);
+        if entry.id.starts_with("pack:") && package.is_none() { continue; }
+        let builtin = if package.is_none() { super::builtin_plugins::get(&entry.id) } else { None };
+        let descriptor = package.as_ref().map(|p| &p.descriptor).or(builtin.as_ref());
+        let matches = descriptor.map_or(
             stage == if response { "response" } else { "perAttempt" },
             |d| {
                 (d.stage == stage
@@ -358,20 +408,25 @@ pub fn apply_chain(
         if !matches {
             continue;
         }
-        let config = merged_config(&entry.id, &Value::Object(entry.config.clone()));
-        if config.get("script").and_then(Value::as_str).is_none() {
-            continue;
-        }
         let mut ctx = context.as_object().cloned().unwrap_or_default();
         ctx.insert("stage".into(), Value::String(stage.into()));
-        let outcome = plugin_host::invoke(&entry.id, hook, &value, &Value::Object(ctx), &config);
-        output.headers.extend(outcome.headers);
-        if let Some(bytes) = outcome.bytes {
+        let config = Value::Object(entry.config.clone());
+        let (next, bytes, headers) = if let Some(package) = package {
+            let Some(outcome) = package.invoke(hook, &value, &Value::Object(ctx), &config) else { continue };
+            (outcome.body, outcome.bytes, outcome.headers)
+        } else {
+            let config = merged_config(&entry.id, &config);
+            if config.get("script").and_then(Value::as_str).is_none() { continue; }
+            let outcome = plugin_host::invoke(&entry.id, hook, &value, &Value::Object(ctx), &config);
+            (outcome.value, outcome.bytes, outcome.headers)
+        };
+        output.headers.extend(headers);
+        if let Some(bytes) = bytes {
             output.bytes = bytes;
             break;
         }
-        if !outcome.value.is_null() && outcome.value != value {
-            value = outcome.value;
+        if !next.is_null() && next != value {
+            value = next;
             output.bytes = serde_json::to_vec(&value).unwrap_or_else(|_| output.bytes.clone());
         }
     }
@@ -424,7 +479,13 @@ pub(super) fn sensitive_header(name: &str) -> bool {
 const FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 const FETCH_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-fn is_public_ip(ip: IpAddr) -> bool {
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let octets = v.octets();
@@ -816,3 +877,6 @@ mod tests {
         assert!(read_image_limited(response, 4).await.is_none());
     }
 }
+
+#[cfg(test)]
+mod provider_tests;

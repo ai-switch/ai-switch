@@ -61,8 +61,11 @@ pub async fn get_route_credential(
 pub async fn create_api_route_credential(
     state: State<'_, AppState>,
     input: CreateApiRouteCredentialInput,
+    provider_draft: Option<crate::services::provider_account::ProviderDraft>,
 ) -> Result<RouteCredential, ApiError> {
-    RouteCredentialService::create_api(&state.pool, input)
+    let _guard=crate::services::plugin_actions::LIFECYCLE.read().await;
+    let catalog=crate::services::plugin_service::PluginService::catalog_under_lock(&state.paths).await?;
+    RouteCredentialService::create_api_with_catalog(&state.pool, input, &catalog, provider_draft)
         .await
         .map_err(ApiError::from)
 }
@@ -92,8 +95,11 @@ pub async fn update_route_credential(
     state: State<'_, AppState>,
     id: String,
     input: UpdateRouteCredentialInput,
+    provider_draft: Option<crate::services::provider_account::ProviderDraft>,
 ) -> Result<RouteCredential, ApiError> {
-    RouteCredentialService::update(&state.pool, id, input)
+    let _guard=crate::services::plugin_actions::LIFECYCLE.read().await;
+    let catalog=crate::services::plugin_service::PluginService::catalog_under_lock(&state.paths).await?;
+    RouteCredentialService::update_with_catalog(&state.pool, id, input, &catalog, provider_draft)
         .await
         .map_err(ApiError::from)
 }
@@ -273,7 +279,8 @@ pub async fn refresh_route_credential_relay_balance(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<RelayBalanceRefreshOutcome, ApiError> {
-    RouteRelayBalanceService::refresh_one(&state.pool, id)
+    RouteRelayBalanceService::refresh_one_with_catalog_and_tasks(&state.pool, id,
+        &crate::services::plugin_service::PluginService::provider_catalog(&state.paths).await?, &state.paths, &state.provider_tasks)
         .await
         .map_err(ApiError::from)
 }
@@ -283,7 +290,8 @@ pub async fn refresh_route_credentials_relay_balance(
     state: State<'_, AppState>,
     platform: String,
 ) -> Result<Vec<RelayBalanceRefreshOutcome>, ApiError> {
-    RouteRelayBalanceService::refresh_platform(&state.pool, platform)
+    RouteRelayBalanceService::refresh_platform_with_catalog_and_tasks(&state.pool, platform,
+        &crate::services::plugin_service::PluginService::provider_catalog(&state.paths).await?, &state.paths, &state.provider_tasks)
         .await
         .map_err(ApiError::from)
 }

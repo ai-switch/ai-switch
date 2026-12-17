@@ -1,17 +1,13 @@
-use crate::database::repositories::route_credential_model_repository::RouteCredentialModelRepository;
 use crate::adapters::route_config::TargetAdapterRegistry;
+use crate::database::repositories::route_credential_model_repository::RouteCredentialModelRepository;
 use crate::database::repositories::route_credential_repository::RouteCredentialRepository;
-use crate::services::route_proxy_active_attempts::{
-    ActiveProxyAttemptGuard, RouteProxyActiveAttemptRegistry,
-};
-use crate::services::route_credential_service::RouteCredentialService;
 use crate::database::repositories::route_pool_repository::RoutePoolRepository;
 use crate::database::repositories::route_proxy_key_repository::RouteProxyKeyRepository;
 use crate::error::{ApiError, AppError};
 use crate::models::platform::{ApiDialect, CapabilityRule, PlatformId, PlatformOperation};
 use crate::models::route_credential::{
-    normalize_anthropic_api_key_field, ModelMapping, RouteCredentialFailurePolicy, RouteFailureClass,
-    ANTHROPIC_API_KEY_FIELD, ANTHROPIC_AUTH_TOKEN_FIELD, CLAUDE_ONE_M_SUFFIX,
+    normalize_anthropic_api_key_field, ModelMapping, RouteCredentialFailurePolicy,
+    RouteFailureClass, ANTHROPIC_API_KEY_FIELD, ANTHROPIC_AUTH_TOKEN_FIELD, CLAUDE_ONE_M_SUFFIX,
 };
 use crate::models::route_credential_model::{
     FailureScope, RouteCredentialModelState, MODEL_STATUS_OK,
@@ -38,8 +34,8 @@ use crate::services::response_failure_service::{
     detect_response_failed, is_capacity_response_failure, is_content_rejection,
     is_context_length_failure, is_cross_resource_item_failure,
     is_definitive_quota_exhaustion_failure, is_encrypted_content_failure,
-    is_insufficient_permissions_failure, is_missing_reasoning_failure,
-    is_quota_exhaustion_failure, is_rate_limit_response_failure, is_text_only_chat_content_failure,
+    is_insufficient_permissions_failure, is_missing_reasoning_failure, is_quota_exhaustion_failure,
+    is_rate_limit_response_failure, is_text_only_chat_content_failure,
     is_thinking_signature_failure, is_too_many_images_failure,
     stream_disconnected_before_completion, SemanticResponseFailure,
     STREAM_DISCONNECTED_FAILURE_MESSAGE,
@@ -51,6 +47,7 @@ use crate::services::route_config_service::generate_route_proxy_key;
 use crate::services::route_credential_activity::{
     RouteCredentialActivityLease, RouteCredentialActivityRegistry,
 };
+use crate::services::route_credential_service::RouteCredentialService;
 use crate::services::route_failure_scope::is_account_scoped_failure;
 use crate::services::route_model_capability::{
     advertised_model_catalog_entries_with_baseline_and_capability, catalog_members,
@@ -70,7 +67,11 @@ use crate::services::route_protocol_bridge::{
     force_reasoning_content_on_chat_body, is_anthropic_count_tokens_path,
     prepare_request as prepare_protocol_bridge_request,
     transform_response_with_tool_namespaces as transform_protocol_bridge_response, turn_reminder,
-    IncrementalResponseBridge, PreparedBridgeRequest, ProtocolBridgeKind, TransformedBridgeResponse,
+    IncrementalResponseBridge, PreparedBridgeRequest, ProtocolBridgeKind,
+    TransformedBridgeResponse,
+};
+use crate::services::route_proxy_active_attempts::{
+    ActiveProxyAttemptGuard, RouteProxyActiveAttemptRegistry,
 };
 use crate::services::route_proxy_live_log::{
     stage_preview, truncated_stage_names, RouteProxyLiveLog, RouteProxyLiveLogEntry,
@@ -471,7 +472,8 @@ pub struct RouteProxyRuntimeState {
     active_attempts: RouteProxyActiveAttemptRegistry,
     live_log: RouteProxyLiveLog,
     request_body_limit_mib: Arc<AtomicU32>,
-    privacy_settings: Arc<std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>>,
+    privacy_settings:
+        Arc<std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>>,
     #[cfg(test)]
     test_listen_port: u16,
 }
@@ -597,7 +599,8 @@ pub(crate) struct ProxyAppState {
     proxy_clients: Arc<std::sync::Mutex<HashMap<String, Client>>>,
     /// Shared with the runtime so saving settings affects existing listeners.
     request_body_limit_mib: Arc<AtomicU32>,
-    privacy_settings: Arc<std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>>,
+    privacy_settings:
+        Arc<std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>>,
 }
 
 #[derive(Clone)]
@@ -694,16 +697,22 @@ struct RouteProxyKeyCache {
 impl RouteProxyRuntimeState {
     pub fn set_privacy_settings(&self, settings: &crate::models::settings::AppSettings) {
         let model = crate::services::pii_model::pii_model_runtime().clone();
-        model.set_enabled(settings.pii_model_enabled, settings.pii_model_threshold_percent);
+        model.set_enabled(
+            settings.pii_model_enabled,
+            settings.pii_model_threshold_percent,
+        );
         if let Ok(mut current) = self.privacy_settings.write() {
             current.model = settings.pii_model_enabled.then_some(model);
             current.enabled = settings.privacy_masking_enabled;
-            current.rules = crate::services::privacy_mask_service::PrivacyRules::from_json(settings.privacy_mask_rules_json.as_deref());
+            current.rules = crate::services::privacy_mask_service::PrivacyRules::from_json(
+                settings.privacy_mask_rules_json.as_deref(),
+            );
         }
     }
 
     pub fn set_request_body_limit_mib(&self, limit_mib: u32) {
-        self.request_body_limit_mib.store(limit_mib, Ordering::Relaxed);
+        self.request_body_limit_mib
+            .store(limit_mib, Ordering::Relaxed);
     }
 
     pub fn activity(&self) -> RouteCredentialActivityRegistry {
@@ -742,6 +751,7 @@ pub(crate) struct BuiltUpstreamRequest {
 include!("route_proxy_service/attempt_accounting.rs");
 include!("route_proxy_service/privacy_response.rs");
 include!("route_proxy_service/plugin_pipeline.rs");
+include!("route_proxy_service/plugin_account_events.rs");
 
 impl RouteProxyKeyCache {
     fn get_if_fresh(&self, proxy_key: &str) -> Option<Option<String>> {
@@ -789,6 +799,24 @@ pub(crate) fn build_proxy_state(
 }
 
 impl RouteProxyService {
+    pub(crate) async fn list_catalog(
+        pool: &SqlitePool,
+        platform: &str,
+    ) -> Result<Vec<Value>, AppError> {
+        let platform = PlatformId::parse(platform)?;
+        let rule =
+            PlatformCapabilityService::require(platform, PlatformOperation::GenericApiRouting)?;
+        let platform = platform.as_str();
+        let (credentials, mode, baseline) = load_model_catalog(pool, platform, &rule, None).await?;
+        Ok(model_catalog_rows(
+            platform,
+            &credentials,
+            mode,
+            baseline.as_deref(),
+            CatalogAudience::Management,
+        ))
+    }
+
     pub async fn get_or_create_platform_key(
         pool: &SqlitePool,
         platform: &str,
@@ -964,7 +992,11 @@ impl RouteProxyService {
             #[cfg(not(test))]
             let https_port = http_port.saturating_add(1);
             #[cfg(test)]
-            let https_port = if state.test_listen_port == 0 { 0 } else { http_port.saturating_add(1) };
+            let https_port = if state.test_listen_port == 0 {
+                0
+            } else {
+                http_port.saturating_add(1)
+            };
             match bind_route_proxy_listener_from(https_port).await {
                 Ok(https_listener) => match spawn_listener(https_listener, app, tls).await {
                     Ok(https) => inner.https = Some(https),
@@ -1210,7 +1242,21 @@ pub(crate) async fn forward_request(
     body: Body,
 ) -> Result<Response, String> {
     let generation = state.active_attempts.generation();
-    let request = forward_request_in_generation(state, method, headers, uri, body, generation);
+    let request = async {
+        let mut plugin_events = RequestPluginEvents::default();
+        let result = forward_request_in_generation(
+            state,
+            method,
+            headers,
+            uri,
+            body,
+            generation,
+            &mut plugin_events,
+        )
+        .await;
+        plugin_events.flush(state, generation).await;
+        result
+    };
     if state.access_scope.is_some() {
         return request.await;
     }
@@ -1230,6 +1276,7 @@ async fn forward_request_in_generation(
     uri: axum::http::Uri,
     body: Body,
     generation: u64,
+    plugin_events: &mut RequestPluginEvents,
 ) -> Result<Response, String> {
     let pool = &state.pool;
     let path = uri.path().to_string();
@@ -1241,7 +1288,9 @@ async fn forward_request_in_generation(
         .map_err(format_app_error)?;
     let platform = platform_id.as_str().to_string();
     let tracked = state.active_attempts_enabled(&path)
-        && !trace_id.as_deref().is_some_and(|trace| state.active_attempts.is_internal_trace(trace));
+        && !trace_id
+            .as_deref()
+            .is_some_and(|trace| state.active_attempts.is_internal_trace(trace));
     let activity_request_id = tracked.then(|| uuid::Uuid::new_v4().to_string());
     let routing_rule =
         PlatformCapabilityService::require(platform_id, PlatformOperation::GenericApiRouting)
@@ -1265,24 +1314,14 @@ async fn forward_request_in_generation(
             )
                 .into_response());
         }
-        let candidates = load_request_candidates(state, &platform)
-            .await
-            .map_err(|err| err.to_string())?;
-        let candidates = filter_candidates_for_rule(candidates, &routing_rule);
-        let candidates = restrict_candidates(state, candidates);
-        let credentials = partition_by_cooldown(candidates, &HashMap::new(), Utc::now());
-        let mode = RoutePoolRepository::model_mode(pool, &platform)
-            .await
-            .map_err(|err| err.to_string())?;
-        let baseline_models = if platform.eq_ignore_ascii_case("codex") {
-            Some(
-                RoutePoolRepository::baseline_models(pool, &platform)
-                    .await
-                    .map_err(|err| err.to_string())?,
-            )
-        } else {
-            None
-        };
+        let allowed = state
+            .access_scope
+            .as_ref()
+            .and_then(|scope| scope.credential_ids.as_ref());
+        let (credentials, mode, baseline_models) =
+            load_model_catalog(pool, &platform, &routing_rule, allowed)
+                .await
+                .map_err(|err| err.to_string())?;
         return Ok(json_models_list_response_with_baseline(
             &platform,
             &credentials,
@@ -1489,6 +1528,9 @@ async fn forward_request_in_generation(
     let mut images_trimmed = false;
 
     loop {
+        // Finish the prior attempt after its normal health decision and before
+        // the next attempt can read any scoped state, including on early retry.
+        plugin_events.flush(state, generation).await;
         let Some((credential_index, credential_retry_count)) = retry_queue.pop_front() else {
             if trimmed_content_rejection_retry || rejected_indexes.is_empty() {
                 break;
@@ -1540,6 +1582,7 @@ async fn forward_request_in_generation(
             continue;
         };
         acquired_any = true;
+        plugin_events.bind(state, selected);
         let credential =
             match maybe_refresh_official_credential(pool, selected, Some(&state.activity)).await {
                 Ok(credential) => credential,
@@ -1576,6 +1619,7 @@ async fn forward_request_in_generation(
                         None,
                         None,
                     );
+                    plugin_events.recorded(&metadata);
                     let _ = insert_route_credential_request_event(
                         state,
                         &selected.id,
@@ -1629,6 +1673,7 @@ async fn forward_request_in_generation(
                         None,
                     )
                     .await;
+                    plugin_events.failed(attempt, None, None, Some(&error));
                     emit_live_log(
                         state,
                         &platform,
@@ -1683,7 +1728,17 @@ async fn forward_request_in_generation(
             TurnReminderMode::Apply,
             state.model_match_mode,
         ) {
-            Ok(mut request) => apply_global_privacy(&mut request, &state.privacy_settings, Some((&state.pool, &platform))).await.map(|_| request),
+            Ok(mut request) => {
+                // A local privacy failure is not an upstream/account failure. Do not
+                // retry another credential, penalize it, or log the original body.
+                apply_global_privacy(
+                    &mut request,
+                    &state.privacy_settings,
+                    Some((&state.pool, &platform)),
+                )
+                .await?;
+                Ok(request)
+            }
             Err(error) => Err(error),
         };
         let BuiltUpstreamRequest {
@@ -1727,6 +1782,7 @@ async fn forward_request_in_generation(
                     None,
                     None,
                 );
+                plugin_events.recorded(&metadata);
                 let _ = insert_route_credential_request_event(
                     state,
                     &credential.id,
@@ -1777,7 +1833,8 @@ async fn forward_request_in_generation(
         // Claude→Chat bridge. The rewrite itself no-ops on non-Chat bodies.
         let chat_bridge = matches!(
             bridge_kind,
-            None | Some(ProtocolBridgeKind::ResponsesToChat) | Some(ProtocolBridgeKind::ClaudeToChat)
+            None | Some(ProtocolBridgeKind::ResponsesToChat)
+                | Some(ProtocolBridgeKind::ClaudeToChat)
         );
         if chat_bridge
             && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
@@ -1803,7 +1860,14 @@ async fn forward_request_in_generation(
             outbound_body,
         );
         let mut active_attempt = activity_request_id.as_deref().and_then(|request_id| {
-            state.active_attempts.begin_in_generation(generation, request_id, &platform, client_key, &credential.id, &credential.display_name)
+            state.active_attempts.begin_in_generation(
+                generation,
+                request_id,
+                &platform,
+                client_key,
+                &credential.id,
+                &credential.display_name,
+            )
         });
         if activity_request_id.is_some() && active_attempt.is_none() {
             return Err("route_proxy.stopped: AI service stopped".to_string());
@@ -1856,6 +1920,7 @@ async fn forward_request_in_generation(
                     upstream_model.as_deref(),
                     None,
                 );
+                plugin_events.recorded(&metadata);
                 let _ = insert_route_credential_request_event(
                     state,
                     &credential.id,
@@ -1930,6 +1995,12 @@ async fn forward_request_in_generation(
                     drop(active_attempt.take());
                     let error_message = format!("{}: {message}", credential.display_name);
                     let failure_class = class_for_body(status, Some(&raw));
+                    plugin_events.failed(
+                        attempt,
+                        Some(status.as_u16()),
+                        Some(&raw),
+                        Some(&error_message),
+                    );
                     let terminal = handle_stream_prime_failure(
                         state,
                         pool,
@@ -1982,10 +2053,21 @@ async fn forward_request_in_generation(
             observer.observe(&output);
             let privacy_restore = PrivacyRestoreContext::from(privacy_records);
             let completion = StreamCompletion {
+                plugin_events: std::mem::take(plugin_events),
                 accounting: Some(StreamAttemptAccounting {
-                    credential: credential.clone(), attempt, target_url: target_url.clone(), status, started_at: request_start,
-                    upstream_model: upstream_model.clone(), upstream_request: upstream_request_bytes.clone(), upstream_headers: request_headers.clone(),
-                    observer: { let mut value=StreamObserver::new_audio(LIVE_LOG_RAW_PREVIEW_LIMIT); value.observe(&output); value },
+                    credential: credential.clone(),
+                    attempt,
+                    target_url: target_url.clone(),
+                    status,
+                    started_at: request_start,
+                    upstream_model: upstream_model.clone(),
+                    upstream_request: upstream_request_bytes.clone(),
+                    upstream_headers: request_headers.clone(),
+                    observer: {
+                        let mut value = StreamObserver::new_audio(LIVE_LOG_RAW_PREVIEW_LIMIT);
+                        value.observe(&output);
+                        value
+                    },
                 }),
                 privacy_restore: privacy_restore.clone(),
                 state: state.clone(),
@@ -1996,6 +2078,7 @@ async fn forward_request_in_generation(
                 activity_generation: generation,
                 active_attempt: active_attempt.take(),
                 attempt,
+                last_upstream_attempt: attempt,
                 path: path.clone(),
                 status,
                 trace_id: trace_id.clone(),
@@ -2168,7 +2251,10 @@ async fn forward_request_in_generation(
                             .as_ref()
                             .filter(|failure| is_definitive_quota_exhaustion_failure(failure))
                         {
-                            break Some((format!("{}: {}", credential.display_name, failure.message), None));
+                            break Some((
+                                format!("{}: {}", credential.display_name, failure.message),
+                                None,
+                            ));
                         }
                         // A 200 body that opens with a 11155 `reasoning_content`
                         // rejection still reaches the client as a failure frame. Arm
@@ -2182,8 +2268,7 @@ async fn forward_request_in_generation(
                             )
                             && matches!(
                                 bridge_kind,
-                                None
-                                    | Some(ProtocolBridgeKind::ResponsesToChat)
+                                None | Some(ProtocolBridgeKind::ResponsesToChat)
                                     | Some(ProtocolBridgeKind::ClaudeToChat)
                             )
                             && opening_failure
@@ -2195,8 +2280,7 @@ async fn forward_request_in_generation(
                             let heal_id = credential.id.clone();
                             tokio::spawn(async move {
                                 let _ = RouteCredentialService::enable_force_reasoning_content(
-                                    &heal_pool,
-                                    &heal_id,
+                                    &heal_pool, &heal_id,
                                 )
                                 .await;
                             });
@@ -2220,9 +2304,7 @@ async fn forward_request_in_generation(
                         // those announcements would hand the client a 200
                         // before the failure is known, so keep priming until
                         // real output (or an error) arrives.
-                        if sse_is_chat_role_prelude(&primed)
-                            || sse_is_responses_prelude(&primed)
-                        {
+                        if sse_is_chat_role_prelude(&primed) || sse_is_responses_prelude(&primed) {
                             continue;
                         }
                         // A gateway that reports failure in a 200 body usually
@@ -2271,6 +2353,12 @@ async fn forward_request_in_generation(
             };
             if let Some((error_message, retry_delay)) = prime_failure {
                 drop(active_attempt.take());
+                plugin_events.failed(
+                    attempt,
+                    Some(status.as_u16()),
+                    (!primed.is_empty()).then_some(primed.as_slice()),
+                    Some(&error_message),
+                );
                 if let Some(recovered) = recover_account_plugin_request(
                     &credential,
                     status.as_u16(),
@@ -2388,9 +2476,16 @@ async fn forward_request_in_generation(
             // "the first chunk looked fine", not that the response is whole.
             let privacy_restore = PrivacyRestoreContext::from(privacy_records);
             let completion = StreamCompletion {
+                plugin_events: std::mem::take(plugin_events),
                 accounting: Some(StreamAttemptAccounting {
-                    credential: credential.clone(), attempt, target_url: target_url.clone(), status, started_at: request_start,
-                    upstream_model: upstream_model.clone(), upstream_request: upstream_request_bytes.clone(), upstream_headers: request_headers.clone(),
+                    credential: credential.clone(),
+                    attempt,
+                    target_url: target_url.clone(),
+                    status,
+                    started_at: request_start,
+                    upstream_model: upstream_model.clone(),
+                    upstream_request: upstream_request_bytes.clone(),
+                    upstream_headers: request_headers.clone(),
                     observer: StreamObserver::new(LIVE_LOG_RAW_PREVIEW_LIMIT, streaming_request),
                 }),
                 privacy_restore: privacy_restore.clone(),
@@ -2402,6 +2497,7 @@ async fn forward_request_in_generation(
                 activity_generation: generation,
                 active_attempt: active_attempt.take(),
                 attempt,
+                last_upstream_attempt: attempt,
                 path: path.clone(),
                 status,
                 trace_id: trace_id.clone(),
@@ -2485,6 +2581,7 @@ async fn forward_request_in_generation(
                     upstream_model.as_deref(),
                     None,
                 );
+                plugin_events.recorded(&metadata);
                 let _ = insert_route_credential_request_event(
                     state,
                     &credential.id,
@@ -2609,6 +2706,7 @@ async fn forward_request_in_generation(
                         upstream_model.as_deref(),
                         Some(&response_bytes),
                     );
+                    plugin_events.recorded(&metadata);
                     let _ = insert_route_credential_request_event(
                         state,
                         &credential.id,
@@ -2744,6 +2842,7 @@ async fn forward_request_in_generation(
             .or_else(|| upstream_model.clone())
             .or_else(|| requested_model.clone());
         apply_estimated_price(&mut usage, priced_model.as_deref());
+        plugin_events.recorded(&metadata);
         let usage_recorded = insert_route_credential_request_event(
             state,
             &credential.id,
@@ -2752,9 +2851,14 @@ async fn forward_request_in_generation(
             crate::services::upstream_response_id::extract_upstream_response_id(&response_bytes)
                 .as_deref(),
         )
-        .await.is_ok();
+        .await
+        .is_ok();
         if let Some(attempt) = active_attempt.take() {
-            attempt.finish_with_charge(usage_recorded.then(|| RecordedCharge::from_usage(&usage)).flatten());
+            attempt.finish_with_charge(
+                usage_recorded
+                    .then(|| RecordedCharge::from_usage(&usage))
+                    .flatten(),
+            );
         }
         emit_live_log(
             state,
@@ -2926,7 +3030,8 @@ async fn forward_request_in_generation(
         // bridge, and a direct Chat/Completions passthrough (`None`).
         if matches!(
             bridge_kind,
-            None | Some(ProtocolBridgeKind::ResponsesToChat) | Some(ProtocolBridgeKind::ClaudeToChat)
+            None | Some(ProtocolBridgeKind::ResponsesToChat)
+                | Some(ProtocolBridgeKind::ClaudeToChat)
         ) && !reasoning_forced
             && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
             && semantic_failure
@@ -3023,10 +3128,21 @@ async fn forward_request_in_generation(
                 .as_ref()
                 .filter(|failure| is_definitive_quota_exhaustion_failure(failure))
             {
-                record_definitive_quota_failure(state, &platform, &credential,
-                    Some(status.as_u16()), &failure.message, Some(&response_bytes)).await;
+                record_definitive_quota_failure(
+                    state,
+                    &platform,
+                    &credential,
+                    Some(status.as_u16()),
+                    &failure.message,
+                    Some(&response_bytes),
+                )
+                .await;
                 if !quota_failover_allowed(state, &platform).await {
-                    return proxy_upstream_response(status, upstream_headers, response_bytes.to_vec());
+                    return proxy_upstream_response(
+                        status,
+                        upstream_headers,
+                        response_bytes.to_vec(),
+                    );
                 }
             } else if let Some(failure) = semantic_failure.as_ref() {
                 let _ = RouteCredentialRepository::record_semantic_failure_with_status(
@@ -3044,8 +3160,14 @@ async fn forward_request_in_generation(
             } else {
                 mark_route_credential_error(&state.activity, &platform, pool, &credential.id).await;
             }
-            retry_errors.push(format!("{}: {}", credential.display_name,
-                semantic_failure.as_ref().map(|failure| failure.message.as_str()).unwrap_or("upstream quota exhausted")));
+            retry_errors.push(format!(
+                "{}: {}",
+                credential.display_name,
+                semantic_failure
+                    .as_ref()
+                    .map(|failure| failure.message.as_str())
+                    .unwrap_or("upstream quota exhausted")
+            ));
             stop_failover_when_disabled(&mut retry_queue, failure_policy.failover_enabled);
             continue;
         }
@@ -4320,6 +4442,7 @@ async fn handle_stream_prime_failure(
 /// through, and settles usage, the request log and account health when the
 /// stream ends.
 struct StreamCompletion {
+    plugin_events: RequestPluginEvents,
     accounting: Option<StreamAttemptAccounting>,
     privacy_restore: PrivacyRestoreContext,
     state: ProxyAppState,
@@ -4332,6 +4455,7 @@ struct StreamCompletion {
     activity_generation: u64,
     active_attempt: Option<ActiveProxyAttemptGuard>,
     attempt: usize,
+    last_upstream_attempt: usize,
     path: String,
     status: StatusCode,
     trace_id: Option<String>,
@@ -4389,11 +4513,42 @@ impl StreamCompletion {
     /// half-read response is still accounted for rather than silently dropped.
     async fn finish(mut self) {
         self.settle_attempt().await;
+        let mut events = std::mem::take(&mut self.plugin_events);
+        if events.pending.is_none() {
+            return self.finish_health().await;
+        }
+        let state = self.state.clone();
+        let generation = self.activity_generation;
+        self.finish_health().await;
+        events.flush(&state, generation).await;
+    }
+
+    async fn record_continuation_failure(
+        &mut self,
+        attempt: usize,
+        status: Option<u16>,
+        body: Option<&[u8]>,
+        message: Option<&str>,
+    ) {
+        self.plugin_events.failed(attempt, status, body, message);
+        self.plugin_events
+            .flush(&self.state, self.activity_generation)
+            .await;
+    }
+
+    async fn finish_health(self) {
         // Preserve original-account continuation/health semantics. Accounting
         // and its live guard have already been consumed per actual upstream.
         let StreamCompletion {
-            state, credential, platform, activity_generation, model_key,
-            observer, quota_failure_recorded, _activity_lease, ..
+            state,
+            credential,
+            platform,
+            activity_generation,
+            model_key,
+            observer,
+            quota_failure_recorded,
+            _activity_lease,
+            ..
         } = self;
         let preview = observer.preview().to_vec();
         let outcome = observer.finish();
@@ -4412,7 +4567,8 @@ impl StreamCompletion {
         });
 
         if quota_failure_recorded
-            || (state.access_scope.is_none() && state.active_attempts.generation() != activity_generation)
+            || (state.access_scope.is_none()
+                && state.active_attempts.generation() != activity_generation)
         {
             return;
         }
@@ -4436,9 +4592,9 @@ impl StreamCompletion {
             // instead of hitting the same limit again.
             if !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
                 && outcome
-                .failure
-                .as_ref()
-                .is_some_and(is_too_many_images_failure)
+                    .failure
+                    .as_ref()
+                    .is_some_and(is_too_many_images_failure)
             {
                 enable_image_limit_compat_in_background(&state.pool, &credential.id);
             }
@@ -5055,7 +5211,8 @@ impl StreamPump {
                     policy,
                 )
             })
-        }) else {
+        })
+        else {
             return false;
         };
 
@@ -5063,6 +5220,10 @@ impl StreamPump {
         // is registered. The aggregate observer and original policy survive.
         if let Some(completion) = self.guard.completion.as_mut() {
             completion.settle_attempt().await;
+            completion
+                .plugin_events
+                .flush(&completion.state, completion.activity_generation)
+                .await;
         }
 
         // 断流续写立刻重发是合理的；容量类救回必须按专用间隔等，否则一百轮
@@ -5072,7 +5233,15 @@ impl StreamPump {
         }
 
         let mut rejected = HashSet::new();
-        let (credential, status, stream, resume_bridge, resume_custom_tools, active_attempt, accounting) = 'candidates: loop {
+        let (
+            credential,
+            status,
+            stream,
+            resume_bridge,
+            resume_custom_tools,
+            active_attempt,
+            accounting,
+        ) = 'candidates: loop {
             let Some(credential) = pick_continuation_credential(
                 &state,
                 &platform,
@@ -5084,6 +5253,9 @@ impl StreamPump {
             else {
                 return false;
             };
+            if let Some(completion) = self.guard.completion.as_mut() {
+                completion.plugin_events.bind(&state, &credential);
+            }
             let built = match build_upstream_request_internal(
                 &credential,
                 &platform,
@@ -5096,12 +5268,23 @@ impl StreamPump {
                 state.model_match_mode,
             ) {
                 Ok(mut built) => {
-                    if apply_global_privacy(&mut built, &state.privacy_settings, Some((&state.pool, &platform))).await.is_err() { return false; }
+                    if apply_global_privacy(
+                        &mut built,
+                        &state.privacy_settings,
+                        Some((&state.pool, &platform)),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return false;
+                    }
                     if let Some(completion) = self.guard.completion.as_ref() {
-                        completion.privacy_restore.extend(std::mem::take(&mut built.privacy_records));
+                        completion
+                            .privacy_restore
+                            .extend(std::mem::take(&mut built.privacy_records));
                     }
                     built
-                },
+                }
                 Err(error) => {
                     eprintln!("[route-continuation] 重建上游请求失败: {error}");
                     return false;
@@ -5155,15 +5338,34 @@ impl StreamPump {
                 built.body,
             );
             let active_attempt = self.guard.completion.as_ref().and_then(|completion| {
-                completion.activity_request_id.as_deref().and_then(|request_id| {
-                    state.active_attempts.begin_in_generation(completion.activity_generation, request_id, &platform, completion.client_key.as_deref(), &credential.id, &credential.display_name)
-                })
+                completion
+                    .activity_request_id
+                    .as_deref()
+                    .and_then(|request_id| {
+                        state.active_attempts.begin_in_generation(
+                            completion.activity_generation,
+                            request_id,
+                            &platform,
+                            completion.client_key.as_deref(),
+                            &credential.id,
+                            &credential.display_name,
+                        )
+                    })
             });
-            if self.guard.completion.as_ref().is_some_and(|completion| completion.activity_request_id.is_some())
+            if self
+                .guard
+                .completion
+                .as_ref()
+                .is_some_and(|completion| completion.activity_request_id.is_some())
                 && active_attempt.is_none()
             {
                 return false;
             }
+            let attempt = self.guard.completion.as_mut().map_or(1, |completion| {
+                completion.last_upstream_attempt =
+                    completion.last_upstream_attempt.saturating_add(1);
+                completion.last_upstream_attempt
+            });
             let attempt_started = Instant::now();
             let response = match client
                 .post(&built.target_url)
@@ -5175,6 +5377,16 @@ impl StreamPump {
                 Ok(response) => response,
                 Err(error) => {
                     eprintln!("[route-continuation] 续写请求发送失败: {error}");
+                    if let Some(completion) = self.guard.completion.as_mut() {
+                        completion
+                            .record_continuation_failure(
+                                attempt,
+                                None,
+                                None,
+                                Some("Upstream continuation request failed"),
+                            )
+                            .await;
+                    }
                     return false;
                 }
             };
@@ -5182,10 +5394,15 @@ impl StreamPump {
             if !response.status().is_success() {
                 let body = response.bytes().await.unwrap_or_default();
                 rejected.insert(credential.id.clone());
-                if self
+                let rejected = self
                     .reject_quota_candidate(&state, &platform, &credential, status, &body)
-                    .await
-                {
+                    .await;
+                if let Some(completion) = self.guard.completion.as_mut() {
+                    completion
+                        .record_continuation_failure(attempt, Some(status), Some(&body), None)
+                        .await;
+                }
+                if rejected {
                     continue 'candidates;
                 }
                 return false;
@@ -5202,7 +5419,7 @@ impl StreamPump {
                             .is_some_and(is_definitive_quota_exhaustion_failure)
                         {
                             rejected.insert(credential.id.clone());
-                            if self
+                            let rejected = self
                                 .reject_quota_candidate(
                                     &state,
                                     &platform,
@@ -5210,8 +5427,18 @@ impl StreamPump {
                                     status,
                                     &prefix,
                                 )
-                                .await
-                            {
+                                .await;
+                            if let Some(completion) = self.guard.completion.as_mut() {
+                                completion
+                                    .record_continuation_failure(
+                                        attempt,
+                                        Some(status),
+                                        Some(&prefix),
+                                        None,
+                                    )
+                                    .await;
+                            }
+                            if rejected {
                                 continue 'candidates;
                             }
                             return false;
@@ -5222,7 +5449,19 @@ impl StreamPump {
                             break;
                         }
                     }
-                    _ => return false,
+                    Some(Err(_)) | None => {
+                        if let Some(completion) = self.guard.completion.as_mut() {
+                            completion
+                                .record_continuation_failure(
+                                    attempt,
+                                    Some(status),
+                                    None,
+                                    Some("Upstream continuation stream failed"),
+                                )
+                                .await;
+                        }
+                        return false;
+                    }
                 }
             }
             let stream: std::pin::Pin<
@@ -5240,9 +5479,13 @@ impl StreamPump {
                 active_attempt,
                 StreamAttemptAccounting {
                     credential: credential.clone(),
-                    attempt: self.guard.completion.as_ref().map_or(1,|c|c.attempt.saturating_add(self.rounds as usize).saturating_add(1)),
-                    target_url: built.target_url, status: StatusCode::from_u16(status).unwrap_or(StatusCode::OK), started_at: attempt_started,
-                    upstream_model, upstream_request, upstream_headers: request_headers,
+                    attempt,
+                    target_url: built.target_url,
+                    status: StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+                    started_at: attempt_started,
+                    upstream_model,
+                    upstream_request,
+                    upstream_headers: request_headers,
                     observer: StreamObserver::new(LIVE_LOG_RAW_PREVIEW_LIMIT, true),
                 },
             );
@@ -5433,7 +5676,10 @@ fn observed_audio_stream(
     completion: StreamCompletion,
 ) -> impl futures_util::Stream<Item = Result<axum::body::Bytes, std::io::Error>> + Send + 'static {
     let cancellation = completion.state.access_scope.is_none().then(|| {
-        (completion.state.active_attempts.clone(), completion.activity_generation)
+        (
+            completion.state.active_attempts.clone(),
+            completion.activity_generation,
+        )
     });
     let pump = AudioStreamPump {
         stream,
@@ -5520,7 +5766,10 @@ fn observed_upstream_stream(
         rest,
     ));
     let cancellation = completion.state.access_scope.is_none().then(|| {
-        (completion.state.active_attempts.clone(), completion.activity_generation)
+        (
+            completion.state.active_attempts.clone(),
+            completion.activity_generation,
+        )
     });
     let salvage_enabled =
         crate::services::builtin_plugins::stream_policy(&completion.credential.config_json)
@@ -5949,16 +6198,20 @@ async fn record_route_credential_failure_with_status(
     message: &str,
     response_body: Option<&[u8]>,
 ) {
-    let plugin_policy = account_plugin_health_policy(credential, status, response_body, message);
-    if crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
-        && plugin_policy.is_none()
-    {
+    let Some(policy) = crate::services::failure_rules::health_plan(
+        &credential.config_json,
+        status,
+        response_body,
+        message,
+    ) else {
         return;
-    }
+    };
     // Without a model name there is nothing to charge but the account — Gemini
     // keeps its model in the path, and some routes carry none at all.
     let baseline_models = if platform.eq_ignore_ascii_case("codex") {
-        RoutePoolRepository::baseline_models(pool, platform).await.ok()
+        RoutePoolRepository::baseline_models(pool, platform)
+            .await
+            .ok()
     } else {
         None
     };
@@ -5979,28 +6232,16 @@ async fn record_route_credential_failure_with_status(
         (Some(key), Some(siblings)) => FailureScope::Model { key, siblings },
         _ => FailureScope::Account,
     };
-    let result = if let Some(policy) = plugin_policy {
-        RouteCredentialRepository::record_transient_failure_with_policy(
-            pool,
-            &credential.id,
-            kind,
-            message,
-            response_body,
-            scope,
-            policy,
-        )
-        .await
-    } else {
-        RouteCredentialRepository::record_transient_failure(
-            pool,
-            &credential.id,
-            kind,
-            message,
-            response_body,
-            scope,
-        )
-        .await
-    };
+    let result = RouteCredentialRepository::record_transient_failure_with_policy(
+        pool,
+        &credential.id,
+        kind,
+        message,
+        response_body,
+        scope,
+        policy,
+    )
+    .await;
     if result.is_ok() {
         activity.notify_status_change(platform, &credential.id);
     }
@@ -6131,6 +6372,10 @@ pub(crate) fn split_route_proxy_client_key(key: &str) -> (&str, Option<&'static 
     if head.is_empty() {
         return (key, None);
     }
+    // Cursor uses manual setup, not a config writer. The caller still validates the base key.
+    if tail == "cursor" {
+        return (head, Some("cursor"));
+    }
     // `client_keys` returns `&'static str` borrowed from each adapter's own
     // string literal, so a match maps straight back to the static lifetime.
     let registry = TargetAdapterRegistry::new();
@@ -6147,7 +6392,9 @@ async fn resolve_platform(
     headers: &HeaderMap,
     inbound_key: Option<&str>,
 ) -> Result<PlatformId, AppError> {
-    resolve_platform_with_client(state, inbound_key).await.map(|(platform, _)| platform)
+    resolve_platform_with_client(state, inbound_key)
+        .await
+        .map(|(platform, _)| platform)
 }
 
 /// Platform plus the client identity a suffixed key carries, if any.
@@ -6222,7 +6469,10 @@ pub fn extract_inbound_api_key(headers: &HeaderMap, query: Option<&str>) -> Opti
     // Codex may keep its ChatGPT login in Authorization while authenticating
     // this local listener with x-api-key. An explicit nonempty key is decisive:
     // if it is invalid, callers must reject it rather than try another identity.
-    if let Some(key) = headers.get("x-api-key").and_then(|value| value.to_str().ok()) {
+    if let Some(key) = headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok())
+    {
         let key = key.trim();
         if !key.is_empty() {
             return Some(key.to_string());
@@ -6336,6 +6586,24 @@ pub async fn load_pool_candidates(
     load_scoped_candidates(pool, platform, None).await
 }
 
+async fn load_model_catalog(
+    pool: &SqlitePool,
+    platform: &str,
+    rule: &CapabilityRule,
+    allowed: Option<&HashSet<String>>,
+) -> Result<(Vec<SelectedCredential>, PoolModelMode, Option<Vec<String>>), AppError> {
+    let candidates = load_scoped_candidates(pool, platform, allowed).await?;
+    let candidates = filter_candidates_for_rule(candidates, rule);
+    let credentials = partition_by_cooldown(candidates, &HashMap::new(), Utc::now());
+    let mode = RoutePoolRepository::model_mode(pool, platform).await?;
+    let baseline = if platform.eq_ignore_ascii_case("codex") {
+        Some(RoutePoolRepository::baseline_models(pool, platform).await?)
+    } else {
+        None
+    };
+    Ok((credentials, mode, baseline))
+}
+
 async fn load_request_candidates(
     state: &ProxyAppState,
     platform: &str,
@@ -6411,12 +6679,20 @@ pub(crate) async fn video_route_plan(
         })
         .collect::<Vec<_>>();
     if matched.is_empty() {
-        return Ok(VideoRoutePlan { groups: Vec::new(), cursor: 0, ready_len: 0 });
+        return Ok(VideoRoutePlan {
+            groups: Vec::new(),
+            cursor: 0,
+            ready_len: 0,
+        });
     }
     let model_states = load_candidate_model_states(pool, &matched).await?;
     let ready = partition_by_cooldown(matched, &model_states, Utc::now());
     if ready.is_empty() {
-        return Ok(VideoRoutePlan { groups: Vec::new(), cursor: 0, ready_len: 0 });
+        return Ok(VideoRoutePlan {
+            groups: Vec::new(),
+            cursor: 0,
+            ready_len: 0,
+        });
     }
     let ready_len = ready.len();
     let cursor = RoutePoolRepository::next_cursor_index(pool, platform).await?;
@@ -6426,7 +6702,10 @@ pub(crate) async fn video_route_plan(
         let credential = &ready[index];
         let interface_format =
             config_string_field(&credential.config_json, "interface_format").unwrap_or_default();
-        match groups.iter_mut().find(|group| group.interface_format == interface_format) {
+        match groups
+            .iter_mut()
+            .find(|group| group.interface_format == interface_format)
+        {
             Some(group) => group.credential_ids.push(credential.id.clone()),
             None => groups.push(VideoRouteGroup {
                 interface_format,
@@ -6434,7 +6713,11 @@ pub(crate) async fn video_route_plan(
             }),
         }
     }
-    Ok(VideoRoutePlan { groups, cursor, ready_len })
+    Ok(VideoRoutePlan {
+        groups,
+        cursor,
+        ready_len,
+    })
 }
 
 async fn load_scoped_candidates(
@@ -6694,14 +6977,13 @@ fn resolve_account_scoped_model(
         .iter()
         .zip(matched.iter())
         .any(|(candidate, hit)| {
-            *hit
-                && supports_requested_model_with_mode_with_baseline(
-                    platform,
-                    &candidate_capability(candidate),
-                    Some(alias),
-                    ModelMatchMode::ClientFacing,
-                    baseline_models,
-                )
+            *hit && supports_requested_model_with_mode_with_baseline(
+                platform,
+                &candidate_capability(candidate),
+                Some(alias),
+                ModelMatchMode::ClientFacing,
+                baseline_models,
+            )
         });
     if !servable {
         return (candidates, Some(model), body);
@@ -7317,11 +7599,27 @@ async fn apply_global_privacy(
     settings: &std::sync::RwLock<crate::services::privacy_mask_service::GlobalPrivacySettings>,
     audit: Option<(&SqlitePool, &str)>,
 ) -> Result<(), String> {
-    let settings = settings.read().map_err(|_| "Privacy settings unavailable".to_string())?.clone();
-    if (!settings.enabled && settings.model.is_none()) || request.body.is_empty() { return Ok(()); }
-    if let Some(content_type) = request.headers.get(axum::http::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) {
-        let mime = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-        if mime != "application/json" && !mime.ends_with("+json") { return Ok(()); }
+    let settings = settings
+        .read()
+        .map_err(|_| "Privacy settings unavailable".to_string())?
+        .clone();
+    if (!settings.enabled && settings.model.is_none()) || request.body.is_empty() {
+        return Ok(());
+    }
+    if let Some(content_type) = request
+        .headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    {
+        let mime = content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if mime != "application/json" && !mime.ends_with("+json") {
+            return Ok(());
+        }
     }
     let input = request.body.clone();
     let (body, records, labels) = tokio::task::spawn_blocking(move || {
@@ -7329,21 +7627,32 @@ async fn apply_global_privacy(
         let rules = if settings.enabled { settings.rules } else { PrivacyRules::default() };
         let mut spans = HashMap::new();
         if let Some(model) = settings.model {
-            let strings = collect_json_strings(&input)?;
+            let strings = collect_json_strings(&input).map_err(|_| "Privacy masking failed")?;
             let texts: Vec<_> = strings.iter().map(|(_, text)| text.as_str()).collect();
-            // Failures degrade to existing rules, never download or leak input.
-            if let Ok(detected) = model.detect_all(&texts) {
-                spans.extend(strings.into_iter().zip(detected).map(|((path, _), spans)| (path, spans)));
-            }
+            let detected = model.detect_all(&texts).map_err(|_| {
+                "route_proxy.pii_detection_failed: 本地 PII 模型无法完成检测。请到设置 → 隐私脱敏检查模型状态或缩短输入；本次请求未发送。"
+            })?;
+            spans.extend(strings.into_iter().zip(detected).map(|((path, _), spans)| (path, spans)));
         }
         mask_body_with_detector(&input, &rules, |path, _| spans.get(path).cloned().unwrap_or_default())
-    }).await.map_err(|_| "Privacy masking task failed".to_string())?
-        .map_err(|_| "Privacy masking failed".to_string())?;
+            .map_err(|_| "Privacy masking failed")
+    }).await.map_err(|_| "Privacy masking task failed".to_string())??;
     if !records.is_empty() {
         if let Some((pool, platform)) = audit {
             for (placeholder, original) in &records {
-                let kind = labels.get(placeholder).map(|label| format!("model:{label}")).unwrap_or_else(|| "rule".into());
-                let _ = crate::services::privacy_mask_service::record_mask_audit(pool, platform, &kind, placeholder, "outbound", original).await;
+                let kind = labels
+                    .get(placeholder)
+                    .map(|label| format!("model:{label}"))
+                    .unwrap_or_else(|| "rule".into());
+                let _ = crate::services::privacy_mask_service::record_mask_audit(
+                    pool,
+                    platform,
+                    &kind,
+                    placeholder,
+                    "outbound",
+                    original,
+                )
+                .await;
             }
         }
         request.body = body;
@@ -7517,7 +7826,9 @@ fn build_api_upstream_request(
             crate::videogen::protocol::dialect_from_interface_format(format).is_some()
         })
     {
-        return build_video_upstream_request(credential, path, query, headers, body, secret, config);
+        return build_video_upstream_request(
+            credential, path, query, headers, body, secret, config,
+        );
     }
     let dialect = match string_value(config, "interface_format") {
         Some(value) => ApiDialect::parse(value).map_err(format_app_error)?,
@@ -7613,8 +7924,16 @@ fn build_api_upstream_request(
     // converted a Responses request into `messages` or `contents`, so a reminder
     // written any earlier would land in the wrong shape.
     let mut rewritten_body = rewritten_body;
-    if dialect == ApiDialect::OpenAi && matches!(upstream_path.as_str(), "/images/generations" | "/v1/images/generations") {
-        rewritten_body = crate::imagegen::protocol::normalize_images_request_for_upstream(base_url, &rewritten_body)?;
+    if dialect == ApiDialect::OpenAi
+        && matches!(
+            upstream_path.as_str(),
+            "/images/generations" | "/v1/images/generations"
+        )
+    {
+        rewritten_body = crate::imagegen::protocol::normalize_images_request_for_upstream(
+            base_url,
+            &rewritten_body,
+        )?;
     }
     // 跨资源剥离：Azure 多资源中转会把同一会话的相邻请求轮转到不同资源，
     // 而 Codex 每轮原样回传服务端 item id、加密思维链和 previous_response_id，
@@ -7625,7 +7944,8 @@ fn build_api_upstream_request(
         && !crate::models::pipeline::has_explicit_pipeline(&credential.config_json)
         && crate::services::responses_cross_resource_strip::enabled(config)
     {
-        if let Some(stripped) = crate::services::responses_cross_resource_strip::strip(&rewritten_body)
+        if let Some(stripped) =
+            crate::services::responses_cross_resource_strip::strip(&rewritten_body)
         {
             rewritten_body = stripped;
         }
@@ -7752,11 +8072,10 @@ fn build_api_upstream_request(
                     mapping_declares_one_m_context(&mappings, &model, model_match_mode)
                 })
                 || (platform == PlatformId::Codex
-                    && requested_model_from_body(&rewritten_body)
-                        .is_some_and(|m| {
-                            effective_context_window_for_upstream(&mappings, &m)
-                                >= CODEX_ONE_M_CONTEXT_WINDOW
-                        }));
+                    && requested_model_from_body(&rewritten_body).is_some_and(|m| {
+                        effective_context_window_for_upstream(&mappings, &m)
+                            >= CODEX_ONE_M_CONTEXT_WINDOW
+                    }));
             if wants_one_m {
                 apply_one_m_context_beta(headers);
             }
@@ -8358,7 +8677,11 @@ fn access_token_is_expired_with_secret(config: &Value, secret: Option<&Value>) -
                     // preserve — is unix millis. Read as seconds, millis looks
                     // like "expires in year 50000+" so a dead account would
                     // never rotate. Anything that large can only be millis.
-                    let ts = if ts > EXPIRED_SECONDS_MAX { ts / 1000 } else { ts };
+                    let ts = if ts > EXPIRED_SECONDS_MAX {
+                        ts / 1000
+                    } else {
+                        ts
+                    };
                     return Utc::now().timestamp() + OAUTH_REFRESH_LEAD.as_secs() as i64 >= ts;
                 }
             }
@@ -8429,36 +8752,68 @@ pub async fn maybe_refresh_official_credential(
     let config = parse_json_object(&credential.config_json, "config")?;
     // The unified pool is named codex even for Google/xAI accounts. Dispatch by
     // credential metadata, never by the pool's legacy platform identity.
-    let vendor = config.get("type").and_then(Value::as_str)
+    let vendor = config
+        .get("type")
+        .and_then(Value::as_str)
         .and_then(crate::services::cpa_import_service::infer_vendor_platform)
-        .map(|vendor| vendor.as_str()).unwrap_or(&credential.platform);
+        .map(|vendor| vendor.as_str())
+        .unwrap_or(&credential.platform);
     if matches!(vendor, "gemini" | "grok") {
         let client = build_outbound_http_client(Some(Duration::from_secs(20)))?;
         let result = if vendor == "gemini" {
-            crate::services::gemini_oauth::refresh_gemini_credential(&client,&secret,&config)
-                .await.map(|update| update.map(|update| (update.secret,update.config)))
+            crate::services::gemini_oauth::refresh_gemini_credential(&client, &secret, &config)
+                .await
+                .map(|update| update.map(|update| (update.secret, update.config)))
         } else {
-            crate::services::grok_oauth::refresh_grok_credential(&client,&secret,&config)
-                .await.map(|update| update.map(|update| (update.secret,update.config)))
+            crate::services::grok_oauth::refresh_grok_credential(&client, &secret, &config)
+                .await
+                .map(|update| update.map(|update| (update.secret, update.config)))
         };
         let update = match result {
             Ok(update) => update,
             Err(error) => {
                 if is_permanent_oauth_refresh_failure(&error) {
                     if let Some(activity) = activity {
-                        mark_route_credential_revoked(activity,&credential.platform,pool,&credential.id).await;
+                        mark_route_credential_revoked(
+                            activity,
+                            &credential.platform,
+                            pool,
+                            &credential.id,
+                        )
+                        .await;
                     } else {
-                        let _ = RouteCredentialRepository::update_status(pool,&credential.id,"revoked").await;
+                        let _ = RouteCredentialRepository::update_status(
+                            pool,
+                            &credential.id,
+                            "revoked",
+                        )
+                        .await;
                     }
                 }
                 return Err(error);
             }
         };
-        let Some((secret,config)) = update else { return Ok(credential.clone()); };
-        let secret_payload_json = secret.to_string(); let config_json = config.to_string();
-        RouteCredentialRepository::update_secret_and_config(pool,&credential.id,&secret_payload_json,&config_json)
-            .await.map_err(|_| "Could not preserve refreshed OAuth credentials; please retry or reauthorize".to_string())?;
-        return Ok(SelectedCredential { secret_payload_json,config_json,..credential.clone() });
+        let Some((secret, config)) = update else {
+            return Ok(credential.clone());
+        };
+        let secret_payload_json = secret.to_string();
+        let config_json = config.to_string();
+        RouteCredentialRepository::update_secret_and_config(
+            pool,
+            &credential.id,
+            &secret_payload_json,
+            &config_json,
+        )
+        .await
+        .map_err(|_| {
+            "Could not preserve refreshed OAuth credentials; please retry or reauthorize"
+                .to_string()
+        })?;
+        return Ok(SelectedCredential {
+            secret_payload_json,
+            config_json,
+            ..credential.clone()
+        });
     }
     let has_access = string_value(&secret, "access_token").is_some()
         && !access_token_is_expired_with_secret(&config, Some(&secret));
@@ -9598,7 +9953,13 @@ mod image_path_tests {
         }
 
         // 近似但不同的路径不能被顺手放进来
-        for path in ["/videos", "/videos/t-1", "/v1/video", "/v1/videosx", "/v2/videos"] {
+        for path in [
+            "/videos",
+            "/videos/t-1",
+            "/v1/video",
+            "/v1/videosx",
+            "/v2/videos",
+        ] {
             assert!(!is_video_generation_path(path), "{path}");
         }
     }
@@ -9664,12 +10025,15 @@ fn build_models_list_payload(
 /// 模型 id（展示名）→ 该模型映射声明的媒体能力并集。
 ///
 /// 纯文本模型不进这张表 —— 客户端看到空 `capabilities` 即「文本模型」。
-fn declared_capabilities_by_model(credentials: &[SelectedCredential]) -> std::collections::HashMap<String, Vec<String>> {
+fn declared_capabilities_by_model(
+    credentials: &[SelectedCredential],
+) -> std::collections::HashMap<String, Vec<String>> {
     let mut declared: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     for credential in credentials {
-        let capability =
-            parse_model_capability_value(&serde_json::from_str::<Value>(&credential.config_json).unwrap_or(Value::Null));
+        let capability = parse_model_capability_value(
+            &serde_json::from_str::<Value>(&credential.config_json).unwrap_or(Value::Null),
+        );
         for mapping in &capability.mappings {
             let from = mapping.from.trim();
             if from.is_empty() {
@@ -9678,9 +10042,7 @@ fn declared_capabilities_by_model(credentials: &[SelectedCredential]) -> std::co
             let entry = declared.entry(from.to_string()).or_default();
             for capability in &mapping.capabilities {
                 let capability = capability.trim();
-                if !capability.is_empty()
-                    && !entry.iter().any(|existing| existing == capability)
-                {
+                if !capability.is_empty() && !entry.iter().any(|existing| existing == capability) {
                     entry.push(capability.to_string());
                 }
             }
@@ -9695,6 +10057,28 @@ fn build_models_list_payload_with_baseline(
     mode: PoolModelMode,
     baseline_models: Option<&[String]>,
 ) -> Value {
+    let data = model_catalog_rows(
+        platform,
+        credentials,
+        mode,
+        baseline_models,
+        CatalogAudience::Client,
+    );
+    json!({"object": "list", "data": data})
+}
+
+enum CatalogAudience {
+    Client,
+    Management,
+}
+
+fn model_catalog_rows(
+    platform: &str,
+    credentials: &[SelectedCredential],
+    mode: PoolModelMode,
+    baseline_models: Option<&[String]>,
+    audience: CatalogAudience,
+) -> Vec<Value> {
     let created = Utc::now().timestamp();
     let declared = declared_capabilities_by_model(credentials);
     let inputs = credentials
@@ -9708,7 +10092,7 @@ fn build_models_list_payload_with_baseline(
         })
         .collect::<Vec<_>>();
     let members = catalog_members(&inputs);
-    let data: Vec<Value> = advertised_model_catalog_entries_with_baseline_and_capability(
+    advertised_model_catalog_entries_with_baseline_and_capability(
         platform,
         &members,
         mode,
@@ -9721,50 +10105,48 @@ fn build_models_list_payload_with_baseline(
     )
     .into_iter()
     .map(|entry| {
-            let mut model = json!({
-                "id": entry.id,
-                "object": "model",
-                "created": created,
-                "owned_by": "ai-switch",
-                // 模态声明：映射里写的能力并集；空数组 = 纯文本模型。
-                "capabilities": declared
-                    .get(entry.base_id.as_str())
-                    .or_else(|| declared.get(entry.id.as_str()))
-                    .cloned()
-                    .unwrap_or_default(),
-            });
-            if platform.eq_ignore_ascii_case("codex") {
-                let (supported_reasoning_levels, default_reasoning_level) =
-                    codex_reasoning_metadata(&entry.base_id, entry.reasoning_levels.as_deref());
-                if let Some(object) = model.as_object_mut() {
-                    object.insert(
-                        "supported_reasoning_levels".to_string(),
-                        Value::Array(supported_reasoning_levels),
-                    );
-                    object.insert(
-                        "default_reasoning_level".to_string(),
-                        Value::String(default_reasoning_level),
-                    );
-                    // Always stated, declared or not: the default depends on the
-                    // upstream model this alias points at, which the client has
-                    // no way to work out on its own.
-                    object.insert(
-                        "context_window".to_string(),
-                        json!(codex_effective_context_window(
-                            entry.context_window,
-                            &entry.upstream_model
-                        )),
-                    );
-                }
+        let mut model = json!({
+            "id": entry.id,
+            "object": "model",
+            "created": created,
+            "owned_by": "ai-switch",
+            // 模态声明：映射里写的能力并集；空数组 = 纯文本模型。
+            "capabilities": declared
+                .get(entry.base_id.as_str())
+                .or_else(|| declared.get(entry.id.as_str()))
+                .cloned()
+                .unwrap_or_default(),
+        });
+        if matches!(audience, CatalogAudience::Management) {
+            model["upstream_models"] = json!(entry.upstream_models);
+        }
+        if platform.eq_ignore_ascii_case("codex") {
+            let (supported_reasoning_levels, default_reasoning_level) =
+                codex_reasoning_metadata(&entry.base_id, entry.reasoning_levels.as_deref());
+            if let Some(object) = model.as_object_mut() {
+                object.insert(
+                    "supported_reasoning_levels".to_string(),
+                    Value::Array(supported_reasoning_levels),
+                );
+                object.insert(
+                    "default_reasoning_level".to_string(),
+                    Value::String(default_reasoning_level),
+                );
+                // Always stated, declared or not: the default depends on the
+                // upstream model this alias points at, which the client has
+                // no way to work out on its own.
+                object.insert(
+                    "context_window".to_string(),
+                    json!(codex_effective_context_window(
+                        entry.context_window,
+                        &entry.upstream_model
+                    )),
+                );
             }
-            model
-        })
-        .collect();
-
-    json!({
-        "object": "list",
-        "data": data,
+        }
+        model
     })
+    .collect()
 }
 
 fn build_route_models_list_payload(
@@ -9848,12 +10230,8 @@ fn json_models_list_response_with_baseline(
                 .into_response();
         }
     };
-    let payload = build_route_models_list_payload_with_baseline(
-        platform,
-        credentials,
-        mode,
-        baseline_models,
-    );
+    let payload =
+        build_route_models_list_payload_with_baseline(platform, credentials, mode, baseline_models);
     // text 过滤需要看 capabilities 本身；其余按能力匹配。
     let mut payload = payload;
     if let Some(data) = payload["data"].as_array().cloned() {
@@ -9865,9 +10243,9 @@ fn json_models_list_response_with_baseline(
                 match requested {
                     ModelsTypeFilter::All => true,
                     ModelsTypeFilter::Text => declared.is_empty(),
-                    ModelsTypeFilter::Media(required) => declared
-                        .iter()
-                        .any(|item| item.as_str() == Some(required)),
+                    ModelsTypeFilter::Media(required) => {
+                        declared.iter().any(|item| item.as_str() == Some(required))
+                    }
                 }
             })
             .collect();
@@ -10149,9 +10527,8 @@ fn apply_gemini_client_identity(headers: &mut HeaderMap, credential_id: &str) {
         "x-goog-api-client",
         "google-genai-sdk/1.30.0 gl-node/v22.22.2",
     );
-    let privileged = client_identity::codex_engine_window_id(&format!(
-        "gemini-privileged-user:{credential_id}"
-    ));
+    let privileged =
+        client_identity::codex_engine_window_id(&format!("gemini-privileged-user:{credential_id}"));
     fill_header_if_absent(headers, "x-gemini-api-privileged-user-id", &privileged);
 }
 
@@ -10699,12 +11076,23 @@ fn extract_prices(
         )
     });
 
-    let ambiguous_micros = first_present(&[usage.and_then(|item| item.get("cost_micros")), value.get("cost_micros")])
-        .and_then(|item| price_micros(item, true));
+    let ambiguous_micros = first_present(&[
+        usage.and_then(|item| item.get("cost_micros")),
+        value.get("cost_micros"),
+    ])
+    .and_then(|item| price_micros(item, true));
     // Preserve the legacy numeric fact for usage consumers, but never turn an
     // unqualified cost_micros into an explicit USD currency for live charges.
-    let mut price_usd_micros = usd_micros.or_else(|| (explicit_currency != Some("cny")).then_some(ambiguous_micros).flatten());
-    let mut price_cny_micros = cny_micros.or_else(|| (explicit_currency == Some("cny")).then_some(ambiguous_micros).flatten());
+    let mut price_usd_micros = usd_micros.or_else(|| {
+        (explicit_currency != Some("cny"))
+            .then_some(ambiguous_micros)
+            .flatten()
+    });
+    let mut price_cny_micros = cny_micros.or_else(|| {
+        (explicit_currency == Some("cny"))
+            .then_some(ambiguous_micros)
+            .flatten()
+    });
     if price_usd_micros.is_none() && generic_currency == Some("usd") {
         price_usd_micros = generic_micros;
     }
@@ -10714,13 +11102,11 @@ fn extract_prices(
 
     let price_currency = explicit_currency
         .or(generic_currency)
-        .or_else(
-            || match (usd_micros.is_some(), cny_micros.is_some()) {
-                (true, false) => Some("usd"),
-                (false, true) => Some("cny"),
-                _ => None,
-            },
-        )
+        .or_else(|| match (usd_micros.is_some(), cny_micros.is_some()) {
+            (true, false) => Some("usd"),
+            (false, true) => Some("cny"),
+            _ => None,
+        })
         .map(str::to_string);
 
     (price_usd_micros, price_cny_micros, price_currency)
@@ -10841,7 +11227,6 @@ mod tests {
     mod plugin_pipeline {
         include!("route_proxy_service/plugin_pipeline_tests.rs");
     }
-
 
     mod continuation_safety {
         include!("route_proxy_service/continuation_safety_tests.rs");
@@ -11669,9 +12054,8 @@ mod tests {
                     .get(index)
                     .cloned()
                     .unwrap_or_else(|| scripts.last().cloned().unwrap_or_default());
-                let stream = futures_util::stream::unfold(
-                    (frames, 0usize),
-                    |(frames, index)| async move {
+                let stream =
+                    futures_util::stream::unfold((frames, 0usize), |(frames, index)| async move {
                         let (frame, delay_ms) = *frames.get(index)?;
                         if delay_ms > 0 {
                             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
@@ -11682,8 +12066,7 @@ mod tests {
                             )),
                             (frames, index + 1),
                         ))
-                    },
-                );
+                    });
                 Response::builder()
                     .status(StatusCode::OK)
                     .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
@@ -12249,7 +12632,8 @@ mod tests {
 
     #[tokio::test]
     async fn request_compression_manual_on_reaches_the_proxy_upstream() {
-        let mut peer = crate::services::request_compression::test_support::start_brotli_peer().await;
+        let mut peer =
+            crate::services::request_compression::test_support::start_brotli_peer().await;
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         let id = create_proxy_api_credential_with_config(&pool, "Brotli fixture", &peer.base_url,
@@ -12411,37 +12795,43 @@ mod tests {
 
         RouteProxyService::stop(&runtime).await.expect("stop");
 
-    #[tokio::test]
-    async fn independent_test_runtimes_do_not_compete_with_the_installed_gateway() {
-        let pool = create_memory_pool().await.unwrap();
-        let first = RouteProxyRuntimeState::default();
-        let second = RouteProxyRuntimeState::default();
-        let a = RouteProxyService::start(&first, pool.clone(), RouteProxyTransport::HttpOnly).await.unwrap();
-        let b = RouteProxyService::start(&second, pool, RouteProxyTransport::HttpOnly).await.unwrap();
-        assert_ne!(a.port, b.port);
-        assert_ne!(a.port, Some(DEFAULT_ROUTE_PROXY_PORT));
-        RouteProxyService::stop(&first).await.unwrap();
-        RouteProxyService::stop(&second).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn start_fails_when_default_route_proxy_port_is_unavailable() {
-        // If another listener already owns the default port, it is the conflict
-        // fixture; otherwise keep our own socket alive until start returns.
-        let _default_port_guard = TcpListener::bind((BIND_HOST, DEFAULT_ROUTE_PROXY_PORT)).await.ok();
-        let pool = create_memory_pool().await.expect("pool");
-        run_migrations(&pool).await.expect("migrations");
-        let mut runtime = RouteProxyRuntimeState::default();
-        runtime.test_listen_port = DEFAULT_ROUTE_PROXY_PORT;
-        let result = RouteProxyService::start(&runtime, pool, RouteProxyTransport::HttpOnly).await;
-        // Release an accidentally started listener before asserting the regression.
-        RouteProxyService::stop(&runtime).await.expect("stop");
-        let error = result.expect_err("default port conflicts must fail");
-        assert!(error.to_string().contains("127.0.0.1:19527"));
-        assert!(!RouteProxyService::status(&runtime).await.running);
-    }
-
+        #[tokio::test]
+        async fn independent_test_runtimes_do_not_compete_with_the_installed_gateway() {
+            let pool = create_memory_pool().await.unwrap();
+            let first = RouteProxyRuntimeState::default();
+            let second = RouteProxyRuntimeState::default();
+            let a = RouteProxyService::start(&first, pool.clone(), RouteProxyTransport::HttpOnly)
+                .await
+                .unwrap();
+            let b = RouteProxyService::start(&second, pool, RouteProxyTransport::HttpOnly)
+                .await
+                .unwrap();
+            assert_ne!(a.port, b.port);
+            assert_ne!(a.port, Some(DEFAULT_ROUTE_PROXY_PORT));
+            RouteProxyService::stop(&first).await.unwrap();
+            RouteProxyService::stop(&second).await.unwrap();
         }
+
+        #[tokio::test]
+        async fn start_fails_when_default_route_proxy_port_is_unavailable() {
+            // If another listener already owns the default port, it is the conflict
+            // fixture; otherwise keep our own socket alive until start returns.
+            let _default_port_guard = TcpListener::bind((BIND_HOST, DEFAULT_ROUTE_PROXY_PORT))
+                .await
+                .ok();
+            let pool = create_memory_pool().await.expect("pool");
+            run_migrations(&pool).await.expect("migrations");
+            let mut runtime = RouteProxyRuntimeState::default();
+            runtime.test_listen_port = DEFAULT_ROUTE_PROXY_PORT;
+            let result =
+                RouteProxyService::start(&runtime, pool, RouteProxyTransport::HttpOnly).await;
+            // Release an accidentally started listener before asserting the regression.
+            RouteProxyService::stop(&runtime).await.expect("stop");
+            let error = result.expect_err("default port conflicts must fail");
+            assert!(error.to_string().contains("127.0.0.1:19527"));
+            assert!(!RouteProxyService::status(&runtime).await.running);
+        }
+    }
 
     #[tokio::test]
     async fn https_serves_on_its_own_port_beside_a_still_working_http_listener() {
@@ -12801,8 +13191,8 @@ mod tests {
         )
         .await;
         let runtime = RouteProxyRuntimeState::default();
-        let state =
-            build_proxy_state(pool, &runtime).with_access_scope(PlatformId::Codex, HashSet::from([id]));
+        let state = build_proxy_state(pool, &runtime)
+            .with_access_scope(PlatformId::Codex, HashSet::from([id]));
         let mut payload =
             br#"{"model":"gpt-5","messages":[{"role":"user","content":"hello"}]}"#.to_vec();
         payload.resize(33 * 1024 * 1024, b' ');
@@ -12815,8 +13205,15 @@ mod tests {
         )
         .await;
         let status = response.status();
-        let response_body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&response_body));
+        let response_body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&response_body)
+        );
         let captured = tokio::time::timeout(Duration::from_secs(5), requests.recv())
             .await
             .unwrap()
@@ -16495,36 +16892,64 @@ mod tests {
     fn gemini_upstream_has_cli_identity_and_preserves_client_headers() {
         let credential = api_credential("gemini-identity", "gemini");
         let (_, headers, _) = build_upstream_request(
-            &credential, "codex", "/v1/responses", None,
-            HeaderMap::new(), br#"{"model":"test","input":"hello"}"#,
-        ).expect("Gemini request");
-        assert_eq!(headers["user-agent"], "GeminiCLI-tui/0.72.0 (win32; x64; terminal)");
-        assert_eq!(headers["x-goog-api-client"], "google-genai-sdk/1.30.0 gl-node/v22.22.2");
+            &credential,
+            "codex",
+            "/v1/responses",
+            None,
+            HeaderMap::new(),
+            br#"{"model":"test","input":"hello"}"#,
+        )
+        .expect("Gemini request");
+        assert_eq!(
+            headers["user-agent"],
+            "GeminiCLI-tui/0.72.0 (win32; x64; terminal)"
+        );
+        assert_eq!(
+            headers["x-goog-api-client"],
+            "google-genai-sdk/1.30.0 gl-node/v22.22.2"
+        );
         assert!(headers.contains_key("x-gemini-api-privileged-user-id"));
         assert!(!headers.contains_key("x-goog-api-key"));
 
         let mut inbound = HeaderMap::new();
         inbound.insert("user-agent", HeaderValue::from_static("MyAgent/1.0"));
-        inbound.insert("x-goog-api-client", HeaderValue::from_static("custom-client/2.0"));
+        inbound.insert(
+            "x-goog-api-client",
+            HeaderValue::from_static("custom-client/2.0"),
+        );
         let (_, headers, _) = build_upstream_request(
-            &credential, "codex", "/v1/responses", None,
-            inbound, br#"{"model":"test","input":"hello"}"#,
-        ).expect("Gemini request");
+            &credential,
+            "codex",
+            "/v1/responses",
+            None,
+            inbound,
+            br#"{"model":"test","input":"hello"}"#,
+        )
+        .expect("Gemini request");
         assert_eq!(headers["user-agent"], "MyAgent/1.0");
         assert_eq!(headers["x-goog-api-client"], "custom-client/2.0");
     }
 
     #[test]
     fn gemini_account_headers_override_default_client_identity() {
-        let credential = api_credential_with_config("gemini-configured-identity", &serde_json::json!({
-            "base_url":"https://api.example.com", "interface_format":"gemini",
-            "headers":{"User-Agent":"ExplicitPlugin/1.0","x-goog-api-client":"explicit/2"},
-            "model_mappings":[]
-        }).to_string());
+        let credential = api_credential_with_config(
+            "gemini-configured-identity",
+            &serde_json::json!({
+                "base_url":"https://api.example.com", "interface_format":"gemini",
+                "headers":{"User-Agent":"ExplicitPlugin/1.0","x-goog-api-client":"explicit/2"},
+                "model_mappings":[]
+            })
+            .to_string(),
+        );
         let (_, headers, _) = build_upstream_request(
-            &credential, "codex", "/v1/responses", None,
-            HeaderMap::new(), br#"{"model":"test","input":"hello"}"#,
-        ).expect("Gemini request");
+            &credential,
+            "codex",
+            "/v1/responses",
+            None,
+            HeaderMap::new(),
+            br#"{"model":"test","input":"hello"}"#,
+        )
+        .expect("Gemini request");
         assert_eq!(headers["user-agent"], "ExplicitPlugin/1.0");
         assert_eq!(headers["x-goog-api-client"], "explicit/2");
     }
@@ -16568,7 +16993,10 @@ mod tests {
             br#"{"model":"local-image","prompt":"a cat","n":2,"size":"2K","quality":"high","response_format":"b64_json"}"#,
         ).unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(url, "https://ark.cn-beijing.volces.com/api/v3/images/generations");
+        assert_eq!(
+            url,
+            "https://ark.cn-beijing.volces.com/api/v3/images/generations"
+        );
         assert_eq!(headers["authorization"], "Bearer sk-test");
         assert_eq!(body["model"], "doubao-seedream-4-0-250828");
         assert_eq!(body["size"], "2K");
@@ -17632,7 +18060,9 @@ mod tests {
                 if dialect == "anthropic" {
                     // 现有身份适配器每次随机生成 session_id；只归一化这个随机值，
                     // 其余正文、工具、推理载体及 metadata 字段必须完全一致。
-                    let mut identity: Value = serde_json::from_str(value["metadata"]["user_id"].as_str().unwrap()).unwrap();
+                    let mut identity: Value =
+                        serde_json::from_str(value["metadata"]["user_id"].as_str().unwrap())
+                            .unwrap();
                     assert!(identity["session_id"].is_string());
                     identity["session_id"] = json!("fixed-for-comparison");
                     value["metadata"]["user_id"] = json!(identity.to_string());
@@ -18768,10 +19198,7 @@ data: [DONE]\n\n";
             axum::http::header::AUTHORIZATION,
             HeaderValue::from_static("Bearer chatgpt-oauth-access"),
         );
-        headers.insert(
-            "x-api-key",
-            HeaderValue::from_static("sk-ai-switch-local"),
-        );
+        headers.insert("x-api-key", HeaderValue::from_static("sk-ai-switch-local"));
         assert_eq!(
             extract_inbound_api_key(&headers, None).as_deref(),
             Some("sk-ai-switch-local")
@@ -18806,7 +19233,10 @@ data: [DONE]\n\n";
         headers.insert("accept", HeaderValue::from_static("application/json"));
         // Written into the "keep Codex login" provider. The proxy only reads it
         // to resolve the platform; leaking it upstream would be meaningless.
-        headers.insert(ROUTE_PROXY_PLATFORM_HEADER, HeaderValue::from_static("codex"));
+        headers.insert(
+            ROUTE_PROXY_PLATFORM_HEADER,
+            HeaderValue::from_static("codex"),
+        );
 
         strip_route_proxy_auth_headers(&mut headers);
 
@@ -18927,6 +19357,42 @@ data: [DONE]\n\n";
     }
 
     #[tokio::test]
+    async fn cursor_attribution_requires_a_valid_base_key() {
+        use crate::database::repositories::route_proxy_key_repository::RouteProxyKeyRepository;
+        let pool = crate::database::create_memory_pool().await.unwrap();
+        crate::database::run_migrations(&pool).await.unwrap();
+        RouteProxyKeyRepository::ensure_platform_key(&pool, "codex", "local-fixture-key")
+            .await
+            .unwrap();
+        let state = build_proxy_state(pool, &RouteProxyRuntimeState::default());
+        for (key, identity) in [
+            ("local-fixture-key", None),
+            ("local-fixture-key.cursor", Some("cursor")),
+            ("local-fixture-key.codex", Some("codex")),
+        ] {
+            assert_eq!(
+                resolve_platform_with_client(&state, Some(key))
+                    .await
+                    .unwrap(),
+                (PlatformId::Codex, identity)
+            );
+        }
+        for key in [
+            "invalid-base.cursor",
+            "local-fixture-key.unknown",
+            "local-fixture-key.codex.cursor",
+        ] {
+            assert_eq!(
+                resolve_platform_with_client(&state, Some(key))
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "route_proxy.key_invalid"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn split_route_proxy_client_key_recognizes_only_registered_clients() {
         // Registered client keys: the suffix is stripped and returned.
         for (key, base, client) in [
@@ -18937,13 +19403,13 @@ data: [DONE]\n\n";
                 "sk-ai-switch-abc",
                 Some("claude_code"),
             ),
-            ("sk-ai-switch-abc.workbuddy_ai", "sk-ai-switch-abc", Some("workbuddy_ai")),
+            (
+                "sk-ai-switch-abc.workbuddy_ai",
+                "sk-ai-switch-abc",
+                Some("workbuddy_ai"),
+            ),
         ] {
-            assert_eq!(
-                split_route_proxy_client_key(key),
-                (base, client),
-                "{key}"
-            );
+            assert_eq!(split_route_proxy_client_key(key), (base, client), "{key}");
         }
 
         // No suffix, an unknown suffix, an empty suffix, and a base that itself
@@ -18972,7 +19438,10 @@ data: [DONE]\n\n";
             HeaderValue::from_static("Bearer chatgpt-login-token"),
         );
         headers.insert("x-api-key", HeaderValue::from_static("sk-local.codex"));
-        headers.insert(ROUTE_PROXY_PLATFORM_HEADER, HeaderValue::from_static("codex"));
+        headers.insert(
+            ROUTE_PROXY_PLATFORM_HEADER,
+            HeaderValue::from_static("codex"),
+        );
         headers.remove(ROUTE_PROXY_PLATFORM_HEADER); // shared_fallback does this for non-admin callers
 
         let inbound = extract_inbound_api_key(&headers, None);
@@ -18980,7 +19449,11 @@ data: [DONE]\n\n";
         assert_eq!(inbound.as_deref(), Some("sk-local.codex"));
         let (base, client) = split_route_proxy_client_key(inbound.as_deref().unwrap());
         assert_eq!(base, "sk-local");
-        assert_eq!(client, Some("codex"), "live route must still attribute this to Codex");
+        assert_eq!(
+            client,
+            Some("codex"),
+            "live route must still attribute this to Codex"
+        );
     }
 
     #[tokio::test]
@@ -19085,12 +19558,25 @@ data: [DONE]\n\n";
             axum::http::header::AUTHORIZATION,
             HeaderValue::from_static("Bearer eyJhbGciOiJSUzI1NiJ9.chatgpt-access-token"),
         );
-        headers.insert(ROUTE_PROXY_PLATFORM_HEADER, HeaderValue::from_static("codex"));
+        headers.insert(
+            ROUTE_PROXY_PLATFORM_HEADER,
+            HeaderValue::from_static("codex"),
+        );
 
-        let error = resolve_platform(&state, &headers, Some("eyJhbGciOiJSUzI1NiJ9.chatgpt-access-token"))
-            .await
-            .expect_err("platform headers must not authorize public requests");
-        assert!(matches!(error, AppError::Validation { code: "route_proxy.key_invalid", .. }));
+        let error = resolve_platform(
+            &state,
+            &headers,
+            Some("eyJhbGciOiJSUzI1NiJ9.chatgpt-access-token"),
+        )
+        .await
+        .expect_err("platform headers must not authorize public requests");
+        assert!(matches!(
+            error,
+            AppError::Validation {
+                code: "route_proxy.key_invalid",
+                ..
+            }
+        ));
     }
 
     #[tokio::test]
@@ -19098,11 +19584,20 @@ data: [DONE]\n\n";
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         RouteProxyKeyRepository::ensure_platform_key(&pool, "codex", "local-test-key")
-            .await.unwrap();
+            .await
+            .unwrap();
         let state = build_proxy_state(pool, &RouteProxyRuntimeState::default());
         for (explicit_key, bearer, expected) in [
-            (Some("local-test-key"), Some("chatgpt-token"), StatusCode::OK),
-            (Some("invalid-local-key"), Some("local-test-key"), StatusCode::UNAUTHORIZED),
+            (
+                Some("local-test-key"),
+                Some("chatgpt-token"),
+                StatusCode::OK,
+            ),
+            (
+                Some("invalid-local-key"),
+                Some("local-test-key"),
+                StatusCode::UNAUTHORIZED,
+            ),
             (Some("local-test-key"), None, StatusCode::OK),
             (None, Some("local-test-key"), StatusCode::OK),
             (Some("   "), Some("local-test-key"), StatusCode::OK),
@@ -19113,14 +19608,28 @@ data: [DONE]\n\n";
                 headers.insert("x-api-key", HeaderValue::from_str(key).unwrap());
             }
             if let Some(token) = bearer {
-                headers.insert("authorization", HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+                headers.insert(
+                    "authorization",
+                    HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+                );
             }
-            headers.insert(ROUTE_PROXY_PLATFORM_HEADER, HeaderValue::from_static("codex"));
+            headers.insert(
+                ROUTE_PROXY_PLATFORM_HEADER,
+                HeaderValue::from_static("codex"),
+            );
             let response = proxy_handler(
-                AxumState(state.clone()), Method::GET, headers,
-                "/v1/models".parse().unwrap(), Body::empty(),
-            ).await;
-            assert_eq!(response.status(), expected, "x-api-key={explicit_key:?}, bearer={bearer:?}");
+                AxumState(state.clone()),
+                Method::GET,
+                headers,
+                "/v1/models".parse().unwrap(),
+                Body::empty(),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                expected,
+                "x-api-key={explicit_key:?}, bearer={bearer:?}"
+            );
         }
     }
 
@@ -19129,40 +19638,69 @@ data: [DONE]\n\n";
         let pool = create_memory_pool().await.unwrap();
         run_migrations(&pool).await.unwrap();
         RouteProxyKeyRepository::ensure_platform_key(&pool, "codex", "local-test-key")
-            .await.unwrap();
+            .await
+            .unwrap();
         let state = build_proxy_state(pool, &RouteProxyRuntimeState::default());
-        for key in [None, Some("invalid-key"), Some("eyJhbGciOiJSUzI1NiJ9.official-token")] {
+        for key in [
+            None,
+            Some("invalid-key"),
+            Some("eyJhbGciOiJSUzI1NiJ9.official-token"),
+        ] {
             let mut headers = HeaderMap::new();
-            headers.insert(ROUTE_PROXY_PLATFORM_HEADER, HeaderValue::from_static("codex"));
+            headers.insert(
+                ROUTE_PROXY_PLATFORM_HEADER,
+                HeaderValue::from_static("codex"),
+            );
             if let Some(key) = key {
-                headers.insert("authorization", HeaderValue::from_str(&format!("Bearer {key}")).unwrap());
+                headers.insert(
+                    "authorization",
+                    HeaderValue::from_str(&format!("Bearer {key}")).unwrap(),
+                );
             }
             let response = proxy_handler(
-                AxumState(state.clone()), Method::GET, headers,
-                "/v1/models".parse().unwrap(), Body::empty(),
-            ).await;
+                AxumState(state.clone()),
+                Method::GET,
+                headers,
+                "/v1/models".parse().unwrap(),
+                Body::empty(),
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "key={key:?}");
         }
 
         for header in ["authorization", "x-api-key", "api-key", "x-goog-api-key"] {
             let mut headers = HeaderMap::new();
             // A valid local key wins even over a forged/unknown platform header.
-            headers.insert(ROUTE_PROXY_PLATFORM_HEADER, HeaderValue::from_static("not-a-platform"));
-            headers.insert(header, HeaderValue::from_static(if header == "authorization" {
-                "Bearer local-test-key"
-            } else {
-                "local-test-key"
-            }));
+            headers.insert(
+                ROUTE_PROXY_PLATFORM_HEADER,
+                HeaderValue::from_static("not-a-platform"),
+            );
+            headers.insert(
+                header,
+                HeaderValue::from_static(if header == "authorization" {
+                    "Bearer local-test-key"
+                } else {
+                    "local-test-key"
+                }),
+            );
             let response = proxy_handler(
-                AxumState(state.clone()), Method::GET, headers,
-                "/v1/models".parse().unwrap(), Body::empty(),
-            ).await;
+                AxumState(state.clone()),
+                Method::GET,
+                headers,
+                "/v1/models".parse().unwrap(),
+                Body::empty(),
+            )
+            .await;
             assert_eq!(response.status(), StatusCode::OK, "header={header}");
         }
         let response = proxy_handler(
-            AxumState(state), Method::GET, HeaderMap::new(),
-            "/v1/models?key=local-test-key".parse().unwrap(), Body::empty(),
-        ).await;
+            AxumState(state),
+            Method::GET,
+            HeaderMap::new(),
+            "/v1/models?key=local-test-key".parse().unwrap(),
+            Body::empty(),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
     }
 
@@ -19788,14 +20326,21 @@ data: [DONE]\n\n";
             br#"{"model":"m"}"#,
         )
         .expect("openai request");
-        assert_eq!(headers.get("x-debug").and_then(|value| value.to_str().ok()), Some("1"));
         assert_eq!(
-            headers.get("x-relay-signature").and_then(|value| value.to_str().ok()),
+            headers.get("x-debug").and_then(|value| value.to_str().ok()),
+            Some("1")
+        );
+        assert_eq!(
+            headers
+                .get("x-relay-signature")
+                .and_then(|value| value.to_str().ok()),
             Some("relay-signature")
         );
         // The dialect auth header stays authoritative even with custom headers present.
         assert_eq!(
-            headers.get("authorization").and_then(|value| value.to_str().ok()),
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
             Some("Bearer sk-test")
         );
 
@@ -19817,7 +20362,9 @@ data: [DONE]\n\n";
         )
         .expect("anthropic request");
         assert_eq!(
-            headers.get("anthropic-version").and_then(|value| value.to_str().ok()),
+            headers
+                .get("anthropic-version")
+                .and_then(|value| value.to_str().ok()),
             Some("2024-09-30")
         );
     }
@@ -21181,6 +21728,8 @@ data: [DONE]\n\n";
             official_ids,
             vec![
                 "openai/gpt-6-astra",
+                "openai/gpt-6.2-astra",
+                "openai/gpt-6.2-sol",
                 "openai/gpt-5.6-sol",
                 "openai/gpt-5.6-terra",
                 "openai/gpt-5.6-luna",
@@ -21665,6 +22214,8 @@ data: [DONE]\n\n";
             models,
             vec![
                 "gpt-6-astra",
+                "gpt-6.2-astra",
+                "gpt-6.2-sol",
                 "gpt-5.6-sol",
                 "gpt-5.6-terra",
                 "gpt-5.6-luna",
@@ -21839,6 +22390,40 @@ data: [DONE]\n\n";
 
         assert_eq!(data[0]["context_window"].as_u64(), Some(1_000_000));
         assert_eq!(data[1]["context_window"].as_u64(), Some(272_000));
+    }
+
+    #[test]
+    fn management_catalog_keeps_upstream_names_private_to_management() {
+        let mut first = api_credential("first", "openai");
+        let mut second = api_credential("second", "openai");
+        first.config_json =
+            serde_json::json!({"model_mappings":[{"from":"alias","to":"private-a"}]}).to_string();
+        second.config_json =
+            serde_json::json!({"model_mappings":[{"from":"alias","to":"private-b"}]}).to_string();
+        let accounts = [first, second];
+        let public = build_route_models_list_payload("codex", &accounts);
+        assert!(!public.to_string().contains("private-"));
+        assert!(public["data"][0].get("upstream_models").is_none());
+        let rows = super::model_catalog_rows(
+            "codex",
+            &accounts,
+            PoolModelMode::Aggregate,
+            None,
+            super::CatalogAudience::Management,
+        );
+        assert_eq!(
+            rows[0]["upstream_models"],
+            serde_json::json!(["private-a", "private-b"])
+        );
+        let rows = super::model_catalog_rows(
+            "codex",
+            &accounts,
+            PoolModelMode::Precise,
+            None,
+            super::CatalogAudience::Management,
+        );
+        assert_eq!(rows[0]["upstream_models"], serde_json::json!(["private-a"]));
+        assert_eq!(rows[1]["upstream_models"], serde_json::json!(["private-b"]));
     }
 
     #[test]
@@ -22305,14 +22890,18 @@ data: [DONE]\n\n";
 
     /// 续写默认关闭，所以凡是验证续写本身的用例都必须显式打开它。两个账号都开：
     /// 聚合模式下续写会换号，写在同一份配置里更好读（预算仍只归断流那个账号）。
-    async fn create_continuation_credentials(pool: &SqlitePool, upstream: &str) -> (String, String) {
+    async fn create_continuation_credentials(
+        pool: &SqlitePool,
+        upstream: &str,
+    ) -> (String, String) {
         let config = json!({
             "interface_format": "openai-responses",
             "failure_policy": { "stream_continue_enabled": true },
         });
-        let first = create_proxy_api_credential_with_config(pool, "first", upstream, config.clone())
-            .await;
-        let second = create_proxy_api_credential_with_config(pool, "second", upstream, config).await;
+        let first =
+            create_proxy_api_credential_with_config(pool, "first", upstream, config.clone()).await;
+        let second =
+            create_proxy_api_credential_with_config(pool, "second", upstream, config).await;
         (first, second)
     }
 
@@ -22332,8 +22921,7 @@ data: [DONE]\n\n";
             data: {\"type\":\"response.output_item.done\",\"sequence_number\":3,\"output_index\":0,\"item\":{\"id\":\"m2\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"后半句。\"}]}}\n\n\
             data: {\"type\":\"response.completed\",\"sequence_number\":4,\"response\":{\"id\":\"r2\",\"status\":\"completed\"}}\n\n";
 
-        let (upstream, calls) =
-            start_scripted_sse_upstream(vec![vec![FIRST], vec![SECOND]]).await;
+        let (upstream, calls) = start_scripted_sse_upstream(vec![vec![FIRST], vec![SECOND]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let (first, second) = create_continuation_credentials(&pool, &upstream).await;
@@ -22369,7 +22957,10 @@ data: [DONE]\n\n";
 
         assert!(body.contains("前半句，"), "断流前的正文丢了: {body}");
         assert!(body.contains("后半句。"), "续写的正文没接上: {body}");
-        assert!(body.contains("\"id\":\"r1\""), "必须沿用原 response id: {body}");
+        assert!(
+            body.contains("\"id\":\"r1\""),
+            "必须沿用原 response id: {body}"
+        );
         assert!(
             !body.contains("\"id\":\"r2\""),
             "续写流的 response id 不能泄漏给客户端: {body}"
@@ -22436,8 +23027,7 @@ data: [DONE]\n\n";
         const SECOND: &str = "data: {\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"第二段。\"}}]}\n\n\
             data: {\"id\":\"chatcmpl-2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n";
 
-        let (upstream, calls) =
-            start_scripted_sse_upstream(vec![vec![FIRST], vec![SECOND]]).await;
+        let (upstream, calls) = start_scripted_sse_upstream(vec![vec![FIRST], vec![SECOND]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let mappings = json!([{"from": "gpt-6-astra", "to": "deepseek-chat"}]);
@@ -22447,7 +23037,8 @@ data: [DONE]\n\n";
             "failure_policy": { "stream_continue_enabled": true },
         });
         let first =
-            create_proxy_api_credential_with_config(&pool, "first", &upstream, config.clone()).await;
+            create_proxy_api_credential_with_config(&pool, "first", &upstream, config.clone())
+                .await;
         let second =
             create_proxy_api_credential_with_config(&pool, "second", &upstream, config).await;
         RoutePoolRepository::replace_members(&pool, "codex", &[first, second])
@@ -22594,10 +23185,8 @@ data: [DONE]\n\n";
             data: {\"type\":\"response.output_item.done\",\"sequence_number\":3,\"output_index\":0,\"item\":{\"id\":\"m9\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"接上了\"}]}}\n\n\
             data: {\"type\":\"response.completed\",\"sequence_number\":4,\"response\":{\"id\":\"r2\",\"status\":\"completed\"}}\n\n";
 
-        let (first_upstream, first_calls) =
-            start_scripted_sse_upstream(vec![vec![CUT]]).await;
-        let (second_upstream, second_calls) =
-            start_scripted_sse_upstream(vec![vec![FULL]]).await;
+        let (first_upstream, first_calls) = start_scripted_sse_upstream(vec![vec![CUT]]).await;
+        let (second_upstream, second_calls) = start_scripted_sse_upstream(vec![vec![FULL]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         // Both continuation cases describe the merged pool: routing mode pins a
@@ -22682,8 +23271,7 @@ data: [DONE]\n\n";
 
         let (first_upstream, first_calls) =
             start_scripted_sse_upstream(vec![vec![CUT], vec![FULL]]).await;
-        let (second_upstream, second_calls) =
-            start_scripted_sse_upstream(vec![vec![FULL]]).await;
+        let (second_upstream, second_calls) = start_scripted_sse_upstream(vec![vec![FULL]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         // Both continuation cases describe the merged pool: routing mode pins a
@@ -22739,7 +23327,11 @@ data: [DONE]\n\n";
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.text().await.expect("body");
 
-        assert_eq!(first_calls.load(Ordering::SeqCst), 2, "续写必须落在自己身上");
+        assert_eq!(
+            first_calls.load(Ordering::SeqCst),
+            2,
+            "续写必须落在自己身上"
+        );
         assert_eq!(
             second_calls.load(Ordering::SeqCst),
             0,
@@ -23011,13 +23603,10 @@ data: [DONE]\n\n";
     }
 
     async fn proxy_b1(pool: &SqlitePool, model: &str) -> Response {
-        let route_key = RouteProxyKeyRepository::ensure_platform_key(
-            pool,
-            "codex",
-            "sk-ai-switch-test-b1",
-        )
-        .await
-        .unwrap();
+        let route_key =
+            RouteProxyKeyRepository::ensure_platform_key(pool, "codex", "sk-ai-switch-test-b1")
+                .await
+                .unwrap();
         let runtime = RouteProxyRuntimeState::default();
         let state = build_proxy_state(pool.clone(), &runtime);
         let mut headers = HeaderMap::new();
@@ -23040,7 +23629,8 @@ data: [DONE]\n\n";
     async fn content_rejection_compat_retries_only_the_enabled_rejected_account() {
         use crate::database::{create_memory_pool, run_migrations};
 
-        const SENSITIVE: &str = r#"{"error":{"code":"sensitive_words_detected","message":"sensitive words detected"}}"#;
+        const SENSITIVE: &str =
+            r#"{"error":{"code":"sensitive_words_detected","message":"sensitive words detected"}}"#;
         let (enabled, enabled_calls) = start_status_sequence_upstream(
             1,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -23075,15 +23665,24 @@ data: [DONE]\n\n";
         )
         .await;
         sqlx::query("UPDATE route_credentials SET route_priority = 1 WHERE id = ?")
-            .bind(&enabled_id).execute(&pool).await.unwrap();
+            .bind(&enabled_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE route_credentials SET route_priority = 2 WHERE id = ?")
-            .bind(&disabled_id).execute(&pool).await.unwrap();
+            .bind(&disabled_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         RoutePoolRepository::replace_members(&pool, "codex", &[enabled_id.clone(), disabled_id])
-            .await.unwrap();
+            .await
+            .unwrap();
         let response = proxy_b1(&pool, "gpt-5.5").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap(),
+            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
             r#"{"ok":"trimmed"}"#
         );
         assert_eq!(enabled_calls.load(Ordering::SeqCst), 2);
@@ -23096,29 +23695,51 @@ data: [DONE]\n\n";
 
         const SENSITIVE: &str = r#"{"error":{"code":"content-blocked","message":"blocked"}}"#;
         let (first, first_calls) = start_status_sequence_upstream(
-            1, StatusCode::INTERNAL_SERVER_ERROR, SENSITIVE, r#"{"ok":"b1"}"#,
-        ).await;
+            1,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SENSITIVE,
+            r#"{"ok":"b1"}"#,
+        )
+        .await;
         let (backup, backup_calls) = start_status_sequence_upstream(
-            0, StatusCode::INTERNAL_SERVER_ERROR, SENSITIVE, r#"{"ok":"backup"}"#,
-        ).await;
+            0,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SENSITIVE,
+            r#"{"ok":"backup"}"#,
+        )
+        .await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let first_id = create_proxy_api_credential_with_config(
-            &pool, "first", &first,
+            &pool,
+            "first",
+            &first,
             json!({
                 "content_rejection_compat":"trim_old_tool_outputs",
                 "failure_policy":{"retry_count":0,"retry_interval_ms":0,"failover_enabled":false}
             }),
-        ).await;
+        )
+        .await;
         let backup_id = create_proxy_api_credential_with_config(
-            &pool, "backup", &backup,
+            &pool,
+            "backup",
+            &backup,
             json!({"failure_policy":{"retry_count":0,"retry_interval_ms":0}}),
-        ).await;
+        )
+        .await;
         sqlx::query("UPDATE route_credentials SET route_priority = 1 WHERE id = ?")
-            .bind(&first_id).execute(&pool).await.unwrap();
+            .bind(&first_id)
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query("UPDATE route_credentials SET route_priority = 2 WHERE id = ?")
-            .bind(&backup_id).execute(&pool).await.unwrap();
-        RoutePoolRepository::replace_members(&pool, "codex", &[first_id, backup_id]).await.unwrap();
+            .bind(&backup_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        RoutePoolRepository::replace_members(&pool, "codex", &[first_id, backup_id])
+            .await
+            .unwrap();
         let response = proxy_b1(&pool, "gpt-5.5").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(first_calls.load(Ordering::SeqCst), 2);
@@ -23129,27 +23750,44 @@ data: [DONE]\n\n";
     async fn precise_mode_b1_stays_on_the_pinned_account() {
         use crate::database::{create_memory_pool, run_migrations};
 
-        const SENSITIVE: &str = r#"{"error":{"code":"sensitive_words_detected","message":"blocked"}}"#;
+        const SENSITIVE: &str =
+            r#"{"error":{"code":"sensitive_words_detected","message":"blocked"}}"#;
         let (pinned, pinned_calls) = start_status_sequence_upstream(
-            1, StatusCode::INTERNAL_SERVER_ERROR, SENSITIVE, r#"{"ok":"pinned"}"#,
-        ).await;
+            1,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SENSITIVE,
+            r#"{"ok":"pinned"}"#,
+        )
+        .await;
         let (other, other_calls) = start_status_sequence_upstream(
-            0, StatusCode::INTERNAL_SERVER_ERROR, SENSITIVE, r#"{"ok":"other"}"#,
-        ).await;
+            0,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SENSITIVE,
+            r#"{"ok":"other"}"#,
+        )
+        .await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let pinned_id = create_proxy_api_credential_with_config(
-            &pool, "A", &pinned,
+            &pool,
+            "A",
+            &pinned,
             json!({
                 "content_rejection_compat":"trim_old_tool_outputs",
                 "failure_policy":{"retry_count":0,"retry_interval_ms":0}
             }),
-        ).await;
+        )
+        .await;
         let other_id = create_proxy_api_credential_with_config(
-            &pool, "B", &other,
+            &pool,
+            "B",
+            &other,
             json!({"failure_policy":{"retry_count":0,"retry_interval_ms":0}}),
-        ).await;
-        RoutePoolRepository::replace_members(&pool, "codex", &[pinned_id, other_id]).await.unwrap();
+        )
+        .await;
+        RoutePoolRepository::replace_members(&pool, "codex", &[pinned_id, other_id])
+            .await
+            .unwrap();
         let response = proxy_b1(&pool, "A/gpt-5.5").await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(pinned_calls.load(Ordering::SeqCst), 2);
@@ -23160,35 +23798,56 @@ data: [DONE]\n\n";
     async fn content_rejection_without_a_trimmable_body_returns_the_pool_error() {
         use crate::database::{create_memory_pool, run_migrations};
 
-        const SENSITIVE: &str = r#"{"error":{"code":"sensitive_words_detected","message":"blocked"}}"#;
+        const SENSITIVE: &str =
+            r#"{"error":{"code":"sensitive_words_detected","message":"blocked"}}"#;
         let (upstream, _calls) = start_status_sequence_upstream(
-            usize::MAX, StatusCode::INTERNAL_SERVER_ERROR, SENSITIVE, r#"{"ok":true}"#,
-        ).await;
+            usize::MAX,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SENSITIVE,
+            r#"{"ok":true}"#,
+        )
+        .await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let id = create_proxy_api_credential_with_config(
-            &pool, "short", &upstream,
+            &pool,
+            "short",
+            &upstream,
             json!({
                 "content_rejection_compat":"trim_old_tool_outputs",
                 "failure_policy":{"retry_count":0,"retry_interval_ms":0}
             }),
-        ).await;
-        RoutePoolRepository::replace_members(&pool, "codex", &[id]).await.unwrap();
-        let route_key = RouteProxyKeyRepository::ensure_platform_key(
-            &pool, "codex", "sk-ai-switch-test-short",
-        ).await.unwrap();
+        )
+        .await;
+        RoutePoolRepository::replace_members(&pool, "codex", &[id])
+            .await
+            .unwrap();
+        let route_key =
+            RouteProxyKeyRepository::ensure_platform_key(&pool, "codex", "sk-ai-switch-test-short")
+                .await
+                .unwrap();
         let runtime = RouteProxyRuntimeState::default();
         let state = build_proxy_state(pool.clone(), &runtime);
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
-        headers.insert("authorization", HeaderValue::from_str(&format!("Bearer {route_key}")).unwrap());
+        headers.insert(
+            "authorization",
+            HeaderValue::from_str(&format!("Bearer {route_key}")).unwrap(),
+        );
         let response = proxy_handler(
-            AxumState(state), Method::POST, headers,
+            AxumState(state),
+            Method::POST,
+            headers,
             "/v1/chat/completions".parse().unwrap(),
-            Body::from(json!({"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}]}).to_string()),
-        ).await;
+            Body::from(
+                json!({"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}]}).to_string(),
+            ),
+        )
+        .await;
         let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         let body = String::from_utf8_lossy(&body);
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert!(body.contains("All route credentials failed"), "{body}");
@@ -23199,24 +23858,40 @@ data: [DONE]\n\n";
     async fn b1_runs_at_most_once_when_the_trimmed_request_is_rejected_again() {
         use crate::database::{create_memory_pool, run_migrations};
 
-        const SENSITIVE: &str = r#"{"error":{"code":"sensitive_words_detected","message":"blocked"}}"#;
+        const SENSITIVE: &str =
+            r#"{"error":{"code":"sensitive_words_detected","message":"blocked"}}"#;
         let (upstream, calls) = start_status_sequence_upstream(
-            usize::MAX, StatusCode::INTERNAL_SERVER_ERROR, SENSITIVE, r#"{"ok":true}"#,
-        ).await;
+            usize::MAX,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            SENSITIVE,
+            r#"{"ok":true}"#,
+        )
+        .await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let id = create_proxy_api_credential_with_config(
-            &pool, "still rejected", &upstream,
+            &pool,
+            "still rejected",
+            &upstream,
             json!({
                 "content_rejection_compat":"trim_old_tool_outputs",
                 "failure_policy":{"retry_count":0,"retry_interval_ms":0}
             }),
-        ).await;
-        RoutePoolRepository::replace_members(&pool, "codex", &[id]).await.unwrap();
+        )
+        .await;
+        RoutePoolRepository::replace_members(&pool, "codex", &[id])
+            .await
+            .unwrap();
         let response = proxy_b1(&pool, "gpt-5.5").await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "one original plus one trimmed attempt");
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "one original plus one trimmed attempt"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
         assert!(String::from_utf8_lossy(&body).contains("blocked"));
     }
 
@@ -23323,12 +23998,8 @@ data: [DONE]\n\n";
             data: {\"type\":\"response.output_item.done\",\"sequence_number\":3,\"output_index\":0,\"item\":{\"id\":\"fc_2\",\"type\":\"function_call\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n\
             data: {\"type\":\"response.completed\",\"sequence_number\":4,\"response\":{\"id\":\"r3\",\"status\":\"completed\"}}\n\n";
 
-        let (upstream, calls) = start_scripted_sse_upstream(vec![
-            vec![FIRST],
-            vec![CUT_CALL],
-            vec![FINISH],
-        ])
-        .await;
+        let (upstream, calls) =
+            start_scripted_sse_upstream(vec![vec![FIRST], vec![CUT_CALL], vec![FINISH]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let (first, second) = create_continuation_credentials(&pool, &upstream).await;
@@ -23362,10 +24033,7 @@ data: [DONE]\n\n";
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.text().await.expect("body");
 
-        assert!(
-            !body.contains("fc_1"),
-            "半截工具调用绝不能到客户端: {body}"
-        );
+        assert!(!body.contains("fc_1"), "半截工具调用绝不能到客户端: {body}");
         assert!(body.contains("fc_2"), "重发的完整调用应当放行: {body}");
         assert!(body.contains("a.txt"), "完整参数应当放行: {body}");
         assert_eq!(
@@ -23395,8 +24063,7 @@ data: [DONE]\n\n";
             data: {\"type\":\"response.output_item.done\",\"sequence_number\":3,\"output_index\":0,\"item\":{\"id\":\"m2\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"后半句。\"}]}}\n\n\
             data: {\"type\":\"response.completed\",\"sequence_number\":4,\"response\":{\"id\":\"r2\",\"status\":\"completed\"}}\n\n";
 
-        let (upstream, _calls) =
-            start_scripted_sse_upstream(vec![vec![FIRST], vec![SECOND]]).await;
+        let (upstream, _calls) = start_scripted_sse_upstream(vec![vec![FIRST], vec![SECOND]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let (first, second) = create_continuation_credentials(&pool, &upstream).await;
@@ -23448,7 +24115,11 @@ data: [DONE]\n\n";
             a.last_failure_message,
             b.last_failure_message
         );
-        let failed = if a.transient_failure_count == 1 { &a } else { &b };
+        let failed = if a.transient_failure_count == 1 {
+            &a
+        } else {
+            &b
+        };
         assert!(
             failed
                 .last_failure_message
@@ -23473,8 +24144,7 @@ data: [DONE]\n\n";
         use crate::database::{create_memory_pool, run_migrations};
 
         const CAPACITY_FAILURES: usize = 100;
-        let (upstream, calls) =
-            start_sequence_upstream(CAPACITY_FAILURES, r#"{"ok":true}"#).await;
+        let (upstream, calls) = start_sequence_upstream(CAPACITY_FAILURES, r#"{"ok":true}"#).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let credential_id = create_proxy_api_credential_with_config(
@@ -23772,9 +24442,8 @@ data: [DONE]\n\n";
                 "instructions": "s".repeat(70 * 1024)
             }
         });
-        let created_frame: &'static str = Box::leak(
-            format!("event: response.created\ndata: {created}\n\n").into_boxed_str(),
-        );
+        let created_frame: &'static str =
+            Box::leak(format!("event: response.created\ndata: {created}\n\n").into_boxed_str());
         assert!(created_frame.len() > STREAM_PRIME_HOLDBACK_LIMIT);
         const FAILED: &str = "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"status\":\"failed\",\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"Your requests to gpt-6.1-sol in eastus2 have exceeded token rate limit.\"}}}\n\n";
         const HEALTHY: &str = concat!(
@@ -23876,11 +24545,8 @@ data: [DONE]\n\n";
             "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"delta\":\"ok\"}\n\n",
             "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\"}}\n\n",
         );
-        let (upstream, calls) = start_delayed_scripted_sse_upstream(vec![
-            frames,
-            vec![(HEALTHY, 0)],
-        ])
-        .await;
+        let (upstream, calls) =
+            start_delayed_scripted_sse_upstream(vec![frames, vec![(HEALTHY, 0)]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let id = create_proxy_api_credential_with_config(
@@ -24104,11 +24770,8 @@ data: [DONE]\n\n";
 
         const CREATED: &str = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\",\"output\":[],\"error\":null}}\n\n";
         const FAILED: &str = "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"status\":\"failed\",\"error\":{\"code\":\"no_capacity\",\"message\":\"high demand\"}}}\n\n";
-        let (upstream, calls) = start_delayed_scripted_sse_upstream(vec![vec![
-            (CREATED, 0),
-            (FAILED, 200),
-        ]])
-        .await;
+        let (upstream, calls) =
+            start_delayed_scripted_sse_upstream(vec![vec![(CREATED, 0), (FAILED, 200)]]).await;
         let pool = create_memory_pool().await.expect("pool");
         run_migrations(&pool).await.expect("migrations");
         let id = create_proxy_api_credential_with_config(
@@ -24161,7 +24824,10 @@ data: [DONE]\n\n";
             1,
             "hold-back disabled means the failure is past the retry window: {text}"
         );
-        assert!(text.contains("response.failed"), "client sees the frame: {text}");
+        assert!(
+            text.contains("response.failed"),
+            "client sees the frame: {text}"
+        );
         RouteProxyService::stop(&runtime).await.expect("stop proxy");
     }
 
@@ -24206,7 +24872,10 @@ data: [DONE]\n\n";
         // 普通正文帧绝不能被误判成失败，否则每条 SSE 都会被扣住。
         let delta = b"data: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"delta\":\"hello\"}\n\n";
         assert_eq!(salvageable_failure_class(StatusCode::OK, delta), None);
-        assert_eq!(salvageable_failure_class(StatusCode::OK, b": keepalive\n\n"), None);
+        assert_eq!(
+            salvageable_failure_class(StatusCode::OK, b": keepalive\n\n"),
+            None
+        );
     }
 
     /// 帧过滤器只拿到原始 SSE 块：有些中继不给 `event:` 行，只发 `data:`。
@@ -24294,7 +24963,10 @@ data: [DONE]\n\n";
         let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
             .await
             .expect("body");
-        (String::from_utf8_lossy(&bytes).into_owned(), vec![first, second])
+        (
+            String::from_utf8_lossy(&bytes).into_owned(),
+            vec![first, second],
+        )
     }
 
     /// 客户端已经拿到半句正文后，上游才在流里报区域级 token rate limit：
@@ -24326,14 +24998,23 @@ data: [DONE]\n\n";
             2,
             "救回必须再打一次上游并把答案接回来: {body}"
         );
-        assert!(body.contains("前半句，"), "已下发的正文不能重放/丢失: {body}");
+        assert!(
+            body.contains("前半句，"),
+            "已下发的正文不能重放/丢失: {body}"
+        );
         assert!(body.contains("后半句。"), "续写的正文没接上: {body}");
         assert!(
             !body.contains("response.failed") && !body.contains("token rate limit"),
             "客户端不该看到被扣住的失败帧: {body}"
         );
-        assert!(body.contains("\"id\":\"r1\""), "必须沿用原 response id: {body}");
-        assert!(!body.contains("\"id\":\"r2\""), "续写流的 id 不能泄漏: {body}");
+        assert!(
+            body.contains("\"id\":\"r1\""),
+            "必须沿用原 response id: {body}"
+        );
+        assert!(
+            !body.contains("\"id\":\"r2\""),
+            "续写流的 id 不能泄漏: {body}"
+        );
         let events = responses_events(&body);
         assert_eq!(
             events

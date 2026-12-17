@@ -137,6 +137,23 @@ fn build_outbound_http_client_inner(
         builder = builder.add_root_certificate(certificate);
     }
 
+    finish_outbound_client(builder, explicit_proxy_url)
+}
+
+pub(crate) fn registry_client() -> Result<Client, String> {
+    let builder = Client::builder()
+        .use_rustls_tls()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(5));
+    finish_outbound_client(builder, None)
+}
+
+fn finish_outbound_client(
+    mut builder: reqwest::ClientBuilder,
+    explicit_proxy_url: Option<&str>,
+) -> Result<Client, String> {
     if let Some(proxy_url) = explicit_proxy_url
         .map(str::trim)
         .filter(|url| !url.is_empty())

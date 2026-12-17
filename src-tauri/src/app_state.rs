@@ -48,6 +48,7 @@ impl CloseToTrayRuntime {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub provider_tasks: Arc<crate::services::provider_tasks::ProviderTasks>,
     pub paths: AppPaths,
     pub pool: SqlitePool,
     pub saas: crate::saas::SaasRuntime,

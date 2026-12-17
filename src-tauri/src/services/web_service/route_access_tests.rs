@@ -9,6 +9,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<AppState>, WebServiceConfig) {
     let pool = create_memory_pool().await.unwrap();
     run_migrations(&pool).await.unwrap();
     let state = Arc::new(AppState {
+        provider_tasks: Default::default(),
         paths: AppPaths::from_data_dir(directory.path().to_path_buf()),
         pool,
         saas: Default::default(),

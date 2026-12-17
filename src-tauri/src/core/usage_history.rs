@@ -32,7 +32,9 @@ pub async fn get_usage_history_storage_core(
 /// Slow and exclusive by nature — `VACUUM` copies the whole database under a
 /// write lock before swapping it in — so this is only ever reached from an
 /// explicit user action, never from startup.
-pub async fn compact_usage_history_core(pool: &SqlitePool) -> Result<UsageHistoryStorage, AppError> {
+pub async fn compact_usage_history_core(
+    pool: &SqlitePool,
+) -> Result<UsageHistoryStorage, AppError> {
     usage_history_compaction_service::vacuum(pool).await?;
     get_usage_history_storage_core(pool).await
 }

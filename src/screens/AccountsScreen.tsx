@@ -2,18 +2,17 @@ import { releaseSubscription } from "../lib/transport/releaseSubscription";
 import type { Unsubscribe } from "../lib/transport/types";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
-import { AccountSourceFilterBar } from "../components/accounts/AccountSourceFilterBar";
+import { createPortal } from "react-dom";
 import { StatsDetailsPopover } from "../components/accounts/StatsDetailsPopover";
+import { officialQuotaDisplay } from "../lib/officialQuota";
 import { ModalityAccessPanel, type MediaModality } from "../components/accounts/ModalityAccessPanel";
 import { NativeErrorNotice, formatApiError } from "../components/accounts/NativeErrorNotice";
-import { PlatformSupportBadge } from "../components/platform/PlatformSupportBadge";
 import type { AccountModality } from "../lib/accountModalities";
 import { MotionMenu } from "../components/motion/MotionPrimitives";
 import { openFileDialog as open } from "../lib/nativeUi";
 import { getWindowTopBounds } from "../lib/nativeUi";
 import {
   ArrowRight,
-  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -24,25 +23,15 @@ import {
   ExternalLink,
   FileCode2,
   GripVertical,
-  KeyRound,
   Link2,
   LayoutGrid,
   List,
-  MessageSquareText,
   MoreVertical,
-  Network,
-  Package,
-  Play,
-  Plug,
   Plus,
   RefreshCw,
-  Route as RouteIcon,
+  Search,
   ScanText,
-  ScrollText,
   Send,
-  Settings2,
-  SlidersHorizontal,
-  Square,
   Trash2,
   Wallet,
   Wand2,
@@ -56,14 +45,16 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type ReactNode,
 } from "react";
 import { DismissButton } from "../components/ui/DismissButton";
 import { OAuthImportPanel } from "../components/accounts/OAuthImportPanel";
-import { SupplierFilterSelect } from "../components/accounts/SupplierFilterSelect";
+import { SupplierFilterMenu, supplierFilterOptionClassName, supplierFilterSelectedClassName } from "../components/accounts/SupplierFilterMenu";
+import { SupplierFilterSelect, supplierFilterClassName } from "../components/accounts/SupplierFilterSelect";
 import { OAuthImportOwner } from "../lib/oauthImport";
-import { baselineModelsForPlatform, expandDisplayModelMappings, ModelMappingSummary, modelSummaryLine } from "../components/accounts/ModelMappingSummary";
+import { baselineModelsForPlatform, expandDisplayModelMappings, modelSummaryLine } from "../components/accounts/ModelMappingSummary";
 import {
   ExternalClientImportPanel,
   EXTERNAL_IMPORT_CLIENT_LABELS,
@@ -71,8 +62,6 @@ import {
   isImportableExternalItem,
   useExternalClientImportPreview,
 } from "../components/accounts/ExternalClientImportPanel";
-import { CodexOAuthDialog } from "../components/accounts/CodexOAuthDialog";
-import { CodexBaselineModelsDialog } from "../components/accounts/CodexBaselineModelsDialog";
 import { DirectModeDialog, rememberDirectModeNotice } from "../components/accounts/DirectModeDialog";
 import { AgentIcon } from "../components/brand/AgentIcon";
 import type { DirectModeStatus, DirectModeTarget } from "../lib/api/types";
@@ -81,11 +70,16 @@ import { FormTabs, type FormTab } from "../components/accounts/FormTabs";
 import { RouteCredentialExportDialog } from "../components/accounts/RouteCredentialExportDialog";
 import { CopyRouteCredentialDialog } from "../components/accounts/CopyRouteCredentialDialog";
 import { RequestCompressionOption } from "../components/accounts/RequestCompressionOption";
-import { requestCompressionModeFromConfig, writeRequestCompressionMode, type RequestCompressionMode } from "../lib/requestCompression";
+import { describeFeatures, editFeature, featureRecipes } from "../lib/providerFeatures";
+import { ProviderTasks } from "../components/accounts/ProviderTasks";
+import { ProviderFeatures } from "../components/accounts/ProviderFeatures";
+import { useAccountDialogFocus } from "../components/accounts/accountDialogFocus";
+import type { RequestCompressionMode } from "../lib/requestCompression";
 import { ResponsesPlaintextReasoningOption } from "../components/accounts/ResponsesPlaintextReasoningOption";
 import { ResponsesCrossResourceStripOption } from "../components/accounts/ResponsesCrossResourceStripOption";
-import { plaintextReasoningModeFromConfig, writePlaintextReasoningMode, type ResponsesPlaintextReasoningMode } from "../lib/responsesPlaintextReasoning";
-import { crossResourceStripModeFromConfig, writeCrossResourceStripMode, type ResponsesCrossResourceStripMode } from "../lib/responsesCrossResourceStrip";
+import type { ResponsesPlaintextReasoningMode } from "../lib/responsesPlaintextReasoning";
+import type { ResponsesCrossResourceStripMode } from "../lib/responsesCrossResourceStrip";
+import { createDefaultPipeline, recoveryValidationError, resolvePipeline, writePipelineToConfig } from "../lib/pipeline";
 import { QuickEditDialog } from "../components/accounts/QuickEditDialog";
 import { neighborsForDrop } from "../lib/accountReorder";
 import {
@@ -138,7 +132,6 @@ import {
   deleteRoutePoolGroup,
   fetchRouteModels,
   getRoutePool,
-  getRouteProxyKey,
   getRouteProxyStatus,
   importExternalClientAccounts,
   importOfficialRouteCredentialsFromFiles,
@@ -151,46 +144,35 @@ import {
   refreshRouteCredentialRelayBalance,
   refreshRouteCredentialsQuota,
   refreshRouteCredentialsRelayBalance,
-  getSettings,
   routePoolTestModel,
   setRouteCredentialStatuses,
   moveRoutePoolGroupMembers,
-  setRoutePoolBaselineModels,
   setRoutePoolModelMode,
-  startRouteProxy,
-  stopRouteProxy,
-  saveRouteProxyDiagnosticsExport,
-  subscribeRouteProxyLiveLog,
-  unsubscribeRouteProxyLiveLog,
   updateRouteCredential,
   updateRoutePoolGroup,
-  routeConfigWriteIsStale,
-  writeRouteProxyConfigs,
   getClientDirectModes,
   getClientDirectTargets,
   enableClientDirectMode,
+  accountProviderCatalog,
+  listBuiltinPlugins,
+  listEnabledPluginPresets,
+  listPluginPacks,
 } from "../lib/api/client";
 import type {
   AccountStatus,
   AnthropicApiKeyField,
   ConfigWriteClientStatus,
-  ConfigWriteOutcome,
   CopyRouteCredentialInput,
   ExternalClientImportOutcome,
   ExternalImportClient,
   FetchedRouteModel,
   InterfaceFormat,
-  ImportedCodexAccount,
   ModelMapping,
   PlatformId,
   QuotaRefreshOutcome,
-  RelayBalanceProvider,
   RelayBalanceSnapshot,
   RouteCredential,
   RouteCredentialActivityEvent,
-  RouteCredentialFailurePolicy,
-  RouteRetryClassKey,
-  RouteRetryClassLimits,
   RouteCredentialModelState,
   RouteCredentialModelStatus,
   RouteCredentialPage,
@@ -203,7 +185,10 @@ import type {
   RoutePoolGroup,
   RoutePoolModelTestOutcome,
   RoutePoolModelTestRequest,
-  RouteProxyLiveLogEntry,
+  BuiltinPluginDescriptor,
+  PipelineConfig,
+  RegisteredProvider,
+  UpdateRouteCredentialInput,
 } from "../lib/api/types";
 import {
   capabilityReason,
@@ -215,13 +200,13 @@ import { usePlatformCapabilities } from "../lib/query/platformCapabilities";
 import {
   loadModelTestModels,
   type ModelTestModelMap,
-  poolModelTestKey,
   pruneModelTestModelMap,
   pruneModelTestModels,
   saveModelTestModel,
 } from "../lib/modelTestModels";
 import {
   type AccountPreset,
+  mergePluginPresets,
   presetsForPlatform,
 } from "../lib/accountPresets";
 import {
@@ -231,32 +216,35 @@ import {
 } from "../lib/accountProxy";
 import {
   matchUserAgentPreset,
-  readUserAgentFromConfig,
   USER_AGENT_PRESETS,
-  writeUserAgentToConfig,
 } from "../lib/accountUserAgent";
 import {
   agentRouterGpt6NeedsResponses,
   agentRouterGpt6ResponsesMessage,
 } from "../lib/agentRouterGpt6";
 import { getTransport, isDesktop, isTauriRuntime } from "../lib/transport";
-import { fetchRouteProxyModels } from "../lib/routeProxyModels";
 import {
   CLAUDE_BACKUP_GROUP_IDS,
   presentRoutePoolGroups,
   type ClaudeBackupContainer,
 } from "../lib/routePoolGroupPresentation";
+import { routePoolGroupLabel } from "../lib/routePoolGroupLabel";
 import { useI18n } from "../lib/i18n";
 import { AUDIO_CAPABILITY, AUDIO_DIALECTS } from "../lib/audioPlatforms";
 import { IMAGE_ACCOUNT_PRESETS, IMAGE_CAPABILITY, IMAGE_DIALECTS, imageDialectLabel, imageUpstreamEndpoint } from "../lib/imagePlatforms";
 import { EndpointRow } from "../components/accounts/EndpointRow";
+import { accountProvider, accountProviderLabel as builtinProviderLabel } from "../lib/accountProviders";
+import { providerChoices, sourceFilters } from "../lib/providerDraft";
+import { ProviderBatchReview } from "../components/accounts/ProviderBatchReview";
+import { BalanceDriverField } from "../components/accounts/BalanceDriverField";
 import {
-  accountProvider, accountProviderLabel, accountSourceFilters, apiAccountProviders,
-  type ApiAccountProvider,
-} from "../lib/accountProviders";
+  balanceFeature, balanceScope, canRefreshBalance, isBuiltinDriver, emptyRelayBalanceForm, emptyRelayBalancePanelAccount,
+  relayBalanceFormFromConfig, relayBalanceFormError, relayBalancePanelAccountFromSecret,
+  relayBalanceSnapshotFromConfig, writeRelayBalanceToConfig, type RelayBalanceFormState, type RelayBalancePanelAccount,
+} from "../lib/relayBalanceForm";
+import { ProviderPicker, useProviderPicker } from "../components/accounts/ProviderPicker";
 import { VIDEO_CAPABILITY, VIDEO_DIALECTS } from "../lib/videoPlatforms";
 import { openExternal } from "../lib/openExternal";
-import { copySensitiveText } from "../lib/routeCredentialTransfer";
 import {
   adjustCodexBaseUrlForInterfaceFormat,
   type CodexBaseUrlAdjustment,
@@ -281,10 +269,10 @@ import {
 const DEFAULT_MAX_CONCURRENCY = 5;
 
 type PlatformKey = PlatformId;
-type CreateMode = "api" | "official" | "external";
+type CreateMode = "api" | "oauth" | "official" | "external";
 type AccountView = "in_pool" | "out_of_pool" | "archived";
-type CreateTab = "basic" | "advanced";
-type EditTab = "basic" | "advanced" | "proxy" | "failure" | "other";
+type CreateTab = "basic" | "advanced" | "requestProcessing";
+type EditTab = "basic" | "advanced" | "proxy" | "requestProcessing" | "other";
 type RowAction = {
   key: string;
   ariaLabel: string;
@@ -310,83 +298,7 @@ type RoutePoolMutationInput = {
   affectedCount: number;
 };
 
-const DEFAULT_ROUTE_CREDENTIAL_COOLDOWN_SECONDS = 10;
 const MAX_ROUTE_CREDENTIAL_COOLDOWN_SECONDS = 86_400;
-// 断流自动续写：默认 10 轮，0 表示不续写。每一轮都是一次真实计费的上游请求，
-// 所以上限与 retry_count 同量级，不给放大空间。
-const DEFAULT_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX = 10;
-const MAX_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX = 10;
-// Per-class ceilings are intentionally far above the global one: a drained
-// upstream pool is not an account fault, so users may want to keep a task alive
-// through a hundred retries while ordinary errors stop after a handful.
-const MAX_ROUTE_CREDENTIAL_CLASS_RETRY_COUNT = 1_000;
-const MAX_ROUTE_CREDENTIAL_CAPACITY_RETRY_INTERVAL_MS = 60_000;
-const MAX_ROUTE_CREDENTIAL_MAX_RETRY_ELAPSED_SECONDS = 86_400;
-// A refusal can arrive many seconds after `response.created` (a real regional
-// token-rate-limit verdict took ~14s). The window must be longer than that, and
-// user-tunable: some upstreams legitimately sit on the opening frame while
-// thinking, in which case 0 restores the old "commit immediately" behaviour.
-const DEFAULT_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS = 60_000;
-const MAX_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS = 600_000;
-const EMPTY_RETRY_CLASS_LIMITS: RouteRetryClassLimits = {
-  transport: null,
-  server_error: null,
-  rate_limit: null,
-  capacity: null,
-  semantic: null,
-};
-const RETRY_CLASS_ROWS: Array<{
-  key: RouteRetryClassKey;
-  label: string;
-  description: string;
-}> = [
-  {
-    key: "transport",
-    label: "网络连接 / 超时",
-    description: "连不上、请求超时、响应读到一半断掉（没有 HTTP 响应）",
-  },
-  {
-    key: "server_error",
-    label: "上游 5xx / 408",
-    description: "网关错误、服务不可用、请求超时等服务端状态",
-  },
-  {
-    key: "rate_limit",
-    label: "限流 429",
-    description: "账号或渠道的固定窗口配额，等窗口过去才有意义",
-  },
-  {
-    key: "capacity",
-    label: "容量不足 / 高负载",
-    description:
-      "no_capacity、high demand、服务器过载、区域级 token rate limit（rate_limit_exceeded）；含 HTTP 200 流里先 response.created 再 response.failed",
-  },
-  {
-    key: "semantic",
-    label: "其它响应内错误",
-    description: "不属于上面几类的 response.failed / error 语义失败",
-  },
-];
-type RetryClassLimitInputs = Record<RouteRetryClassKey, string>;
-
-function emptyRetryClassLimitInputs(): RetryClassLimitInputs {
-  return {
-    transport: "",
-    server_error: "",
-    rate_limit: "",
-    capacity: "",
-    semantic: "",
-  };
-}
-
-function retryClassLimitInputs(limits: RouteRetryClassLimits): RetryClassLimitInputs {
-  const inputs = emptyRetryClassLimitInputs();
-  for (const row of RETRY_CLASS_ROWS) {
-    const value = limits[row.key];
-    inputs[row.key] = value === null ? "" : String(value);
-  }
-  return inputs;
-}
 // One-click steps offered by the cooldown dialog. Both directions, because the
 // interesting adjustment is usually "wait less" — a rate-limit window that turned
 // out to be shorter than the configured one.
@@ -435,25 +347,9 @@ function fallbackRoutePoolGroups(platform: string): RoutePoolGroup[] {
 // there for anyone who wants it gone sooner.
 const MODEL_TEST_AUTO_CLOSE_SECONDS = 30;
 
-const defaultRouteCredentialFailurePolicy: RouteCredentialFailurePolicy = {
-  retry_count: 2,
-  retry_interval_ms: 200,
-  semantic_error_threshold: 10,
-  cooldown_enabled: false,
-  cooldown_seconds: DEFAULT_ROUTE_CREDENTIAL_COOLDOWN_SECONDS,
-  error_status_enabled: true,
-  stream_continue_enabled: false,
-  stream_continue_max: DEFAULT_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX,
-  failover_enabled: true,
-  retry_class_limits: EMPTY_RETRY_CLASS_LIMITS,
-  capacity_retry_interval_ms: 0,
-  max_retry_elapsed_seconds: 0,
-  stream_prelude_wait_ms: DEFAULT_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS,
-  stream_salvage_enabled: false,
-};
-
 const createTabs: Array<FormTab<CreateTab>> = [
   { value: "basic", label: "基础" },
+  { value: "requestProcessing", label: "请求处理" },
   { value: "advanced", label: "高级" },
 ];
 
@@ -461,22 +357,9 @@ const editTabs: Array<FormTab<EditTab>> = [
   { value: "basic", label: "基础" },
   { value: "advanced", label: "高级" },
   { value: "proxy", label: "代理" },
-  { value: "failure", label: "故障处理" },
+  { value: "requestProcessing", label: "请求处理" },
   { value: "other", label: "其他" },
 ];
-
-// 来源筛选 chip 的图标：官方厂商用品牌 SVG，中转/自定义用线性图标。
-const sourceFilterIcons: Record<string, ReactNode> = {
-  all: <LayoutGrid aria-hidden="true" className="h-3.5 w-3.5" />,
-  openai: <AgentIcon className="h-3.5 w-3.5" platform="codex" />,
-  claude: <AgentIcon className="h-3.5 w-3.5" platform="claude" />,
-  gemini: <AgentIcon className="h-3.5 w-3.5" platform="gemini" />,
-  grok: <AgentIcon className="h-3.5 w-3.5" platform="grok" />,
-  custom: <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />,
-  openrouter: <RouteIcon aria-hidden="true" className="h-3.5 w-3.5" />,
-  packycode: <Package aria-hidden="true" className="h-3.5 w-3.5" />,
-  agentrouter: <Bot aria-hidden="true" className="h-3.5 w-3.5" />,
-};
 
 function accountStatusLabel(status: string): string {
   switch (status) {
@@ -595,129 +478,12 @@ const accountLayoutOptions: Array<{ key: AccountListLayout; label: string }> = [
   { key: "card", label: "卡片模式" },
 ];
 
-function formatUsageTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return date.toLocaleString();
-}
-
-function liveLogStagesIdentical(entry: RouteProxyLiveLogEntry): boolean {
-  return (entry.upstream_response ?? null) === (entry.final_response ?? null);
-}
-
-/**
- * 压缩后的导出文件多大。
- *
- * 这个数字是给用户看的：他要把文件发给别人，需要知道能不能当附件。
- */
-function formatByteSize(size: number): string {
-  if (size < 1024) {
-    return `${size} B`;
-  }
-  if (size < 1024 * 1024) {
-    return `${(size / 1024).toFixed(1)} KB`;
-  }
-  return `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/**
- * 前端保留的实时日志条数。
- *
- * 必须和 Rust 侧 `LIVE_LOG_CAPACITY` 对齐——后端更小的话前端拿不到那么多，
- * 只改这一边不生效（曾经后端 100、前端 200，实际上限就是 100）。
- */
-const LIVE_LOG_MAX_ENTRIES = 1000;
-
-/** 阶段字段名 → 弹窗里显示的中文标题，和 `LiveLogStage` 的 title 保持一致。 */
-const LIVE_LOG_STAGE_LABELS: Record<string, string> = {
-  client_request: "原始请求",
-  upstream_request: "发往上游",
-  upstream_response: "上游原始返回",
-  final_response: "最终返回",
-};
-
-/**
- * 哪几段被 64KB 上限截断了。
- *
- * 笼统说「部分内容已截断」会让人不知道该怀疑哪一段：请求侧几乎每轮都截断
- * （对话本身就几十 KB），而上游返回截断才意味着「上游到底发没发」不可判定。
- * 旧数据没有 `truncated_stages`，只能退回笼统提示。
- */
-function liveLogTruncationLabel(entry: RouteProxyLiveLogEntry): string {
-  const stages = entry.truncated_stages;
-  if (!stages || stages.length === 0) {
-    return "（部分内容已截断，每段最多 64KB）";
-  }
-  const names = stages.map((stage) => LIVE_LOG_STAGE_LABELS[stage] ?? stage);
-  return `（${names.join("、")} 已截断，每段最多 64KB；被截段落保留头尾）`;
-}
-
-/**
- * 「上游到底发没发思考」的结论，直接来自计数。
- *
- * `undefined` / `null` = 没人数过（缓冲应答，或旧记录），返回 null 不显示——
- * 沉默好过编一个结论。`0` 是结论本身：上游被完整看完，全程没有思考。
- *
- * 不能改用 `upstream_response` 里搜 "thinking" 来判断：那段字符串有 64KB 上限、
- * 会被回显剔除、还会被头尾截断，思考完全可能真实发生却不在里面。
- */
-function liveLogReasoningLabel(entry: RouteProxyLiveLogEntry): string | null {
-  const deltas = entry.upstream_reasoning_deltas;
-  if (deltas === undefined || deltas === null) {
-    return null;
-  }
-  if (deltas === 0) {
-    return "上游返回里没有任何思考内容（已完整观察整条流）";
-  }
-  return `上游返回了 ${deltas} 个思考增量`;
-}
-
-/**
- * 「上游发没发思考」的结论行。
- *
- * 没人数过就不显示——沉默好过编一个结论。计数为 0 时用琥珀色标出来：那正是
- * 需要被看见的一档，它说明上游被完整观察过、全程没有思考。
- */
-function LiveLogReasoningNote({ entry }: { entry: RouteProxyLiveLogEntry }) {
-  const label = liveLogReasoningLabel(entry);
-  if (label === null) {
-    return null;
-  }
-  return (
-    <p
-      className={
-        entry.upstream_reasoning_deltas === 0
-          ? "text-[10px] font-medium text-amber-600"
-          : "text-[10px] text-stone-400"
-      }
-    >
-      {label}
-    </p>
-  );
-}
-
-function LiveLogStage({ title, body }: { title: string; body: string | null | undefined }) {
-  return (
-    <div>
-      <p className="text-[11px] font-medium text-stone-500">{title}</p>
-      <pre className="mt-1 max-h-48 overflow-auto rounded-lg border border-stone-200 bg-white p-2 font-mono text-[11px] leading-relaxed text-stone-700">
-        {body && body.trim() ? prettyJsonOrText(body) : "（空）"}
-      </pre>
-    </div>
-  );
-}
-
 type AccountsScreenProps = {
   platform?: PlatformKey;
-  onOpenSessions?: (platform: PlatformKey) => void;
   sidebarCollapsed?: boolean;
   onPoolScopeFocusConsumed?: (nonce: number) => void;
-  /** 工具栏「写入配置」：跳到客户端接入页（可带直连恢复预选的客户端）。 */
+  /** 直连恢复时打开客户端接入页，预选实际目标客户端。 */
   onOpenClientSetup?: (platform: string, clientKey?: string) => void;
-  /** 工具栏「实时路由」：打开客户端与账号调用关系可视化。 */
-  onOpenTraffic?: () => void;
   onProviderFilterFocusConsumed?: (nonce: number) => void;
   providerFilterFocus?: { provider: string; nonce: number } | null;
   poolScopeFocus?: {
@@ -735,6 +501,8 @@ type AccountsScreenProps = {
   capabilityFilter?: string;
   /** Vector uses the same shell but does not query or advertise unsupported accounts. */
   modality?: AccountModality;
+  /** Optional leading content in the toolbar (e.g. the modality filter). */
+  toolbarLeading?: ReactNode;
 };
 
 const platformLabels: Record<PlatformKey, string> = {
@@ -862,7 +630,6 @@ function credentialBatchFilterLabel(key: string): string {
  * text would run under the action buttons with no way to reach it. 599/600px is
  * the same seam the 成功/失败 breakdown hides at.
  */
-const STATS_LINE_WIDTH = "min-[600px]:min-w-64";
 
 function kindLabel(kind: RouteCredential["kind"]) {
   return kind === "api" ? "API" : "官方";
@@ -1109,6 +876,10 @@ function buildOneClickMappings(models: FetchedRouteModel[], existing: ModelMappi
       if (contextWindow !== null) {
         rebuilt.context_window = contextWindow;
       }
+      const maxWindow = normalizeCodexContextWindow(carried.max_context_window);
+      if (maxWindow !== null) {
+        rebuilt.max_context_window = maxWindow;
+      }
       const reasoningLevels = normalizeCodexReasoningLevels(carried.reasoning_levels);
       if (reasoningLevels.length > 0) {
         rebuilt.reasoning_levels = reasoningLevels;
@@ -1151,6 +922,7 @@ function parseModelMappingsFromConfig(configJson: string): ModelMapping[] {
               ? true
               : null,
           context_window: normalizeCodexContextWindow(item.context_window),
+          max_context_window: normalizeCodexContextWindow(item.max_context_window),
           reasoning_levels: reasoningLevels.length > 0 ? reasoningLevels : null,
         };
       });
@@ -1175,7 +947,8 @@ function normalizeModelMappings(mappings: ModelMapping[], platform: PlatformKey)
     if (!from && !to) {
       continue;
     }
-    if (platform === "claude" && isClaudeTemplateSource(from) && !to) {
+    // Fixed Claude slots are optional regardless of pool identity or protocol.
+    if (isClaudeTemplateSource(from) && !to) {
       continue;
     }
     if (!from || !to) {
@@ -1200,10 +973,12 @@ function normalizeModelMappings(mappings: ModelMapping[], platform: PlatformKey)
     if (capabilities && capabilities.length > 0) {
       normalizedMapping.capabilities = capabilities;
     }
-    // Gate on the role, not just the checkbox: a stored flag from before Haiku
-    // and the Subagent/fallback rows lost their checkbox would otherwise survive
-    // every save, since a hidden checkbox can never clear it.
-    if (platform === "claude" && mapping.supports_1m === true && claudeAliasSupportsOneM(from)) {
+    // Role aliases are shared across text protocols in the unified pool.
+    if (
+      (platform === "claude" || isClaudeRoleMapping(mapping)) &&
+      mapping.supports_1m === true &&
+      claudeAliasSupportsOneM(from)
+    ) {
       normalizedMapping.supports_1m = true;
     }
     // Codex advertises these two per alias; Claude states its context tier
@@ -1213,6 +988,10 @@ function normalizeModelMappings(mappings: ModelMapping[], platform: PlatformKey)
       const contextWindow = normalizeCodexContextWindow(mapping.context_window);
       if (contextWindow !== null) {
         normalizedMapping.context_window = contextWindow;
+      }
+      const maxWindow = normalizeCodexContextWindow(mapping.max_context_window);
+      if (maxWindow !== null) {
+        normalizedMapping.max_context_window = maxWindow;
       }
       const reasoningLevels = normalizeCodexReasoningLevels(mapping.reasoning_levels);
       // An empty list is stored as "absent" so the row keeps following the
@@ -1255,38 +1034,13 @@ function officialSubscriptionType(credential: RouteCredential): string | null {
   return value || null;
 }
 
-function officialPrimaryRemain(credential: RouteCredential): number | null {
-  if (credential.kind !== "official") {
-    return null;
-  }
-  if (typeof credential.primary_remain === "number" && Number.isFinite(credential.primary_remain)) {
-    return credential.primary_remain;
-  }
-  if (typeof credential.quota_remaining === "number" && Number.isFinite(credential.quota_remaining)) {
-    return credential.quota_remaining;
-  }
-  const config = parseJsonObject(credential.config_json);
-  return numberFromRecord(config, "primary_remain") ?? numberFromRecord(config, "quota_remaining");
-}
-
-function officialWeeklyRemain(credential: RouteCredential): number | null {
-  if (credential.kind !== "official") {
-    return null;
-  }
-  if (typeof credential.weekly_remain === "number" && Number.isFinite(credential.weekly_remain)) {
-    return credential.weekly_remain;
-  }
-  const config = parseJsonObject(credential.config_json);
-  return numberFromRecord(config, "weekly_remain");
-}
-
 function officialCredits(credential: RouteCredential): {
   hasCredits: boolean | null;
   unlimited: boolean | null;
   balance: string | null;
   resetCardCount: number | null;
 } | null {
-  if (credential.kind !== "official") {
+  if (credential.kind !== "official" || credential.provider !== "openai") {
     return null;
   }
   const config = parseJsonObject(credential.config_json);
@@ -1311,29 +1065,6 @@ function officialCredits(credential: RouteCredential): {
     return null;
   }
   return { hasCredits, unlimited, balance, resetCardCount };
-}
-
-function officialLatestResetLabel(credential: RouteCredential): string | null {
-  if (credential.kind !== "official") {
-    return null;
-  }
-  const config = parseJsonObject(credential.config_json);
-  const candidates = [
-    typeof credential.reset_primary === "string" ? credential.reset_primary : null,
-    typeof credential.reset_weekly === "string" ? credential.reset_weekly : null,
-    typeof credential.quota_updated_at === "string" ? credential.quota_updated_at : null,
-    stringFromRecord(config, "reset_primary") || null,
-    stringFromRecord(config, "reset_weekly") || null,
-    stringFromRecord(config, "quota_updated_at") || null,
-  ]
-    .map((value) => (value ? value.trim() : ""))
-    .filter(Boolean);
-  if (candidates.length === 0) {
-    return null;
-  }
-  // RFC3339 strings compare lexicographically for latest time.
-  const latest = candidates.reduce((best, current) => (current > best ? current : best));
-  return latest;
 }
 
 function parseJsonObject(value: string) {
@@ -1366,102 +1097,6 @@ function recoveryRuleFromConfig(config: Record<string, unknown>): RecoveryRule {
     mode,
     times,
     probe_interval_minutes: interval,
-  };
-}
-
-function failurePolicyFromConfig(config: Record<string, unknown>): RouteCredentialFailurePolicy {
-  const raw = config.failure_policy;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { ...defaultRouteCredentialFailurePolicy };
-  }
-  const record = raw as Record<string, unknown>;
-  const integerOrDefault = (
-    key:
-      | "retry_count"
-      | "retry_interval_ms"
-      | "semantic_error_threshold"
-      | "cooldown_seconds"
-      | "stream_continue_max"
-      | "stream_prelude_wait_ms",
-  ) => {
-    const value = record[key];
-    return typeof value === "number" && Number.isInteger(value)
-      ? value
-      : defaultRouteCredentialFailurePolicy[key];
-  };
-  const booleanOrDefault = (
-    key:
-      | "cooldown_enabled"
-      | "error_status_enabled"
-      | "stream_continue_enabled"
-      | "failover_enabled"
-      | "stream_salvage_enabled",
-  ) => {
-    const value = record[key];
-    return typeof value === "boolean" ? value : defaultRouteCredentialFailurePolicy[key];
-  };
-  const rawClassLimits = record.retry_class_limits;
-  const classRecord =
-    rawClassLimits && typeof rawClassLimits === "object" && !Array.isArray(rawClassLimits)
-      ? (rawClassLimits as Record<string, unknown>)
-      : {};
-  const retry_class_limits = { ...EMPTY_RETRY_CLASS_LIMITS };
-  for (const row of RETRY_CLASS_ROWS) {
-    const value = classRecord[row.key];
-    retry_class_limits[row.key] =
-      typeof value === "number" &&
-      Number.isInteger(value) &&
-      value >= 0 &&
-      value <= MAX_ROUTE_CREDENTIAL_CLASS_RETRY_COUNT
-        ? value
-        : null;
-  }
-  const capacityInterval = record.capacity_retry_interval_ms;
-  const elapsedLimit = record.max_retry_elapsed_seconds;
-  const preludeWait = record.stream_prelude_wait_ms;
-  return {
-    retry_count: integerOrDefault("retry_count"),
-    retry_interval_ms: integerOrDefault("retry_interval_ms"),
-    semantic_error_threshold: integerOrDefault("semantic_error_threshold"),
-    cooldown_enabled: booleanOrDefault("cooldown_enabled"),
-    cooldown_seconds: integerOrDefault("cooldown_seconds"),
-    error_status_enabled: booleanOrDefault("error_status_enabled"),
-    stream_continue_enabled: booleanOrDefault("stream_continue_enabled"),
-    stream_continue_max: integerOrDefault("stream_continue_max"),
-    failover_enabled: booleanOrDefault("failover_enabled"),
-    retry_class_limits,
-    capacity_retry_interval_ms:
-      typeof capacityInterval === "number" &&
-      Number.isInteger(capacityInterval) &&
-      capacityInterval >= 0 &&
-      capacityInterval <= MAX_ROUTE_CREDENTIAL_CAPACITY_RETRY_INTERVAL_MS
-        ? capacityInterval
-        : 0,
-    max_retry_elapsed_seconds:
-      typeof elapsedLimit === "number" &&
-      Number.isInteger(elapsedLimit) &&
-      elapsedLimit >= 0 &&
-      elapsedLimit <= MAX_ROUTE_CREDENTIAL_MAX_RETRY_ELAPSED_SECONDS
-        ? elapsedLimit
-        : 0,
-    stream_prelude_wait_ms:
-      typeof preludeWait === "number" &&
-      Number.isInteger(preludeWait) &&
-      preludeWait >= 0 &&
-      preludeWait <= MAX_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS
-        ? preludeWait
-        : DEFAULT_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS,
-    stream_salvage_enabled: booleanOrDefault("stream_salvage_enabled"),
-  };
-}
-
-function writeFailurePolicyToConfig(
-  config: Record<string, unknown>,
-  failurePolicy: RouteCredentialFailurePolicy,
-) {
-  return {
-    ...config,
-    failure_policy: failurePolicy,
   };
 }
 
@@ -1523,38 +1158,6 @@ function apiSecretJsonWithKey(
   return JSON.stringify(secret, null, 2);
 }
 
-function responsesCustomToolCompatFromConfig(config: Record<string, unknown>): boolean {
-  return config.responses_custom_tool_compat === true;
-}
-
-function forceReasoningContentFromConfig(config: Record<string, unknown>): boolean {
-  return config.force_reasoning_content === true;
-}
-
-function contentRejectionCompatFromConfig(config: Record<string, unknown>): boolean {
-  return config.content_rejection_compat === "trim_old_tool_outputs";
-}
-
-function writeContentRejectionCompat(config: Record<string, unknown>, enabled: boolean) {
-  if (enabled) {
-    config.content_rejection_compat = "trim_old_tool_outputs";
-  } else {
-    delete config.content_rejection_compat;
-  }
-}
-
-function imageLimitCompatFromConfig(config: Record<string, unknown>): boolean {
-  return config.image_limit_compat === "trim_old_images";
-}
-
-function writeImageLimitCompat(config: Record<string, unknown>, enabled: boolean) {
-  if (enabled) {
-    config.image_limit_compat = "trim_old_images";
-  } else {
-    delete config.image_limit_compat;
-  }
-}
-
 function ContentRejectionCompatOption({
   checked,
   onChange,
@@ -1575,32 +1178,6 @@ function ContentRejectionCompatOption({
         <span>内容过滤兼容</span>
         <span className="text-[11px] font-medium text-stone-500">
           上游因敏感词拒绝请求时，省略较旧的工具输出并重试一次。只影响发往该上游的请求，不改本地会话记录。默认关闭；请求压缩不能绕过内容过滤。
-        </span>
-      </span>
-    </label>
-  );
-}
-
-function ImageLimitCompatOption({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: (enabled: boolean) => void;
-}) {
-  return (
-    <label className="flex items-start gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] font-medium text-stone-700">
-      <input
-        aria-label="图片超限兼容"
-        checked={checked}
-        className="mt-0.5"
-        onChange={(event) => onChange(event.target.checked)}
-        type="checkbox"
-      />
-      <span className="grid gap-1">
-        <span>图片超限兼容</span>
-        <span className="text-[11px] font-medium text-stone-500">
-          上游限制单次请求的图片张数时，只发送最新的图片、把更早的图片换成一行说明，避免整段会话被拒。只影响发往该上游的请求，不改本地会话记录。遇到该错误会自动开启。
         </span>
       </span>
     </label>
@@ -1656,201 +1233,6 @@ function ResponsesEncryptedContentCleanupOption({
   );
 }
 
-function inlineRemoteImagesFromConfig(config: Record<string, unknown>): boolean {
-  return config.inline_remote_images === true;
-}
-
-function turnReminderFromConfig(config: Record<string, unknown>): boolean {
-  return config.turn_reminder === true;
-}
-
-function turnReminderTextFromConfig(config: Record<string, unknown>): string {
-  const value = config.turn_reminder_text;
-  return typeof value === "string" ? value : "";
-}
-
-/// Form shape for `config_json.relay_balance`. "none" is a UI-only value: an
-/// account with querying off carries no `relay_balance` key at all.
-type RelayBalanceFormState = {
-  provider: RelayBalanceProvider | "none";
-  endpoint: string;
-  remainingPath: string;
-  usedPath: string;
-  limitPath: string;
-  planPath: string;
-  unit: string;
-  divisor: string;
-};
-
-const relayBalanceProviderOptions: Array<{
-  value: RelayBalanceFormState["provider"];
-  label: string;
-  hint: string;
-}> = [
-  { value: "none", label: "关闭", hint: "不查询余额" },
-  {
-    value: "new_api",
-    label: "new-api",
-    hint: "用账号自己的 API Key 查 /api/usage/token/，无需额外填写；选错了会自动改按 sub2api 再试一次",
-  },
-  {
-    value: "sub2api",
-    label: "sub2api",
-    hint: "用账号自己的 API Key 查 /v1/usage，无需额外填写；选错了会自动改按 new-api 再试一次",
-  },
-  {
-    value: "ai-switch-saas",
-    label: "AI Switch SaaS",
-    hint: "用 SaaS 个人设置里的账户安全密钥查 /v1/usage；不会使用模型 API Key",
-  },
-  { value: "custom", label: "自定义", hint: "自己填请求 URL 与取值路径" },
-];
-
-const emptyRelayBalanceForm: RelayBalanceFormState = {
-  provider: "none",
-  endpoint: "",
-  remainingPath: "",
-  usedPath: "",
-  limitPath: "",
-  planPath: "",
-  unit: "",
-  divisor: "",
-};
-
-/// The relay panel account's own credentials, used to read a balance that an
-/// uncapped new-api key cannot report. Both live in `secret_payload_json` rather
-/// than the `relay_balance` config block, so they are tracked apart from the form
-/// above.
-type RelayBalancePanelAccount = {
-  accessToken: string;
-  userId: string;
-};
-
-const emptyRelayBalancePanelAccount: RelayBalancePanelAccount = {
-  accessToken: "",
-  userId: "",
-};
-
-function relayBalancePanelAccountFromSecret(
-  secret: Record<string, unknown>,
-): RelayBalancePanelAccount {
-  return {
-    accessToken: stringFromRecord(secret, "relay_balance_access_token"),
-    userId: stringFromRecord(secret, "relay_balance_access_token_user_id"),
-  };
-}
-
-function relayBalanceFormFromConfig(config: Record<string, unknown>): RelayBalanceFormState {
-  const raw = config.relay_balance;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return emptyRelayBalanceForm;
-  }
-  const block = raw as Record<string, unknown>;
-  const provider = stringFromRecord(block, "provider");
-  if (
-    provider !== "new_api" &&
-    provider !== "sub2api" &&
-    provider !== "ai-switch-saas" &&
-    provider !== "custom"
-  ) {
-    return emptyRelayBalanceForm;
-  }
-  const divisor = block.divisor;
-  return {
-    provider,
-    endpoint: stringFromRecord(block, "endpoint"),
-    remainingPath: stringFromRecord(block, "remaining_path"),
-    usedPath: stringFromRecord(block, "used_path"),
-    limitPath: stringFromRecord(block, "limit_path"),
-    planPath: stringFromRecord(block, "plan_path"),
-    unit: stringFromRecord(block, "unit"),
-    divisor: typeof divisor === "number" && Number.isFinite(divisor) ? String(divisor) : "",
-  };
-}
-
-function writeRelayBalanceToConfig(
-  config: Record<string, unknown>,
-  form: RelayBalanceFormState,
-  snapshot: RelayBalanceSnapshot | null,
-): Record<string, unknown> {
-  const next = { ...config };
-  if (form.provider === "none") {
-    // Turning querying off also drops the stale reading, so the badge disappears
-    // with the setting instead of freezing at its last value.
-    delete next.relay_balance;
-    delete next.relay_balance_snapshot;
-    return next;
-  }
-  const block: Record<string, unknown> = { provider: form.provider };
-  if (form.provider === "custom") {
-    block.endpoint = form.endpoint.trim();
-    block.remaining_path = form.remainingPath.trim();
-    for (const [key, value] of [
-      ["used_path", form.usedPath],
-      ["limit_path", form.limitPath],
-      ["plan_path", form.planPath],
-      ["unit", form.unit],
-    ] as const) {
-      const trimmed = value.trim();
-      if (trimmed) {
-        block[key] = trimmed;
-      }
-    }
-    const divisor = Number(form.divisor.trim());
-    if (form.divisor.trim() && Number.isFinite(divisor) && divisor > 0) {
-      block.divisor = divisor;
-    }
-  }
-  next.relay_balance = block;
-  // The drawer's reading can be newer than the config text the form was
-  // hydrated from: a query started from inside the drawer stores the snapshot
-  // server-side without touching that text, so saving it verbatim would erase
-  // the number the user just fetched.
-  if (snapshot) {
-    next.relay_balance_snapshot = snapshot;
-  }
-  return next;
-}
-
-/// Client-side mirror of `RelayBalanceConfig::validate`, so a bad custom setup
-/// is caught before the round trip and can point at the offending tab.
-function relayBalanceFormError(form: RelayBalanceFormState): string | null {
-  if (form.provider !== "custom") {
-    return null;
-  }
-  const endpoint = form.endpoint.trim();
-  if (!endpoint) {
-    return "自定义余额查询需要填写请求 URL";
-  }
-  if (!endpoint.startsWith("http://") && !endpoint.startsWith("https://")) {
-    return "自定义余额查询的请求 URL 必须以 http:// 或 https:// 开头";
-  }
-  if (!form.remainingPath.trim()) {
-    return "自定义余额查询需要填写剩余额度的取值路径";
-  }
-  for (const path of [form.remainingPath, form.usedPath, form.limitPath, form.planPath]) {
-    const trimmed = path.trim();
-    if (trimmed && trimmed.split(".").some((segment) => !segment.trim())) {
-      return `取值路径 ${trimmed} 不合法：用点号分隔字段名，例如 data.total_available`;
-    }
-  }
-  const divisor = form.divisor.trim();
-  if (divisor && !(Number(divisor) > 0)) {
-    return "额度换算除数必须是大于 0 的数字";
-  }
-  return null;
-}
-
-function relayBalanceSnapshotFromConfig(
-  config: Record<string, unknown>,
-): RelayBalanceSnapshot | null {
-  const raw = config.relay_balance_snapshot;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return null;
-  }
-  return raw as RelayBalanceSnapshot;
-}
-
 /// Whether the drawer's balance settings still differ from what the server stores.
 ///
 /// 立即查询 asks the backend to query the account as saved, so a panel access token
@@ -1861,8 +1243,9 @@ function relayBalanceSettingsDirty(
   credential: RouteCredential,
   form: RelayBalanceFormState,
   panelAccount: RelayBalancePanelAccount,
+  owner?: RegisteredProvider,
 ): boolean {
-  const stored = relayBalanceFormFromConfig(parseJsonObject(credential.config_json));
+  const stored = relayBalanceFormFromConfig(parseJsonObject(credential.config_json), owner);
   const storedAccount = relayBalancePanelAccountFromSecret(
     parseJsonObject(credential.secret_payload_json),
   );
@@ -1973,69 +1356,24 @@ function relayBalanceBadge(
   };
 }
 
-function apiConfigJsonWithFields(
+// Editing processing options is exclusively a pipeline operation. Preserve any
+// historical top-level settings verbatim instead of projecting defaults back.
+function apiConfigWithFields(
   configJson: string,
   baseUrl: string,
   interfaceFormat: InterfaceFormat,
   mappings: ModelMapping[],
   apiKeyField: AnthropicApiKeyField,
-  responsesCustomToolCompat = false,
-  userAgent = "",
-  inlineRemoteImages = false,
-  turnReminder = false,
-  turnReminderText = "",
-  responsesEncryptedContentCleanup = false,
-  responsesEncryptedContentAggressiveStrip = false,
-  forceReasoningContent = false,
-  plaintextReasoningMode: ResponsesPlaintextReasoningMode = plaintextReasoningModeFromConfig(parseJsonObject(configJson)),
-  crossResourceStripMode: ResponsesCrossResourceStripMode = crossResourceStripModeFromConfig(parseJsonObject(configJson)),
-  requestCompressionMode: RequestCompressionMode = requestCompressionModeFromConfig(parseJsonObject(configJson)),
-  contentRejectionCompat = false,
-  imageLimitCompat = false,
-) {
-  const config = parseJsonObject(configJson);
+): Record<string, unknown> {
+  const config = writeModelMappingsToConfig(parseJsonObject(configJson), mappings);
   config.base_url = baseUrl.trim();
   config.interface_format = interfaceFormat;
-  config.model_mappings = mappings;
-  config.responses_custom_tool_compat = responsesCustomToolCompat;
-  writePlaintextReasoningMode(config, plaintextReasoningMode);
-  writeCrossResourceStripMode(config, crossResourceStripMode);
-  writeRequestCompressionMode(config, requestCompressionMode);
-  writeContentRejectionCompat(config, contentRejectionCompat);
-  writeImageLimitCompat(config, imageLimitCompat);
-  config.responses_encrypted_content_cleanup = responsesEncryptedContentCleanup;
-  // Subordinate to the main switch: never persist an aggressive opt-in on its
-  // own, so turning cleanup off cannot leave a live stripping flag behind.
-  config.responses_encrypted_content_aggressive_strip =
-    responsesEncryptedContentCleanup && responsesEncryptedContentAggressiveStrip;
-  // Omitted rather than written as `false`, so an account that never opts in
-  // carries no trace of the feature in its config.
-  if (forceReasoningContent) {
-    config.force_reasoning_content = true;
-  } else {
-    delete config.force_reasoning_content;
-  }
-  config.inline_remote_images = inlineRemoteImages;
-  // Omitted rather than written as `false`/`""`, so an account that never opts in
-  // carries no trace of the feature in its config.
-  if (turnReminder) {
-    config.turn_reminder = true;
-    const text = turnReminderText.trim();
-    if (text) {
-      config.turn_reminder_text = text;
-    } else {
-      delete config.turn_reminder_text;
-    }
-  } else {
-    delete config.turn_reminder;
-    delete config.turn_reminder_text;
-  }
   if (isAnthropicInterfaceFormat(interfaceFormat)) {
     config.api_key_field = apiKeyField;
   } else {
     delete config.api_key_field;
   }
-  return JSON.stringify(writeUserAgentToConfig(config, userAgent), null, 2);
+  return config;
 }
 
 function credentialRetryLabel(credential: RouteCredential): string | null {
@@ -2139,6 +1477,86 @@ function credentialRequestStats(credential: RouteCredential) {
   return { requestCount, successCount, failureCount, rateLabel };
 }
 
+function AccountStatsStrip({
+  credential,
+  modelMappings,
+  baselineModels,
+  onEditConcurrency,
+}: {
+  credential: RouteCredential;
+  modelMappings: ModelMapping[];
+  baselineModels?: readonly string[];
+  onEditConcurrency: () => void;
+}) {
+  const displayMappings = expandDisplayModelMappings(credential.platform, modelMappings);
+  const stats = credentialRequestStats(credential);
+  const modelCount = new Set(modelMappings.map((mapping) => mapping.to.trim()).filter(Boolean)).size;
+  const active = credential.active_request_count ?? 0;
+  const max = credential.max_concurrency;
+  const tps = credential.recent_tps_milli == null ? null : credential.recent_tps_milli / 1000;
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-stone-500"
+      data-testid={`account-stats-strip-${credential.id}`}
+    >
+      <StatsDetailsPopover label="模型映射详情" trigger={`${modelCount}个模型`} width={360}>
+        <p className="mb-1.5 text-[11px] font-semibold text-stone-950">完整模型映射</p>
+        {displayMappings.length > 0 ? (
+          <ul className="space-y-1 font-mono text-[10px] leading-5 text-stone-800">
+            {displayMappings.map((mapping, index) => (
+              <li key={`${mapping.alias}-${index}`}>
+                {mapping.alias} → {mapping.target}{mapping.label ? ` · ${mapping.label}` : ""}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-[10px] leading-5 text-stone-500">
+            {modelSummaryLine(credential.platform, modelMappings, baselineModels).title}
+          </p>
+        )}
+      </StatsDetailsPopover>
+      <StatsDetailsPopover
+        label="请求统计详情"
+        trigger={`成功率 ${stats.rateLabel}`}
+        triggerLabel={`成功率 ${stats.rateLabel} 详情`}
+        triggerClassName="font-semibold text-stone-700 hover:text-stone-950"
+      >
+        <p className="mb-1.5 text-[11px] font-semibold text-stone-950">请求统计</p>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
+          <dt className="text-stone-400">请求</dt>
+          <dd className="text-right font-mono text-stone-800">{stats.requestCount}</dd>
+          <dt className="text-stone-400">成功 / 失败</dt>
+          <dd className="text-right font-mono text-stone-800">{stats.successCount} / {stats.failureCount}</dd>
+          <dt className="text-stone-400">成功率</dt>
+          <dd className="text-right font-mono text-stone-800">{stats.rateLabel}</dd>
+          <dt className="text-stone-400">最近耗时</dt>
+          <dd className="text-right font-mono text-stone-800">
+            {credential.last_duration_ms == null ? "—" : formatRequestDuration(credential.last_duration_ms)}
+          </dd>
+          <dt className="text-stone-400">平均耗时</dt>
+          <dd className="text-right font-mono text-stone-800">
+            {credential.avg_recent_duration_ms == null ? "—" : formatRequestDuration(credential.avg_recent_duration_ms)}
+          </dd>
+          <dt className="text-stone-400">输出速度</dt>
+          <dd className="text-right font-mono text-stone-800">{tps == null ? "—" : `${tps.toFixed(1)} tok/s`}</dd>
+          <dt className="text-stone-400">并发</dt>
+          <dd className="text-right font-mono text-stone-800">{active}/{max}</dd>
+        </dl>
+      </StatsDetailsPopover>
+      <button
+        aria-label={`当前并发 ${active}/${max}，点击修改`}
+        className="rounded font-semibold text-stone-700 motion-control hover:text-stone-950 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+        onClick={onEditConcurrency}
+        title="点击修改最大并发数"
+        type="button"
+      >
+        {active}/{max}并发
+      </button>
+      <span title="最近 10 次成功请求的输出速度">{tps == null ? "—" : `${tps.toFixed(1)}tok/s`}</span>
+    </div>
+  );
+}
+
 function apiPreviewJsonFromPayloads(platform: PlatformKey, secretJson: string, configJson: string) {
   const secret = parseJsonObject(secretJson);
   const config = parseJsonObject(configJson);
@@ -2179,39 +1597,11 @@ function apiPreviewJsonFromPayloads(platform: PlatformKey, secretJson: string, c
   );
 }
 
-function apiPreviewJsonWithFields(
-  platform: PlatformKey,
-  secretJson: string,
-  apiKey: string,
-  configJson: string,
-  baseUrl: string,
-  interfaceFormat: InterfaceFormat,
-  mappings: ModelMapping[],
-  apiKeyField: AnthropicApiKeyField,
-  responsesCustomToolCompat = false,
-  userAgent = "",
-) {
-  return apiPreviewJsonFromPayloads(
-    platform,
-    apiSecretJsonWithKey(secretJson, apiKey),
-    apiConfigJsonWithFields(
-      configJson,
-      baseUrl,
-      interfaceFormat,
-      mappings,
-      apiKeyField,
-      responsesCustomToolCompat,
-      userAgent,
-    ),
-  );
-}
-
 type ModelMappingsEditorProps = {
   capabilityFilter?: string,
   error?: string | null;
   fetchError?: string | null;
   fetchedModels?: FetchedRouteModel[];
-  interfaceFormat?: InterfaceFormat | string;
   isFetchingModels?: boolean;
   label: string;
   onChange: (mappings: ModelMapping[]) => void;
@@ -2331,6 +1721,7 @@ function CodexMappingCapabilityFields({
   onPatch: (patch: Partial<ModelMapping>) => void;
 }) {
   const contextWindow = normalizeCodexContextWindow(mapping.context_window);
+  const maxWindow = normalizeCodexContextWindow(mapping.max_context_window);
   const declaredLevels = normalizeCodexReasoningLevels(mapping.reasoning_levels);
   const effectiveLevels = codexEffectiveReasoningLevels(mapping.from, declaredLevels);
   const followsBaseline = usesCodexBaselineReasoning(declaredLevels);
@@ -2429,6 +1820,31 @@ function CodexMappingCapabilityFields({
           value={contextWindow === null ? "" : String(contextWindow)}
         />
       ) : null}
+      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-stone-500">
+        完整窗口
+        <input
+          aria-label={`完整窗口 ${index + 1}`}
+          className="w-28 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[12px] font-medium text-stone-800 outline-none motion-control focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+          max={CODEX_CONTEXT_WINDOW_MAX}
+          min={1}
+          onChange={(event) => {
+            const raw = event.target.value;
+            if (!raw) {
+              onPatch({ max_context_window: null });
+              return;
+            }
+            const parsed = Number(raw);
+            if (!Number.isFinite(parsed) || parsed <= 0) return;
+            onPatch({
+              max_context_window: Math.min(Math.trunc(parsed), CODEX_CONTEXT_WINDOW_MAX),
+            });
+          }}
+          placeholder="跟随上下文"
+          title="Codex 完整上游窗口；留空则与上下文长度相同"
+          type="number"
+          value={maxWindow === null ? "" : String(maxWindow)}
+        />
+      </label>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <span className="text-[11px] font-semibold text-stone-500">推理程度</span>
         {levelChoices.map((level) => {
@@ -2464,7 +1880,7 @@ function CodexMappingCapabilityFields({
   );
 }
 
-/** Which half of an Anthropic account's mappings the editor is showing. */
+/** Which half of a text account's mappings the editor is showing. */
 type MappingTab = "general" | "claude";
 
 /** Aliases Claude Code drives through fixed `/model` slots + subagent/fallback. */
@@ -2479,7 +1895,6 @@ function ModelMappingsEditor({
   error,
   fetchError,
   fetchedModels = [],
-  interfaceFormat,
   isFetchingModels = false,
   label,
   onChange,
@@ -2488,16 +1903,14 @@ function ModelMappingsEditor({
   value,
 }: ModelMappingsEditorProps) {
   const mediaMapping = isMediaCapability(capabilityFilter);
-  // Unified pool: every account is platform="codex". What distinguishes a
-  // Claude-Code account is its Anthropic wire format, not the pool identity.
-  // The fixed role slots therefore key off interface_format instead.
-  const isClaude = !mediaMapping && (platform === "claude" || interfaceFormat === "anthropic");
-  const showMappingTabs = isClaude && !mediaMapping;
-  const [mappingTab, setMappingTab] = useState<MappingTab>("claude");
+  // Claude Code can route through every text protocol in the unified pool.
+  // Its optional role slots must not depend on the account's platform or dialect.
+  const showMappingTabs = !mediaMapping;
+  const [mappingTab, setMappingTab] = useState<MappingTab>("general");
   // Context and reasoning settings belong only to the general text model list.
   const isCodex = !mediaMapping && platform === "codex";
   const templateValues = new Set<string>(claudeRoleTemplates.map((template) => template.value));
-  const rows = isClaude
+  const rows = showMappingTabs
     ? [
         ...claudeRoleTemplates.map((template) => {
           const existing = value.find((mapping) => mapping.from.trim() === template.value);
@@ -2522,7 +1935,7 @@ function ModelMappingsEditor({
   ).length;
   const modelListId = `${platform}-${label}-fetched-models`.replace(/[^a-zA-Z0-9_-]/g, "-");
   const sourceOptions =
-    isClaude
+    showMappingTabs
       ? [
           ...claudeModelSources,
           ...value
@@ -2555,11 +1968,25 @@ function ModelMappingsEditor({
   };
 
   const oneClickSetup = () => {
-    onChange(mappingsWithMediaCapability(buildOneClickMappings(fetchedModels, rows), capabilityFilter));
+    const claudeRows = showMappingTabs ? rows.filter(isClaudeRoleMapping) : [];
+    const generalRows = showMappingTabs ? rows.filter((mapping) => !isClaudeRoleMapping(mapping)) : rows;
+    const fetchedGeneralModels = showMappingTabs
+      ? fetchedModels.filter((model) => !CLAUDE_ROLE_ALIASES.has(model.id.trim()))
+      : fetchedModels;
+    onChange(mappingsWithMediaCapability([
+      ...claudeRows,
+      ...buildOneClickMappings(fetchedGeneralModels, generalRows),
+    ], capabilityFilter));
   };
 
   const showGeneralRows = !showMappingTabs || mappingTab === "general";
   const showClaudeRows = !showMappingTabs || mappingTab === "claude";
+  const useClaudeRoleEditor = showMappingTabs && mappingTab === "claude";
+  const visibleRows = rows
+    .map((mapping, index) => ({ mapping, index }))
+    .filter(({ mapping }) => !showMappingTabs || (useClaudeRoleEditor
+      ? isClaudeRoleMapping(mapping)
+      : !isClaudeRoleMapping(mapping)));
   const visibleConfiguredCount = rows.filter(
     (mapping) =>
       mapping.from.trim() &&
@@ -2612,18 +2039,18 @@ function ModelMappingsEditor({
           ariaLabel={`${label}类型`}
           onChange={setMappingTab}
           tabs={[
-            { value: "claude", label: "ClaudeCode 专用映射" },
             { value: "general", label: "通用映射" },
+            { value: "claude", label: "ClaudeCode 专用映射" },
           ]}
           value={mappingTab}
         />
       ) : null}
       <p className="text-[11px] font-medium leading-5 text-stone-500">
         {showMappingTabs && mappingTab === "claude"
-          ? "这里配置 Claude Code 的 6 个固定槽位（/model 菜单四个角色 + Subagent + 兜底），与客户端配置的槽位映射共用同一份数据。"
+          ? "这里配置 Claude Code 的 6 个固定槽位（/model 菜单四个角色 + Subagent + 兜底），与客户端配置的槽位映射共用同一份数据。均为选填，未填写上游模型的槽位不参与 Claude Code 聚合路由。"
           : "留空表示不改写模型；获取列表只用于辅助选择，只有保存账号时才写入映射。"}
-        {showClaudeRows && isClaude ? " 勾选 1M 会声明该 Claude 角色支持 1M 上下文。" : ""}
-        {showClaudeRows && isClaude
+        {showClaudeRows && showMappingTabs ? " 勾选 1M 会声明该 Claude 角色支持 1M 上下文。" : ""}
+        {showClaudeRows && showMappingTabs
           ? " 配置 Subagent 后需要重新写入客户端配置才会生效；默认兜底模型让未匹配的请求也能落到该账号。"
           : ""}
         {showGeneralRows && isCodex
@@ -2652,28 +2079,18 @@ function ModelMappingsEditor({
       ) : null}
 
       <div className="space-y-2 rounded-xl border border-stone-200 bg-stone-50/70 p-2">
-        {rows.filter((mapping) =>
-          showMappingTabs
-            ? mappingTab === "claude"
-              ? isClaudeRoleMapping(mapping)
-              : !isClaudeRoleMapping(mapping)
-            : true,
-        ).length === 0 ? (
+        {visibleRows.length === 0 ? (
           <div className="rounded-lg border border-dashed border-stone-200 bg-white px-3 py-3 text-[12px] font-medium text-stone-500">
             {showMappingTabs && mappingTab === "claude"
-              ? "尚无 ClaudeCode 专用映射。四个 /model 角色 + Subagent + 兜底槽位会在保存时一并写入。"
+              ? "尚无 ClaudeCode 专用映射。槽位均为选填，仅保存已填写上游模型的映射。"
               : "暂无模型映射。需要改写上游模型时或者该上游模型有限时再新增。"}
           </div>
         ) : (
-          rows.map((mapping, index) => {
-            // Split the single shared array into two views. The index stays the
-            // index into `rows`, so updateRow/removeRow keep addressing the
-            // correct row in the full array — the other tab's rows are never
-            // touched, which is why the two tabs cannot overwrite each other.
-            if (showMappingTabs && isClaudeRoleMapping(mapping) && !showClaudeRows) return null;
-            if (showMappingTabs && !isClaudeRoleMapping(mapping) && !showGeneralRows) return null;
-            const isTemplateRow = isClaude && isClaudeTemplateSource(mapping.from);
-            const roleTemplate = isClaude
+          visibleRows.map(({ mapping, index }, displayIndex) => {
+            // Keep mutations addressed to the full model list while numbering
+            // each tab from one, matching the original generic mapping editor.
+            const isTemplateRow = useClaudeRoleEditor && isClaudeTemplateSource(mapping.from);
+            const roleTemplate = useClaudeRoleEditor
               ? claudeRoleTemplates.find((template) => template.value === mapping.from.trim())
               : undefined;
             // Only the /model-menu roles get a display name and a 1M flag; the
@@ -2686,15 +2103,15 @@ function ModelMappingsEditor({
             const rowControls = (
               <div
                 className={`grid gap-2 sm:items-center ${
-                  isClaude
+                  useClaudeRoleEditor
                     ? "sm:grid-cols-[0.7fr_minmax(0,1fr)_auto_minmax(0,1fr)_auto_auto]"
                     : "sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
                 }`}
               >
-                {isClaude ? (
+                {useClaudeRoleEditor ? (
                   <>
                     <input
-                      aria-label={`显示名称 ${index + 1}`}
+                      aria-label={`显示名称 ${displayIndex + 1}`}
                       className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-[13px] text-stone-900 outline-none motion-control focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:bg-stone-100 disabled:text-stone-500"
                       disabled={!editableLabel}
                       onChange={(event) => updateRow(index, { label: event.target.value })}
@@ -2702,7 +2119,7 @@ function ModelMappingsEditor({
                       value={editableLabel ? mapping.label ?? "" : ""}
                     />
                     <select
-                      aria-label={`请求模型 ${index + 1}`}
+                      aria-label={`请求模型 ${displayIndex + 1}`}
                       className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-[13px] text-stone-900 outline-none motion-control focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                       disabled={isTemplateRow}
                       onChange={(event) => updateRow(index, { from: event.target.value })}
@@ -2718,7 +2135,7 @@ function ModelMappingsEditor({
                   </>
                 ) : (
                   <input
-                    aria-label={`请求模型 ${index + 1}`}
+                    aria-label={`请求模型 ${displayIndex + 1}`}
                     className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-[13px] text-stone-900 outline-none motion-control focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                     list={modelListId}
                     onChange={(event) => updateRow(index, { from: event.target.value })}
@@ -2728,18 +2145,18 @@ function ModelMappingsEditor({
                 )}
                 <ArrowRight className="hidden h-4 w-4 text-stone-400 sm:block" />
                 <input
-                  aria-label={`上游模型 ${index + 1}`}
+                  aria-label={`上游模型 ${displayIndex + 1}`}
                   className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-[13px] text-stone-900 outline-none motion-control focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
                   list={modelListId}
                   onChange={(event) => updateRow(index, { to: event.target.value })}
                   placeholder={capabilityFilter === IMAGE_CAPABILITY ? "例如：gpt-image-1 / gemini-2.5-flash-image / doubao-seedream" : "例如：gpt-4o"}
                   value={mapping.to}
                 />
-                {isClaude ? (
+                {useClaudeRoleEditor ? (
                   supportsOneM ? (
                     <label className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-2.5 text-[12px] font-semibold text-stone-600">
                       <input
-                        aria-label={`声明支持 1M ${index + 1}`}
+                        aria-label={`声明支持 1M ${displayIndex + 1}`}
                         checked={mapping.supports_1m === true}
                         className="h-3.5 w-3.5 accent-blue-600"
                         onChange={(event) =>
@@ -2756,7 +2173,7 @@ function ModelMappingsEditor({
                   )
                 ) : null}
                 <button
-                  aria-label={`删除模型映射 ${index + 1}`}
+                  aria-label={`删除模型映射 ${displayIndex + 1}`}
                   className="grid h-9 w-9 place-items-center rounded-xl border border-stone-200 bg-white text-stone-500 motion-control hover:bg-red-50 hover:text-red-700"
                   onClick={() => removeRow(index)}
                   type="button"
@@ -2780,7 +2197,7 @@ function ModelMappingsEditor({
                 <div className="grid gap-2 rounded-lg border border-stone-200 bg-white p-2" key={rowKey}>
                   {rowControls}
                   <ImageMappingCapabilityFields
-                    index={index}
+                    index={displayIndex}
                     mapping={mapping}
                     onPatch={(patch) => updateRow(index, patch)}
                     showImageGeneration={platform === "gemini"}
@@ -2795,12 +2212,12 @@ function ModelMappingsEditor({
               >
                 {rowControls}
                 <CodexMappingCapabilityFields
-                  index={index}
+                  index={displayIndex}
                   mapping={mapping}
                   onPatch={(patch) => updateRow(index, patch)}
                 />
                 <ImageMappingCapabilityFields
-                  index={index}
+                  index={displayIndex}
                   mapping={mapping}
                   onPatch={(patch) => updateRow(index, patch)}
                   showImageGeneration
@@ -2829,161 +2246,6 @@ function modelTestTargetText(outcome: RoutePoolModelTestOutcome) {
     return `${outcome.base_url.replace(/\/$/, "")}${outcome.request_path}`;
   }
   return outcome.request_path;
-}
-
-/// Mirrors `turn_reminder::DEFAULT_TURN_REMINDER` on the Rust side. Shown as the
-/// placeholder so an empty field reads as "this is what you'll get" rather than
-/// "nothing will be sent".
-const DEFAULT_TURN_REMINDER_PLACEHOLDER = "请用简体中文回复。";
-
-const modelTestPrompt = "Reply with exactly: ai-switch-ok";
-
-function modelTestProxyPath(platform: PlatformKey, interfaceFormat: string, model: string) {
-  if (interfaceFormat === "openai-responses") {
-    return "/responses";
-  }
-  if (interfaceFormat === "openai") {
-    return "/chat/completions";
-  }
-  if (interfaceFormat === "anthropic") {
-    return "/v1/messages";
-  }
-  if (interfaceFormat === "gemini") {
-    return "/v1beta/models/" + encodeURIComponent(model) + ":generateContent";
-  }
-  return platform === "gemini" ? "/v1beta/models/" + encodeURIComponent(model) + ":generateContent" : "/chat/completions";
-}
-
-function modelTestRequestBody(interfaceFormat: string, model: string) {
-  if (interfaceFormat === "openai-responses") {
-    return {
-      model,
-      input: modelTestPrompt,
-      temperature: 0,
-      max_output_tokens: 16,
-    };
-  }
-  if (interfaceFormat === "anthropic") {
-    return {
-      model,
-      messages: [{ role: "user", content: modelTestPrompt }],
-      max_tokens: 16,
-    };
-  }
-  if (interfaceFormat === "gemini") {
-    return {
-      contents: [{ role: "user", parts: [{ text: modelTestPrompt }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 16 },
-    };
-  }
-  return {
-    model,
-    messages: [{ role: "user", content: modelTestPrompt }],
-    temperature: 0,
-    max_tokens: 16,
-  };
-}
-
-function windowsDoubleQuote(value: string) {
-  return '"' + value.replace(/"/g, '""') + '"';
-}
-
-function shellSingleQuote(value: string) {
-  return "'" + value.replace(/'/g, "'\"'\"'") + "'";
-}
-
-/// PowerShell's own single-quoted string: `''` is the literal escape, and the
-/// content is never subject to the native-argument mangling below.
-function powerShellSingleQuote(value: string) {
-  return "'" + value.replace(/'/g, "''") + "'";
-}
-
-function compactJsonForCurl(value: string) {
-  try {
-    const compact = JSON.stringify(JSON.parse(value));
-    return typeof compact === "string" ? compact : value;
-  } catch {
-    return value.replace(/\r?\n/g, " ").trim();
-  }
-}
-
-function joinUrl(baseUrl: string, path: string) {
-  return baseUrl.replace(/\/+$/, "") + "/" + path.replace(/^\/+/, "");
-}
-
-type ModelTestCurlShell = "posix" | "powershell" | "cmd";
-
-/// Builds the copy-paste connectivity probe for one shell.
-///
-/// The three forms are genuinely different, not cosmetic variants. Windows
-/// PowerShell 5.1 — still what Win+X and the Start menu open on Windows 11 —
-/// strips quotes out of arguments it hands to a native `.exe`, so BOTH the POSIX
-/// form (`'{"a":1}'`) and the CMD form (`"{""a"":1}"`) arrive as `{a:1}` and the
-/// gateway answers `invalid character 'a' looking for beginning of object key
-/// string`. `--%` and backslash-escaping each fix 5.1 while breaking 7, so
-/// neither is usable. Assigning the body to a PowerShell single-quoted variable
-/// and piping it to `--data-binary '@-'` is the one shape verified to work on
-/// both 5.1 and 7: stdin never passes through argument parsing at all.
-function modelTestCurlCommand({
-  activePlatform,
-  codexEndpoint,
-  outcome,
-  proxyKey,
-  proxyBaseUrl,
-  requestedModel,
-  shell = "posix",
-}: {
-  activePlatform: PlatformKey;
-  codexEndpoint: CodexModelTestEndpoint;
-  outcome: RoutePoolModelTestOutcome | null;
-  proxyBaseUrl: string;
-  proxyKey: string;
-  requestedModel: string;
-  shell?: ModelTestCurlShell;
-}) {
-  const interfaceFormat =
-    outcome?.interface_format ||
-    (activePlatform === "codex" ? codexModelTestInterfaceFormat(codexEndpoint) : defaultInterfaceFormat(activePlatform));
-  const model = requestedModel.trim() || defaultRequestedModel(activePlatform, interfaceFormat);
-  const requestPath =
-    outcome?.route_proxy_entry_path || modelTestProxyPath(activePlatform, interfaceFormat, model);
-  const requestBody =
-    outcome?.request_body_json?.trim() || JSON.stringify(modelTestRequestBody(interfaceFormat, model), null, 2);
-  const url = joinUrl(proxyBaseUrl.trim(), requestPath);
-  const tlsOptions = url.toLowerCase().startsWith("https://") ? ["--ssl-no-revoke"] : [];
-  const body = compactJsonForCurl(requestBody);
-  const quote =
-    shell === "cmd"
-      ? windowsDoubleQuote
-      : shell === "powershell"
-        ? powerShellSingleQuote
-        : shellSingleQuote;
-  // Git Bash resolves plain `curl`; on Windows shells `curl` is a PowerShell
-  // alias for Invoke-WebRequest, so the `.exe` suffix is required there.
-  const program = shell === "posix" ? "curl" : "curl.exe";
-
-  const request = [
-    program + " " + quote(url),
-    ...tlsOptions,
-    "-X POST",
-    "-H " + quote("Content-Type: application/json"),
-    "-H " + quote("Authorization: Bearer " + proxyKey),
-    "-H " + quote("x-ai-switch-platform: " + activePlatform),
-  ];
-
-  if (shell === "powershell") {
-    // $OutputEncoding governs how the pipe encodes text for the native command;
-    // its default in 5.1 mangles non-ASCII bodies into `?`.
-    return [
-      "$OutputEncoding = [System.Text.UTF8Encoding]::new($false);",
-      "$body = " + quote(body) + ";",
-      "$body |",
-      ...request,
-      "--data-binary " + quote("@-"),
-    ].join(" ");
-  }
-
-  return [...request, "--data-raw " + quote(body)].join(" ");
 }
 
 function modelTestRouteChainItems(outcome: RoutePoolModelTestOutcome) {
@@ -3064,12 +2326,11 @@ function CredentialFailureTooltip({
   const sensitiveWords = [response, credential.last_failure_message].some((value) =>
     value?.includes(SENSITIVE_WORDS_ERROR_CODE),
   );
-  const contentRejectionCompatEnabled = contentRejectionCompatFromConfig(
-    parseJsonObject(credential.config_json),
-  );
-  const contentRejectionCompatHint = contentRejectionCompatEnabled
-    ? "该账号已开启内容过滤兼容：ai-switch 已尝试省略旧工具输出后重试。"
-    : "可在账号编辑中开启「内容过滤兼容」。";
+  const { request } = resolvePipeline(credential.config_json);
+  const enabled = request.mode === "process" ? request.chain.filter(item => item.enabled) : [];
+  const contentRejectionCompatHint = enabled.some(item => item.id === "builtin.request.contentRejection")
+    ? "该账号已开启历史工具输出裁剪。"
+    : "可在账号编辑的「请求处理」中添加并启用「历史工具输出裁剪」。";
   const contentRejectedByCode = [response, credential.last_failure_message].some((value) => {
     const text = value?.toLowerCase();
     return CONTENT_REJECTION_ERROR_CODES.some((code) => text?.includes(code));
@@ -3084,11 +2345,12 @@ function CredentialFailureTooltip({
       text?.includes("too many images")
     );
   });
-  const imageLimitCompatHint = imageLimitCompatFromConfig(
-    parseJsonObject(credential.config_json),
+  const imageLimitCompatHint = enabled.some(item =>
+    item.id === "builtin.request.imageLimit" ||
+    (item.id === "builtin.request.imageProcessing" && item.config.trim_old_images === true),
   )
     ? "该账号已开启图片超限兼容：发往上游前只保留最新图片，较早的图片会被省略。"
-    : "可在账号编辑中开启「图片超限兼容」；遇到该错误会自动开启，之后只发送最新的图片。";
+    : "可在账号编辑的「请求处理」中打开「图片处理」，勾选「限制历史图片数量」。";
   const budgetPoolExhausted = [response, credential.last_failure_message].some((value) =>
     value?.toLowerCase().includes(BUDGET_POOL_EXHAUSTED_MESSAGE),
   );
@@ -3192,6 +2454,7 @@ function BaseUrlAdjustmentNotice({ adjustment }: { adjustment: CodexBaseUrlAdjus
 
 function PresetFields({
   baseUrl,
+  extraPresets = [],
   capabilityFilter,
   fieldClass,
   idPrefix,
@@ -3202,6 +2465,7 @@ function PresetFields({
   platform,
 }: {
   baseUrl: string;
+  extraPresets?: AccountPreset[];
   capabilityFilter?: string;
   fieldClass: string;
   idPrefix: string;
@@ -3211,7 +2475,11 @@ function PresetFields({
   onApply: (preset: AccountPreset) => void;
   platform: PlatformKey;
 }) {
-  const presets = capabilityFilter === IMAGE_CAPABILITY ? IMAGE_ACCOUNT_PRESETS : isMediaCapability(capabilityFilter) ? [] : presetsForPlatform(platform);
+  const presets = capabilityFilter === IMAGE_CAPABILITY
+    ? IMAGE_ACCOUNT_PRESETS
+    : isMediaCapability(capabilityFilter)
+      ? []
+      : [...presetsForPlatform(platform), ...extraPresets.filter((preset) => preset.platform === platform)];
   if (presets.length === 0) {
     return null;
   }
@@ -3310,203 +2578,6 @@ function UserAgentFields({
   );
 }
 
-function RelayBalanceFields({
-  allowCustom = true,
-  fieldClass,
-  idPrefix,
-  labelClass,
-  onChange,
-  onPanelAccountChange,
-  panelAccount,
-  value,
-}: {
-  allowCustom?: boolean;
-  fieldClass: string;
-  idPrefix: string;
-  labelClass: string;
-  onChange: (next: RelayBalanceFormState) => void;
-  onPanelAccountChange: (next: RelayBalancePanelAccount) => void;
-  panelAccount: RelayBalancePanelAccount;
-  value: RelayBalanceFormState;
-}) {
-  const options = allowCustom
-    ? relayBalanceProviderOptions
-    : relayBalanceProviderOptions.filter((option) => option.value !== "custom");
-  const active =
-    relayBalanceProviderOptions.find((option) => option.value === value.provider) ?? options[0];
-  return (
-    <fieldset className="grid gap-1.5">
-      <legend className="text-[12px] font-semibold text-stone-600">中转站余额查询</legend>
-      <div
-        className={`mt-1.5 grid gap-1 rounded-lg bg-stone-100 p-1 ${
-          options.length === 5
-            ? "grid-cols-5"
-            : options.length === 4
-              ? "grid-cols-4"
-              : "grid-cols-3"
-        }`}
-      >
-        {options.map((option) => {
-          const selected = value.provider === option.value;
-          return (
-            <button
-              aria-label={`${idPrefix} 余额查询 ${option.label}`}
-              aria-pressed={selected}
-              className={`h-8 min-w-0 cursor-pointer whitespace-nowrap rounded-md px-1 text-[12px] font-semibold motion-control focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                selected ? "bg-white text-stone-950 shadow-sm" : "text-stone-600 hover:text-stone-900"
-              }`}
-              key={option.value}
-              onClick={() => onChange({ ...value, provider: option.value })}
-              title={option.hint}
-              type="button"
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
-      <p className="text-[11px] text-stone-500">{active.hint}</p>
-      {value.provider === "ai-switch-saas" ? (
-        <label className={labelClass}>
-          SaaS 账户安全密钥
-          <input
-            aria-label={`${idPrefix} 余额查询 SaaS 账户安全密钥`}
-            autoComplete="off"
-            className={fieldClass}
-            onChange={(event) =>
-              onPanelAccountChange({ ...panelAccount, accessToken: event.target.value })
-            }
-            placeholder="sk-saas-account-…"
-            value={panelAccount.accessToken}
-          />
-          <span className="text-[11px] font-medium text-stone-500">
-            在 SaaS 用户站点「个人信息 → 账户查询安全密钥」创建；服务端只保存摘要，明文仅显示一次。
-          </span>
-        </label>
-      ) : null}
-      {value.provider === "new_api" ? (
-        <div className="grid gap-2">
-          <label className={labelClass}>
-            面板访问令牌
-            <input
-              aria-label={`${idPrefix} 余额查询面板访问令牌`}
-              autoComplete="off"
-              className={fieldClass}
-              onChange={(event) =>
-                onPanelAccountChange({ ...panelAccount, accessToken: event.target.value })
-              }
-              placeholder="可选，面板 个人设置 → 安全设置 → 系统访问令牌"
-              value={panelAccount.accessToken}
-            />
-            <span className="text-[11px] font-medium text-stone-500">
-              new-api
-              面板常把令牌设成「无限额度」，令牌级接口就只有已用、没有剩余，徽标只能显示「不限」。填上面板账户的访问令牌后改查账户剩余额度——那才是真正会用完的钱。同一面板下的多个账号会显示同一个数。
-            </span>
-          </label>
-          <label className={labelClass}>
-            面板用户 ID
-            <input
-              aria-label={`${idPrefix} 余额查询面板用户 ID`}
-              autoComplete="off"
-              className={fieldClass}
-              inputMode="numeric"
-              // The panel parses it with strconv.Atoi, so anything but digits is a
-              // 401 waiting to happen.
-              onChange={(event) =>
-                onPanelAccountChange({
-                  ...panelAccount,
-                  userId: event.target.value.replace(/\D/g, ""),
-                })
-              }
-              placeholder="例如 114514"
-              value={panelAccount.userId}
-            />
-            <span className="text-[11px] font-medium text-stone-500">
-              现有稳定版 new-api 都要求随访问令牌一起发送这个 ID，和令牌在同一个页面能看到；只有很新的版本可以不填。
-            </span>
-          </label>
-        </div>
-      ) : null}
-      {value.provider === "custom" && allowCustom ? (
-        <div className="grid gap-2">
-          <label className={labelClass}>
-            请求 URL
-            <input
-              aria-label={`${idPrefix} 余额查询请求 URL`}
-              className={fieldClass}
-              onChange={(event) => onChange({ ...value, endpoint: event.target.value })}
-              placeholder="https://panel.example.com/api/billing"
-              value={value.endpoint}
-            />
-          </label>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <label className={labelClass}>
-              剩余额度路径
-              <input
-                aria-label={`${idPrefix} 余额查询剩余额度路径`}
-                className={fieldClass}
-                onChange={(event) => onChange({ ...value, remainingPath: event.target.value })}
-                placeholder="data.total_available"
-                value={value.remainingPath}
-              />
-            </label>
-            <label className={labelClass}>
-              已用额度路径
-              <input
-                aria-label={`${idPrefix} 余额查询已用额度路径`}
-                className={fieldClass}
-                onChange={(event) => onChange({ ...value, usedPath: event.target.value })}
-                placeholder="可选，如 data.total_used"
-                value={value.usedPath}
-              />
-            </label>
-            <label className={labelClass}>
-              总额度路径
-              <input
-                aria-label={`${idPrefix} 余额查询总额度路径`}
-                className={fieldClass}
-                onChange={(event) => onChange({ ...value, limitPath: event.target.value })}
-                placeholder="可选，如 data.total_granted"
-                value={value.limitPath}
-              />
-            </label>
-            <label className={labelClass}>
-              套餐名路径
-              <input
-                aria-label={`${idPrefix} 余额查询套餐名路径`}
-                className={fieldClass}
-                onChange={(event) => onChange({ ...value, planPath: event.target.value })}
-                placeholder="可选，如 data.group"
-                value={value.planPath}
-              />
-            </label>
-            <label className={labelClass}>
-              单位
-              <input
-                aria-label={`${idPrefix} 余额查询单位`}
-                className={fieldClass}
-                onChange={(event) => onChange({ ...value, unit: event.target.value })}
-                placeholder="留空按 USD"
-                value={value.unit}
-              />
-            </label>
-            <label className={labelClass}>
-              换算除数
-              <input
-                aria-label={`${idPrefix} 余额查询换算除数`}
-                className={fieldClass}
-                onChange={(event) => onChange({ ...value, divisor: event.target.value })}
-                placeholder="留空按 1；new-api 类面板常见 500000"
-                value={value.divisor}
-              />
-            </label>
-          </div>
-        </div>
-      ) : null}
-    </fieldset>
-  );
-}
-
 /**
  * Poll interval for the route proxy status query. While the proxy is stopped the
  * interval backs off to 15s: a fixed 1s meant every open tab kept one request
@@ -3523,19 +2594,34 @@ export function routeProxyPollInterval(
 }
 
 export function AccountsScreen({
-  onOpenSessions,
   platform = "codex",
   sidebarCollapsed = false,
   onPoolScopeFocusConsumed,
   onOpenClientSetup,
-  onOpenTraffic,
   onProviderFilterFocusConsumed,
   providerFilterFocus = null,
   poolScopeFocus = null,
   capabilityFilter,
   modality,
+  toolbarLeading,
 }: AccountsScreenProps) {
   const queryClient = useQueryClient();
+  const builtinCatalogQuery = useQuery({ queryKey: ["builtin-plugins"], queryFn: listBuiltinPlugins });
+  const packCatalogQuery = useQuery({ queryKey: ["plugin-packs"], queryFn: listPluginPacks });
+  const { data: pluginPresets = [] } = useQuery({
+    queryKey: ["plugin-presets"],
+    queryFn: listEnabledPluginPresets,
+    select: mergePluginPresets,
+  });
+  const flowCatalog: BuiltinPluginDescriptor[] = [
+    ...(builtinCatalogQuery.data ?? []),
+    ...(packCatalogQuery.data ?? [])
+      .filter((pack) => pack.enabled && pack.has_middleware)
+      .map((pack) => pack.middleware_descriptor ?? ({
+        id: `pack:${pack.id}`, name: pack.name, description: pack.description ?? "",
+        lane: "both" as const, kind: "transform" as const, config_fields: [],
+      })),
+  ];
   const activePlatform = platform;
   const mediaModality: MediaModality | null = modality && modality !== "general"
     ? modality
@@ -3563,30 +2649,27 @@ export function AccountsScreen({
   const officialImportReason = capabilityReason(officialImportRule);
   const officialQuotaReason = capabilityReason(officialQuotaRule);
   const modelTestReason = capabilityReason(modelTestRule);
-  const directModeSupported = !mediaView && desktop && (activePlatform === "codex" || activePlatform === "claude");
+  const directModeSupported = !mediaView && desktop;
   const [pendingDirectCredential, setPendingDirectCredential] = useState<RouteCredential | null>(null);
   const [directModeMessage, setDirectModeMessage] = useState<string | null>(null);
   const [directModeError, setDirectModeError] = useState<string | null>(null);
   const directModesQuery = useQuery({
     queryKey: ["client-direct-modes"],
     queryFn: getClientDirectModes,
-    enabled: configWriteEnabled && (activePlatform === "codex" || activePlatform === "claude"),
+    enabled: configWriteEnabled && desktop,
     staleTime: 10_000,
     refetchOnWindowFocus: true,
   });
   const directTargetsQuery = useQuery({
-    queryKey: ["client-direct-targets", pendingDirectCredential?.id ?? ""],
+    queryKey: ["client-direct-targets", pendingDirectCredential?.id],
     queryFn: () => getClientDirectTargets(pendingDirectCredential!.id),
-    enabled: Boolean(pendingDirectCredential) && configWriteEnabled,
+    enabled: Boolean(pendingDirectCredential && directModeSupported && configWriteEnabled),
     staleTime: 10_000,
+    refetchOnWindowFocus: false,
   });
   const directModeMutation = useMutation({
-    mutationFn: ({ credentialId, target }: { credentialId: string; target: DirectModeTarget | null }) =>
-      enableClientDirectMode(
-        credentialId,
-        target?.client_key ?? null,
-        target?.platform ?? null,
-      ),
+    mutationFn: ({ credentialId, target }: { credentialId: string; target: DirectModeTarget }) =>
+      enableClientDirectMode(credentialId, target.client_key, target.platform),
     onMutate: () => { setDirectModeError(null); setDirectModeMessage(null); },
     onSuccess: (status) => {
       rememberDirectModeNotice();
@@ -3594,7 +2677,10 @@ export function AccountsScreen({
       queryClient.setQueryData<DirectModeStatus[]>(["client-direct-modes"], (current = []) => [
         ...current.filter((item) => item.client_key !== status.client_key), status,
       ]);
-      setDirectModeMessage(`已为 ${status.client_key === "codex" ? "Codex" : "Claude Code"} 启用直连模式，请重启该客户端。其他客户端保持不变。`);
+      const targetName = directTargetsQuery.data?.find((target) => target.client_key === status.client_key)?.client_name ?? status.client_key;
+      setDirectModeMessage(status.restart_required
+        ? `已为 ${targetName} 启用直连模式，请重启该客户端。其他客户端保持不变。`
+        : `已为 ${targetName} 启用直连模式；热加载配置后新会话生效。其他客户端保持不变。`);
       void queryClient.invalidateQueries({ queryKey: ["client-direct-modes"] });
       void queryClient.invalidateQueries({ queryKey: ["route-config-stale"] });
       void queryClient.invalidateQueries({ queryKey: ["config-write-clients"] });
@@ -3607,16 +2693,27 @@ export function AccountsScreen({
   });
   const requestDirectMode = (credential: RouteCredential) => {
     setDirectModeError(null);
-    // Always show the dialog so the user can review and pick an available
-    // native client target; the discovery result is authoritative.
     setPendingDirectCredential(credential);
   };
   const [draftPoolIds, setDraftPoolIds] = useState<Set<string>>(() => new Set());
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(() => new Set());
   const [batchStatus, setBatchStatus] = useState<AccountStatus | "">("");
   const [accountFilters, setAccountFilters] = useState<string[]>([]);
+  const [accountSearchText, setAccountSearchText] = useState("");
+  const [accountSearchOpen, setAccountSearchOpen] = useState(false);
+  const accountSearchRef = useRef<HTMLInputElement>(null);
+  const accountSearchToggleRef = useRef<HTMLButtonElement>(null);
+  const accountKeyword = accountSearchText.trim();
   const [accountKindFilter, setAccountKindFilter] = useState<"official" | "api" | "">("");
   const [accountProviderFilter, setAccountProviderFilter] = useState("");
+  const providerCatalog = useQuery({
+    queryKey: ["account-provider-catalog"], queryFn: () => accountProviderCatalog(), retry: false,
+  });
+  const apiAccountProviders = useMemo(() => providerChoices(providerCatalog.data, [
+    ...(providerCatalog.data?.stored_ids ?? []), ...(accountProviderFilter.includes(":") ? [accountProviderFilter] : []),
+  ]), [providerCatalog.data, accountProviderFilter]);
+  const accountSourceFilters = useMemo(() => sourceFilters(apiAccountProviders), [apiAccountProviders]);
+  const accountProviderLabel = (id: string) => apiAccountProviders.find((p) => p.value === id)?.label ?? builtinProviderLabel(id);
   const effectiveKindFilter = mediaView ? "api" : accountKindFilter || null;
   const activeSourceFilterKey = accountSourceFilters.find((item) => item.kind === null
     ? !accountKindFilter && !accountProviderFilter
@@ -3642,10 +2739,6 @@ export function AccountsScreen({
   const accountScrollRef = useRef<HTMLDivElement | null>(null);
   const [accountFilterMenuOpen, setAccountFilterMenuOpen] = useState(false);
   const [refreshMenuOpen, setRefreshMenuOpen] = useState(false);
-  const [modelTestMenuOpen, setModelTestMenuOpen] = useState(false);
-  const [modelTestMenuCopied, setModelTestMenuCopied] = useState<
-    "curl" | "curl-powershell" | "curl-cmd" | null
-  >(null);
   const [copiedCredentialId, setCopiedCredentialId] = useState<string | null>(null);
   const [copyingCredential, setCopyingCredential] = useState<RouteCredential | null>(null);
   const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
@@ -3653,7 +2746,6 @@ export function AccountsScreen({
   // the request numbers. One flag for the whole list rather than a set of row ids:
   // it is a view mode for the column, and a list where some rows show models and
   // others show counts is not readable as either.
-  const [statsLineShowsModels, setStatsLineShowsModels] = useState(false);
   const [compactRowActions, setCompactRowActions] = useState(false);
   const [accountLayout, setAccountLayout] = useState<AccountListLayout>(() =>
     loadAccountListLayout(),
@@ -3690,7 +2782,6 @@ export function AccountsScreen({
   }, []);
   const accountFilterMenuRef = useRef<HTMLDivElement | null>(null);
   const refreshMenuRef = useRef<HTMLDivElement | null>(null);
-  const modelTestMenuRef = useRef<HTMLDivElement | null>(null);
   const [accountView, setAccountView] = useState<AccountView>("in_pool");
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [groupDialog, setGroupDialog] = useState<{
@@ -3713,12 +2804,12 @@ export function AccountsScreen({
   // Base URL, mappings and the rest in place for the next round.
   const [resetFormAfterCreate, setResetFormAfterCreate] = useState(true);
   const [officialText, setOfficialText] = useState("");
+  const [oauthText, setOAuthText] = useState("[]");
+  const [oauthBatchName, setOAuthBatchName] = useState("");
   const oauthOwner = useMemo(() => new OAuthImportOwner(), []);
-  const [apiProvider, setApiProvider] = useState<ApiAccountProvider | null>(null);
-  const [editApiProvider, setEditApiProvider] = useState("custom");
+  const oauthSnapshot = useSyncExternalStore(oauthOwner.subscribe, oauthOwner.getSnapshot, oauthOwner.getServerSnapshot);
+  const oauthBusy = oauthSnapshot.busy || oauthSnapshot.pending.length > 0;
   const [officialBatchName, setOfficialBatchName] = useState("");
-  const [codexOAuthOpen, setCodexOAuthOpen] = useState(false);
-  const [codexOAuthError, setCodexOAuthError] = useState<string | null>(null);
   const [officialFilePaths, setOfficialFilePaths] = useState<string[]>([]);
   const [filePickerError, setFilePickerError] = useState<string | null>(null);
   const [externalClient, setExternalClient] = useState<ExternalImportClient>("cc-switch");
@@ -3729,6 +2820,7 @@ export function AccountsScreen({
   const [apiKeyDecodeError, setApiKeyDecodeError] = useState<string | null>(null);
   const [apiKeyOcrError, setApiKeyOcrError] = useState<string | null>(null);
   const [apiKeyOcrRecognizing, setApiKeyOcrRecognizing] = useState(false);
+  const apiDraftRevision = useRef(0);
   const apiKeyOcrFileInputRef = useRef<HTMLInputElement | null>(null);
   const [apiBaseUrl, setApiBaseUrl] = useState(() =>
     activePlatform === "grok" ? "https://api.x.ai/v1" : "https://api.example.com/v1",
@@ -3769,29 +2861,6 @@ export function AccountsScreen({
   const [editMaxConcurrency, setEditMaxConcurrency] = useState(
     String(DEFAULT_MAX_CONCURRENCY),
   );
-  const [editRetryCount, setEditRetryCount] = useState("2");
-  const [editRetryIntervalMs, setEditRetryIntervalMs] = useState("200");
-  const [editSemanticErrorThreshold, setEditSemanticErrorThreshold] = useState("10");
-  const [editCooldownEnabled, setEditCooldownEnabled] = useState(false);
-  const [editCooldownSeconds, setEditCooldownSeconds] = useState(
-    String(DEFAULT_ROUTE_CREDENTIAL_COOLDOWN_SECONDS),
-  );
-  const [editErrorStatusEnabled, setEditErrorStatusEnabled] = useState(true);
-  const [editStreamContinueEnabled, setEditStreamContinueEnabled] = useState(false);
-  const [editStreamContinueMax, setEditStreamContinueMax] = useState(
-    String(DEFAULT_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX),
-  );
-  const [editFailoverEnabled, setEditFailoverEnabled] = useState(true);
-  const [editClassRetryLimits, setEditClassRetryLimits] = useState<RetryClassLimitInputs>(
-    emptyRetryClassLimitInputs,
-  );
-  const [editCapacityRetryIntervalMs, setEditCapacityRetryIntervalMs] = useState("0");
-  const [editMaxRetryElapsedSeconds, setEditMaxRetryElapsedSeconds] = useState("0");
-  const [editStreamPreludeWaitMs, setEditStreamPreludeWaitMs] = useState(
-    String(DEFAULT_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS),
-  );
-  const [editStreamSalvageEnabled, setEditStreamSalvageEnabled] = useState(false);
-  const [editFailurePolicyError, setEditFailurePolicyError] = useState<string | null>(null);
   const [editRecoveryMode, setEditRecoveryMode] = useState<RecoveryMode>("off");
   const [editRecoveryTimes, setEditRecoveryTimes] = useState<string[]>([]);
   const [editRecoveryProbeInterval, setEditRecoveryProbeInterval] = useState("30");
@@ -3803,19 +2872,6 @@ export function AccountsScreen({
   const [editApiBaseUrl, setEditApiBaseUrl] = useState("");
   const [editApiBaseUrlAdjustment, setEditApiBaseUrlAdjustment] = useState<CodexBaseUrlAdjustment | null>(null);
   const [editApiInterfaceFormat, setEditApiInterfaceFormat] = useState<InterfaceFormat>("openai");
-  const [editResponsesCustomToolCompat, setEditResponsesCustomToolCompat] = useState(false);
-  const [editForceReasoningContent, setEditForceReasoningContent] = useState(false);
-  const [editResponsesEncryptedContentCleanup, setEditResponsesEncryptedContentCleanup] = useState(false);
-  const [editPlaintextReasoningMode, setEditPlaintextReasoningMode] = useState<ResponsesPlaintextReasoningMode>("auto");
-  const [editCrossResourceStripMode, setEditCrossResourceStripMode] = useState<ResponsesCrossResourceStripMode>("auto");
-  const [editRequestCompressionMode, setEditRequestCompressionMode] = useState<RequestCompressionMode>("auto");
-  const [editContentRejectionCompat, setEditContentRejectionCompat] = useState(false);
-  const [editImageLimitCompat, setEditImageLimitCompat] = useState(false);
-  const [editResponsesEncryptedContentAggressiveStrip, setEditResponsesEncryptedContentAggressiveStrip] = useState(false);
-  const [editInlineRemoteImages, setEditInlineRemoteImages] = useState(false);
-  const [editTurnReminder, setEditTurnReminder] = useState(false);
-  const [editTurnReminderText, setEditTurnReminderText] = useState("");
-  const [editUserAgent, setEditUserAgent] = useState("");
   const [editProxyUrl, setEditProxyUrl] = useState("");
   const [editProxyError, setEditProxyError] = useState<string | null>(null);
   const [editRelayBalance, setEditRelayBalance] = useState<RelayBalanceFormState>(
@@ -3824,19 +2880,45 @@ export function AccountsScreen({
   const [editRelayBalancePanelAccount, setEditRelayBalancePanelAccount] =
     useState<RelayBalancePanelAccount>(emptyRelayBalancePanelAccount);
   const [editRelayBalanceError, setEditRelayBalanceError] = useState<string | null>(null);
-  /// Held apart from `editingCredential` so pressing 立即查询 in the drawer can
-  /// show the fresh reading without re-hydrating (and discarding) unsaved edits.
-  const [editRelayBalanceSnapshot, setEditRelayBalanceSnapshot] =
-    useState<RelayBalanceSnapshot | null>(null);
   const [editApiKeyField, setEditApiKeyField] = useState<AnthropicApiKeyField>("ANTHROPIC_API_KEY");
   const [editSecretJson, setEditSecretJson] = useState("{}");
   const [editConfigJson, setEditConfigJson] = useState("{}");
   const [editModelMappings, setEditModelMappings] = useState<ModelMapping[]>([]);
+  const [editPipeline, setEditPipeline] = useState<PipelineConfig>(() => createDefaultPipeline());
   const [editModelMappingsError, setEditModelMappingsError] = useState<string | null>(null);
   const [editFetchedModels, setEditFetchedModels] = useState<FetchedRouteModel[]>([]);
   const [editFetchModelsError, setEditFetchModelsError] = useState<string | null>(null);
   const [editPreviewJson, setEditPreviewJson] = useState("{}");
-  const [lastRouteAccount, setLastRouteAccount] = useState<string | null>(null);
+  const createProvider = useProviderPicker(providerCatalog.data, createOpen && createMode === "api" ? `create:${activePlatform}` : null, apiBaseUrl);
+  const editProvider = useProviderPicker(providerCatalog.data, editingCredential?.kind === "api" ? editingCredential.id : null,
+    editApiBaseUrl, editingCredential ? accountProvider(editingCredential) : undefined);
+  const editBalanceDirty = !!editingCredential && editingCredential.kind === "api" && (
+    editApiBaseUrl.trim() !== stringFromRecord(parseJsonObject(editingCredential.config_json), "base_url") ||
+    editApiKey.trim() !== stringFromRecord(parseJsonObject(editingCredential.secret_payload_json), "api_key") ||
+    relayBalanceSettingsDirty(editingCredential, editRelayBalance, editRelayBalancePanelAccount, editProvider.active)
+  );
+  // Credentials pasted for one host must not silently follow a new preset,
+  // URL edit or prefix adjustment. Initial drawer hydration is not an edit.
+  function changePanelUrl(url: string, editing: boolean) {
+    if (editing) {
+      if (url.trim() !== editApiBaseUrl.trim()) setEditRelayBalancePanelAccount(emptyRelayBalancePanelAccount);
+      setEditApiBaseUrl(url);
+    } else {
+      if (url.trim() !== apiBaseUrl.trim()) setApiRelayBalancePanelAccount(emptyRelayBalancePanelAccount);
+      setApiBaseUrl(url);
+    }
+  }
+  const editApiProvider = editProvider.selected;
+  const [taskChanges, setTaskChanges] = useState<Record<string, boolean>>({});
+  useEffect(() => setTaskChanges({}), [editingCredential?.id, editApiProvider, editProvider.revision]);
+  // If the local catalog resolves after drawer hydration, recover only the
+  // exact unavailable selection; never overwrite an edit or copy another driver.
+  useEffect(() => {
+    if (!editingCredential || editProvider.active?.id !== editingCredential.provider) return;
+    const stored = relayBalanceFormFromConfig(parseJsonObject(editingCredential.config_json), editProvider.active);
+    setEditRelayBalance(form => form.provider === "unavailable" && form.unavailableId === stored.provider ? stored : form);
+  }, [editingCredential?.id, editProvider.active]);
+
   const [modelTestModels, setModelTestModels] = useState<ModelTestModelMap>(
     () => loadModelTestModels(),
   );
@@ -3844,17 +2926,6 @@ export function AccountsScreen({
     useState<CodexModelTestEndpoint>(() => loadCodexModelTestEndpoint());
   const [modelTestDialogOpen, setModelTestDialogOpen] = useState(false);
   const [modelTestToolCall, setModelTestToolCall] = useState(false);
-  const [routePoolModelsDialogOpen, setRoutePoolModelsDialogOpen] = useState(false);
-  const [baselineModelsDialogOpen, setBaselineModelsDialogOpen] = useState(false);
-  const [proxyOperationError, setProxyOperationError] = useState<{ operation: "start" | "stop"; error: unknown } | null>(null);
-  const [liveLogOpen, setLiveLogOpen] = useState(false);
-  const [liveLogEntries, setLiveLogEntries] = useState<RouteProxyLiveLogEntry[]>([]);
-  const [expandedLiveLogId, setExpandedLiveLogId] = useState<string | null>(null);
-  const [liveLogExportPending, setLiveLogExportPending] = useState(false);
-  const [liveLogExportMessage, setLiveLogExportMessage] = useState<{
-    kind: "ok" | "error";
-    text: string;
-  } | null>(null);
   const [modelTestAccount, setModelTestAccount] = useState<RouteCredential | null>(null);
   const [exportRequest, setExportRequest] = useState<{
     selection_context: RouteCredentialSelectionContext;
@@ -3867,8 +2938,16 @@ export function AccountsScreen({
   const [refreshingRelayBalanceId, setRefreshingRelayBalanceId] = useState<string | null>(null);
   const [relayBalanceMessage, setRelayBalanceMessage] = useState<string | null>(null);
   const [relayBalanceStatusById, setRelayBalanceStatusById] = useState<
-    Record<string, { snapshot: RelayBalanceSnapshot | null; error: string | null }>
+    Record<string, { scope: string; snapshot: RelayBalanceSnapshot | null; error: string | null }>
   >({});
+  // A refresh can outlive the drawer that started it. Both the row and the
+  // drawer read the result by account and driver, never from a shared draft.
+  const editBalanceConfig = editingCredential?.kind === "api" ? parseJsonObject(editingCredential.config_json) : null;
+  const editBalanceStatus = editingCredential && relayBalanceStatusById[editingCredential.id];
+  const editRelayBalanceSnapshot = editBalanceConfig
+    ? (editBalanceStatus?.scope === balanceScope(editBalanceConfig) ? editBalanceStatus.snapshot : null)
+      ?? relayBalanceSnapshotFromConfig(editBalanceConfig)
+    : null;
   const autoQuotaRefreshedPlatform = useRef<string | null>(null);
   const [modelTestOutcome, setModelTestOutcome] = useState<RoutePoolModelTestOutcome | null>(null);
   const [modelTestAutoCloseIn, setModelTestAutoCloseIn] = useState<number | null>(null);
@@ -3886,7 +2965,7 @@ export function AccountsScreen({
   const [cooldownEditCredential, setCooldownEditCredential] = useState<RouteCredential | null>(null);
   const [cooldownEditValue, setCooldownEditValue] = useState("");
   const [cooldownEditError, setCooldownEditError] = useState<string | null>(null);
-  const modelTestStorageKey = modelTestAccount?.id ?? poolModelTestKey(activePlatform);
+  const modelTestStorageKey = modelTestAccount?.id ?? "";
   const routeTestModel = modelTestModels[modelTestStorageKey]?.model ?? "";
   // 备份分组是纯展示的合并视图：底栏用这个哨兵 ID 标记「正在看备份」，账号列表
   // 走 group_ids 多组查询。它永远不会提交给除分页/导出外的任何写接口。
@@ -4007,12 +3086,12 @@ export function AccountsScreen({
 
   useEffect(() => {
     setAccountFilters([]);
+    setAccountSearchText("");
+    setAccountSearchOpen(false);
     setAccountPage(1);
     setAccountView("in_pool");
     setAccountFilterMenuOpen(false);
     setRefreshMenuOpen(false);
-    setModelTestMenuOpen(false);
-    setModelTestMenuCopied(null);
     setCopiedCredentialId(null);
     setBatchStatus("");
     // Source ids are platform-scoped in the preview, so a leftover selection
@@ -4025,7 +3104,7 @@ export function AccountsScreen({
   }, []);
 
   useEffect(() => {
-    if (capabilitiesQuery.isSuccess && !officialImportEnabled && createMode === "official") {
+    if (capabilitiesQuery.isSuccess && !officialImportEnabled && (createMode === "official" || createMode === "oauth")) {
       setCreateMode("api");
     }
   }, [capabilitiesQuery.isSuccess, createMode, officialImportEnabled]);
@@ -4059,20 +3138,6 @@ export function AccountsScreen({
   }, [externalImportPreview]);
 
   useEffect(() => {
-    if (!accountFilterMenuOpen) {
-      return;
-    }
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (target && accountFilterMenuRef.current && !accountFilterMenuRef.current.contains(target)) {
-        setAccountFilterMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [accountFilterMenuOpen]);
-
-  useEffect(() => {
     if (!refreshMenuOpen) {
       return;
     }
@@ -4085,20 +3150,6 @@ export function AccountsScreen({
     document.addEventListener("mousedown", onPointerDown);
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [refreshMenuOpen]);
-
-  useEffect(() => {
-    if (!modelTestMenuOpen) {
-      return;
-    }
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (target && modelTestMenuRef.current && !modelTestMenuRef.current.contains(target)) {
-        setModelTestMenuOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [modelTestMenuOpen]);
 
   useEffect(() => {
     if (!openActionMenuId) {
@@ -4135,8 +3186,6 @@ export function AccountsScreen({
     setKeyboardDragId(null);
     setAccountFilterMenuOpen(false);
     setRefreshMenuOpen(false);
-    setModelTestMenuOpen(false);
-    setModelTestMenuCopied(null);
     setBatchStatus("");
   }, [accountView, selectedGroupId]);
 
@@ -4150,6 +3199,7 @@ export function AccountsScreen({
       accountPage,
       accountPageSize,
       accountFilters,
+      accountKeyword,
       capabilityFilter ?? null,
       effectiveKindFilter,
       accountProviderFilter,
@@ -4161,6 +3211,7 @@ export function AccountsScreen({
           page: accountPage,
           page_size: accountPageSize,
           filters: accountFilters,
+          keyword: accountKeyword || null,
           pool_scope: accountScope,
           // 备份视图：一次查询合并所有遗留组账号；分页/总数由后端 SQL 保证。
           ...(backupViewActive
@@ -4192,9 +3243,19 @@ export function AccountsScreen({
         (!effectiveKindFilter || item.kind === effectiveKindFilter)
         && (!accountProviderFilter || accountProvider(item) === accountProviderFilter),
       );
-      const filtered = accountFilters.length
-        ? sourceMatched.filter((item) => accountFilters.includes(credentialBatchFilterKey(item)))
+      const normalizedKeyword = accountKeyword.toLocaleLowerCase();
+      const keywordMatched = normalizedKeyword
+        ? sourceMatched.filter((item) => [
+            item.display_name,
+            item.email,
+            accountProvider(item),
+            accountProviderLabel(accountProvider(item)),
+            item.batch_name,
+          ].some((value) => value?.toLocaleLowerCase().includes(normalizedKeyword)))
         : sourceMatched;
+      const filtered = accountFilters.length
+        ? keywordMatched.filter((item) => accountFilters.includes(credentialBatchFilterKey(item)))
+        : keywordMatched;
       const start = (accountPage - 1) * accountPageSize;
       return {
         items: filtered.slice(start, start + accountPageSize),
@@ -4221,6 +3282,10 @@ export function AccountsScreen({
     refetchOnMount: "always",
     refetchOnWindowFocus: true,
   });
+
+  useEffect(() => {
+    if (accountSearchOpen) accountSearchRef.current?.focus();
+  }, [accountSearchOpen]);
 
   const allCredentialsQuery = useQuery<RouteCredential[]>({
     queryKey: ["route-credentials-all", activePlatform],
@@ -4270,8 +3335,9 @@ export function AccountsScreen({
   // state change made elsewhere — another tab, a crash, the standalone server —
   // then took up to 15s to show up even though the proxy had only just stopped.
   const stoppedPollsRef = useRef(0);
-  const routeProxyQuery = useQuery({
+  useQuery({
     queryKey: ["route-proxy-status"],
+    enabled: mediaView && !vectorView,
     queryFn: getRouteProxyStatus,
     refetchInterval: (query) => {
       if (query.state.data?.running) {
@@ -4282,10 +3348,6 @@ export function AccountsScreen({
       return routeProxyPollInterval(query.state.data, stoppedPollsRef.current - 1);
     },
   });
-  const routeAccessEnabled = Boolean(routeProxyQuery.data?.route_access_enabled);
-  const routeListenerRunning = Boolean(routeProxyQuery.data?.running);
-  const routeServiceReady = routeAccessEnabled && routeListenerRunning;
-
   useEffect(() => {
     let disposed = false;
     let activityUnsubscribe: Unsubscribe | undefined;
@@ -4372,90 +3434,6 @@ export function AccountsScreen({
     };
   }, [activePlatform, queryClient]);
 
-  // Live request log: seed recent history + tail live events while the modal is
-  // open for the active platform. Subscribing bumps a backend viewer count so
-  // the proxy only pushes events while someone is watching.
-  useEffect(() => {
-    if (!liveLogOpen) {
-      return;
-    }
-    let disposed = false;
-    let liveUnsubscribe: Unsubscribe | undefined;
-    setLiveLogEntries([]);
-    setExpandedLiveLogId(null);
-    const transport = getTransport();
-
-    void subscribeRouteProxyLiveLog(activePlatform)
-      .then((history) => {
-        if (!disposed) {
-          setLiveLogEntries(history.slice(-LIVE_LOG_MAX_ENTRIES));
-        }
-      })
-      .catch(() => undefined);
-
-    void transport
-      .subscribe<RouteProxyLiveLogEntry>("route-proxy-live-log", (event) => {
-        if (event.platform !== activePlatform) {
-          return;
-        }
-        setLiveLogEntries((current) => {
-          if (current.some((entry) => entry.id === event.id)) {
-            return current;
-          }
-          const next = [...current, event];
-          return next.length > LIVE_LOG_MAX_ENTRIES
-            ? next.slice(next.length - LIVE_LOG_MAX_ENTRIES)
-            : next;
-        });
-      })
-      .then((unsubscribe) => {
-        if (disposed) {
-          releaseSubscription(unsubscribe);
-        } else {
-          liveUnsubscribe = unsubscribe;
-        }
-      })
-      .catch(() => undefined);
-
-    return () => {
-      disposed = true;
-      if (liveUnsubscribe) releaseSubscription(liveUnsubscribe);
-      void unsubscribeRouteProxyLiveLog().catch(() => undefined);
-    };
-  }, [liveLogOpen, activePlatform]);
-
-  /**
-   * 导出排错数据：实时日志 + 环境与设置摘要 + 账号概况，后端压缩后落盘。
-   *
-   * 后端自己组装数据，所以这里不传任何内容——1000 条日志压缩前约 146MB，
-   * 不该为了导出先过一次 IPC。取消不算失败，但也要说一句：点了按钮毫无反应
-   * 和「导出成功」看起来是一样的。
-   */
-  async function handleExportDiagnostics() {
-    setLiveLogExportPending(true);
-    setLiveLogExportMessage(null);
-    try {
-      const result = await saveRouteProxyDiagnosticsExport();
-      if (result.cancelled) {
-        setLiveLogExportMessage({ kind: "ok", text: "已取消导出。" });
-      } else {
-        setLiveLogExportMessage({
-          kind: "ok",
-          text: `已导出 ${result.entries} 条日志（${formatByteSize(result.byte_size)}）${
-            result.file_name ? `：${result.file_name}` : ""
-          }`,
-        });
-      }
-    } catch (error) {
-      setLiveLogExportMessage({
-        kind: "error",
-        text: formatApiError(error, "导出排错数据失败"),
-      });
-    } finally {
-      setLiveLogExportPending(false);
-    }
-  }
-
   useEffect(() => {
     setSelectedAccountIds(new Set());
     setRoutePoolFeedback(null);
@@ -4467,22 +3445,32 @@ export function AccountsScreen({
     }
   }, [activeRoutePoolQuery.data, activePlatform]);
 
+  const clearApiCredentials = useCallback(() => {
+    apiDraftRevision.current++;
+    setApiKey("");
+    setApiKeyDecodeError(null);
+    setApiKeyOcrError(null);
+    setApiKeyOcrRecognizing(false);
+    setApiFetchedModels([]);
+    setApiFetchModelsError(null);
+    setApiPreviewJson("");
+    setApiRelayBalance(emptyRelayBalanceForm);
+    setApiRelayBalancePanelAccount(emptyRelayBalancePanelAccount);
+  }, []);
+
   // Every field the 新增账号 dialog owns, back to what a fresh open would show.
   // Also used after a successful save, so anything added to that form belongs
   // here — a field left out is one that survives into the next account.
   const resetCreateForm = useCallback(() => {
     const nextInterfaceFormat = defaultInterfaceFormat(activePlatform, capabilityFilter);
     setOfficialText("");
-    setApiProvider(null);
+    setOAuthText("[]");
+    setOAuthBatchName("");
     setOfficialBatchName("");
-    setCodexOAuthOpen(false);
-    setCodexOAuthError(null);
     setOfficialFilePaths([]);
     setFilePickerError(null);
     setApiName("");
-    setApiKey("");
-    setApiKeyDecodeError(null);
-    setApiKeyOcrError(null);
+    clearApiCredentials();
     setApiInterfaceFormat(nextInterfaceFormat);
     setApiResponsesCustomToolCompat(false);
     setApiForceReasoningContent(false);
@@ -4498,18 +3486,11 @@ export function AccountsScreen({
     setApiKeyField(defaultAnthropicApiKeyFieldForCreate(activePlatform));
     setApiMappings(defaultModelMappings(activePlatform, capabilityFilter));
     setApiMappingsError(null);
-    setApiFetchedModels([]);
-    setApiFetchModelsError(null);
-    setApiPreviewJson("");
-    setApiRelayBalance(emptyRelayBalanceForm);
-    setApiRelayBalancePanelAccount(emptyRelayBalancePanelAccount);
-  }, [activePlatform, capabilityFilter]);
+  }, [activePlatform, capabilityFilter, clearApiCredentials]);
 
   useEffect(() => {
     resetCreateForm();
-    // Not part of the form: the test panel is shared with the pool toolbar, and
-    // an outcome from the platform the user just left would be misread as this
-    // platform's.
+    // 测试结果属于原平台，切换后不能继续展示。
     setModelTestOutcome(null);
   }, [activePlatform, resetCreateForm]);
 
@@ -4528,54 +3509,23 @@ export function AccountsScreen({
     const secret = parseJsonObject(editingCredential.secret_payload_json);
     const config = parseJsonObject(editingCredential.config_json);
     const recovery = recoveryRuleFromConfig(config);
-    const failurePolicy = failurePolicyFromConfig(config);
+    const pipeline = resolvePipeline(editingCredential.config_json, stringFromRecord(config, "base_url"));
+    setEditPipeline(pipeline);
     setEditRecoveryMode(recovery.mode);
     setEditRecoveryTimes(recovery.times.length ? recovery.times : ["00:00"]);
     setEditRecoveryProbeInterval(String(recovery.probe_interval_minutes ?? 30));
-    setEditRetryCount(String(failurePolicy.retry_count));
-    setEditRetryIntervalMs(String(failurePolicy.retry_interval_ms));
-    setEditSemanticErrorThreshold(String(failurePolicy.semantic_error_threshold));
-    setEditCooldownEnabled(failurePolicy.cooldown_enabled);
-    setEditCooldownSeconds(String(failurePolicy.cooldown_seconds));
-    setEditErrorStatusEnabled(failurePolicy.error_status_enabled);
-    setEditStreamContinueEnabled(failurePolicy.stream_continue_enabled);
-    setEditStreamContinueMax(String(failurePolicy.stream_continue_max));
-    setEditFailoverEnabled(failurePolicy.failover_enabled);
-    setEditClassRetryLimits(retryClassLimitInputs(failurePolicy.retry_class_limits));
-    setEditCapacityRetryIntervalMs(String(failurePolicy.capacity_retry_interval_ms));
-    setEditMaxRetryElapsedSeconds(String(failurePolicy.max_retry_elapsed_seconds));
-    setEditStreamPreludeWaitMs(String(failurePolicy.stream_prelude_wait_ms));
-    setEditStreamSalvageEnabled(failurePolicy.stream_salvage_enabled);
-    setEditFailurePolicyError(null);
     setEditSecretJson(parseJsonPreview(editingCredential.secret_payload_json, editingCredential.secret_payload_json));
     setEditConfigJson(parseJsonPreview(editingCredential.config_json, editingCredential.config_json));
-    setEditUserAgent(readUserAgentFromConfig(config));
     setEditProxyUrl(readProxyUrlFromConfig(config));
     setEditProxyError(null);
     if (editingCredential.kind === "api") {
       const interfaceFormat = interfaceFormatFromConfig(config);
-      setEditApiProvider(accountProvider(editingCredential));
       setEditApiKey(stringFromRecord(secret, "api_key"));
       setEditApiBaseUrl(stringFromRecord(config, "base_url"));
       setEditApiInterfaceFormat(interfaceFormat);
       setEditApiKeyField(anthropicApiKeyFieldFromConfig(config, "ANTHROPIC_API_KEY"));
-      setEditResponsesCustomToolCompat(responsesCustomToolCompatFromConfig(config));
-      setEditForceReasoningContent(forceReasoningContentFromConfig(config));
-      setEditPlaintextReasoningMode(plaintextReasoningModeFromConfig(config));
-      setEditCrossResourceStripMode(crossResourceStripModeFromConfig(config));
-      setEditRequestCompressionMode(requestCompressionModeFromConfig(config));
-      setEditContentRejectionCompat(contentRejectionCompatFromConfig(config));
-      setEditImageLimitCompat(imageLimitCompatFromConfig(config));
-      setEditResponsesEncryptedContentCleanup(config.responses_encrypted_content_cleanup === true);
-      setEditResponsesEncryptedContentAggressiveStrip(
-        config.responses_encrypted_content_aggressive_strip === true,
-      );
-      setEditInlineRemoteImages(inlineRemoteImagesFromConfig(config));
-      setEditTurnReminder(turnReminderFromConfig(config));
-      setEditTurnReminderText(turnReminderTextFromConfig(config));
-      setEditRelayBalance(relayBalanceFormFromConfig(config));
+      setEditRelayBalance(relayBalanceFormFromConfig(config, providerCatalog.data?.providers.find(p => p.id === editingCredential.provider)));
       setEditRelayBalancePanelAccount(relayBalancePanelAccountFromSecret(secret));
-      setEditRelayBalanceSnapshot(relayBalanceSnapshotFromConfig(config));
       setEditApiKeyDecodeError(null);
       setEditApiKeyOcrError(null);
     } else {
@@ -4583,23 +3533,8 @@ export function AccountsScreen({
       setEditApiBaseUrl("");
       setEditApiInterfaceFormat("openai");
       setEditApiKeyField("ANTHROPIC_API_KEY");
-      setEditResponsesCustomToolCompat(false);
-      setEditForceReasoningContent(false);
-      setEditPlaintextReasoningMode("auto");
-      setEditCrossResourceStripMode("auto");
-      setEditRequestCompressionMode("auto");
-      setEditContentRejectionCompat(false);
-      setEditImageLimitCompat(false);
-      setEditResponsesEncryptedContentCleanup(false);
-      setEditResponsesEncryptedContentAggressiveStrip(false);
-      setEditInlineRemoteImages(false);
-      // Reset here too, or a value read from the previously edited API account
-      // bleeds into an official one that has no such setting.
-      setEditTurnReminder(false);
-      setEditTurnReminderText("");
       setEditRelayBalance(emptyRelayBalanceForm);
       setEditRelayBalancePanelAccount(emptyRelayBalancePanelAccount);
-      setEditRelayBalanceSnapshot(null);
       setEditApiKeyDecodeError(null);
       setEditApiKeyOcrError(null);
     }
@@ -4619,40 +3554,8 @@ export function AccountsScreen({
   const accountPageData = credentialsQuery.data;
   const credentials = accountPageData?.items ?? [];
   const cooldownNow = useCooldownCountdown(credentials);
-  const modelTestCredentials = allCredentialsQuery.data ?? credentials;
-  const poolModelMappingTargets = useMemo(() => {
-    const targetsByAlias = new Map<string, Set<string>>();
-    for (const credential of modelTestCredentials) {
-      if (credential.archived_at || !draftPoolIds.has(credential.id)) {
-        continue;
-      }
-      const mappings = expandDisplayModelMappings(
-        activePlatform,
-        parseModelMappingsFromConfig(credential.config_json),
-      );
-      for (const mapping of mappings) {
-        const alias = mapping.alias.trim().toLowerCase();
-        const target = mapping.target.trim();
-        if (!alias || !target) {
-          continue;
-        }
-        const targets = targetsByAlias.get(alias) ?? new Set<string>();
-        targets.add(target);
-        targetsByAlias.set(alias, targets);
-      }
-    }
-    return new Map(
-      Array.from(targetsByAlias.entries()).map(([alias, targets]) => [alias, Array.from(targets)]),
-    );
-  }, [activePlatform, draftPoolIds, modelTestCredentials]);
-  const hasEligiblePoolModelTestCredential = modelTestCredentials.some(
-    (credential) =>
-      !credential.archived_at &&
-      draftPoolIds.has(credential.id) &&
-      credentialKindAllowed(modelTestRule, credential.kind),
-  );
   const modelTestModelOptions = useMemo(() => {
-    // 单账号：仅本账号映射别名 + 平台基线；算力池：合并所有在池账号的映射别名 + 平台基线。
+    // 账号行测试只提供当前账号映射别名和平台基线。
     const seen = new Map<string, string>();
     const addAlias = (alias: string) => {
       const trimmed = alias.trim();
@@ -4676,17 +3579,7 @@ export function AccountsScreen({
       }
     };
 
-    if (modelTestAccount) {
-      collectFrom(modelTestAccount);
-    } else {
-      for (const credential of modelTestCredentials) {
-        if (credential.archived_at || !draftPoolIds.has(credential.id)) {
-          continue;
-        }
-        collectFrom(credential);
-      }
-    }
-
+    if (modelTestAccount) collectFrom(modelTestAccount);
     const configuredBaselineModels =
       activePlatform === "codex" ? routePoolQuery.data?.baseline_models : undefined;
     for (const baseline of baselineModelsForPlatform(activePlatform, configuredBaselineModels)) {
@@ -4694,7 +3587,7 @@ export function AccountsScreen({
     }
 
     return Array.from(seen.values());
-  }, [activePlatform, draftPoolIds, modelTestAccount, modelTestCredentials, routePoolQuery.data?.baseline_models]);
+  }, [activePlatform, modelTestAccount, routePoolQuery.data?.baseline_models]);
   const accountFilterOptions = useMemo(
     () => (accountPageData?.filter_options ?? []).map((option) => option.key),
     [accountPageData?.filter_options],
@@ -4708,17 +3601,12 @@ export function AccountsScreen({
     if (editingCredential?.kind !== "api") {
       return editPreviewJson;
     }
-    return apiPreviewJsonWithFields(
+    return apiPreviewJsonFromPayloads(
       activePlatform,
-      editSecretJson.trim() || "{}",
-      editApiKey,
-      editConfigJson.trim() || "{}",
-      editApiBaseUrl,
-      editApiInterfaceFormat,
-      editModelMappings,
-      editApiKeyField,
-      editResponsesCustomToolCompat,
-      editUserAgent,
+      apiSecretJsonWithKey(editSecretJson, editApiKey),
+      JSON.stringify(apiConfigWithFields(
+        editConfigJson, editApiBaseUrl, editApiInterfaceFormat, editModelMappings, editApiKeyField,
+      )),
     );
   }, [
     activePlatform,
@@ -4729,9 +3617,7 @@ export function AccountsScreen({
     editConfigJson,
     editModelMappings,
     editPreviewJson,
-    editResponsesCustomToolCompat,
     editSecretJson,
-    editUserAgent,
     editingCredential?.kind,
   ]);
 
@@ -4739,6 +3625,8 @@ export function AccountsScreen({
     const accountPageQueryPrefix = ["route-credential-page", activePlatform] as const;
     const allCredentialsQueryKey = ["route-credentials-all", activePlatform] as const;
     await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["plugin-account-usage"] }),
+      queryClient.invalidateQueries({ queryKey: ["account-provider-catalog"] }),
       queryClient.invalidateQueries({
         queryKey: accountPageQueryPrefix,
         refetchType: "active",
@@ -4784,15 +3672,16 @@ export function AccountsScreen({
     if (!providerFilterFocus || consumedProviderFilterNonceRef.current === providerFilterFocus.nonce) {
       return;
     }
-    consumedProviderFilterNonceRef.current = providerFilterFocus.nonce;
     const entry = accountSourceFilters.find((item) => item.provider === providerFilterFocus.provider);
+    if (!entry && providerCatalog.isPending) return;
+    consumedProviderFilterNonceRef.current = providerFilterFocus.nonce;
     if (entry) {
       setAccountKindFilter(entry.kind ?? "");
       setAccountProviderFilter(entry.provider ?? "");
       setAccountPage(1);
     }
     onProviderFilterFocusConsumed?.(providerFilterFocus.nonce);
-  }, [onProviderFilterFocusConsumed, providerFilterFocus]);
+  }, [accountSourceFilters, onProviderFilterFocusConsumed, providerCatalog.isPending, providerFilterFocus]);
 
   const mergeCredentialsIntoCache = (imported: RouteCredential[]) => {
     if (!imported.length) {
@@ -4916,15 +3805,17 @@ export function AccountsScreen({
   };
 
   const apiFetchModelsMutation = useMutation({
-    mutationFn: (request: RouteModelsFetchRequest) => fetchRouteModels(request),
+    mutationFn: ({ request }: { request: RouteModelsFetchRequest; revision: number }) => fetchRouteModels(request),
     onMutate: () => {
       setApiFetchModelsError(null);
     },
-    onSuccess: (models) => {
+    onSuccess: (models, { revision }) => {
+      if (revision !== apiDraftRevision.current) return;
       setApiFetchedModels(models);
       setApiFetchModelsError(null);
     },
-    onError: (error) => {
+    onError: (error, { revision }) => {
+      if (revision !== apiDraftRevision.current) return;
       setApiFetchModelsError(formatApiError(error, "获取模型列表失败。"));
     },
   });
@@ -4983,12 +3874,12 @@ export function AccountsScreen({
     await invalidateAccountData();
   }
 
-  async function handleCodexOAuthImported(account: ImportedCodexAccount) {
-    setCodexOAuthOpen(false);
+  const cancelCreate = () => {
     setCreateOpen(false);
-    if (resetFormAfterCreate) resetCreateForm();
-    await finishCreatedAccounts([account.id]);
-  }
+    // 保留协议、可逆 URL 调整和待审的 OAuth 列表，不把 API 凭证带入下次新增。
+    clearApiCredentials();
+    apiFetchModelsMutation.reset();
+  };
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -5006,14 +3897,21 @@ export function AccountsScreen({
         return { imported: outcome.imported, failed: [], external: outcome };
       }
 
+      if (createMode === "oauth") {
+        if (!officialImportEnabled) throw new Error(officialImportReason);
+        if (oauthBusy) throw new Error("请先完成授权并追加凭证，再统一保存。");
+        try {
+          const entries: unknown = JSON.parse(oauthText);
+          if (!Array.isArray(entries) || entries.length === 0 || entries.some((item) => !item || typeof item !== "object" || Array.isArray(item))) throw new Error();
+        } catch { throw new Error("OAuth 凭证列表必须是非空 JSON 对象数组。"); }
+        return importOfficialRouteCredentialsFromText({ text: oauthText, batch_name: oauthBatchName.trim() || null });
+      }
+
       if (createMode === "official") {
         if (!officialImportEnabled) {
           throw new Error(officialImportReason);
         }
-        const batchName = officialBatchName.trim();
-        if (!batchName) {
-          throw new Error("批量名称不能为空");
-        }
+        const batchName = officialBatchName.trim() || null;
         if (officialFilePaths.length > 0) {
           return importOfficialRouteCredentialsFromFiles({
             file_paths: officialFilePaths,
@@ -5059,6 +3957,13 @@ export function AccountsScreen({
         normalizedMappings.mappings,
         setApiInterfaceFormat,
       );
+      const balanceError = relayBalanceFormError(apiRelayBalance);
+      if (balanceError) {
+        setCreateTab("advanced");
+        throw new Error(balanceError);
+      }
+      const reviewed = await createProvider.forCreate(apiRelayBalance);
+      const apiProvider = reviewed?.provider ?? createProvider.selected;
       const batch =
         apiKeys.length > 1
           ? await createBatch({
@@ -5105,7 +4010,7 @@ export function AccountsScreen({
           } : {}),
           user_agent: apiUserAgent.trim() || null,
           relay_balance_provider:
-            apiRelayBalance.provider === "none" || apiRelayBalance.provider === "custom"
+            !isBuiltinDriver(apiRelayBalance.provider) || apiRelayBalance.provider === "custom" || reviewed?.changes.some(f => f.driver)
               ? null
               : apiRelayBalance.provider,
           ...(panelAccount.accessToken
@@ -5115,11 +4020,10 @@ export function AccountsScreen({
             ? { relay_balance_access_token_user_id: panelAccount.userId }
             : {}),
         };
-        imported.push(
-          await createApiRouteCredential(
-            selectedApiKeyField ? { ...input, api_key_field: selectedApiKeyField } : input,
-          ),
-        );
+        const payload = selectedApiKeyField ? { ...input, api_key_field: selectedApiKeyField } : input;
+        imported.push(reviewed
+          ? await createApiRouteCredential(payload, structuredClone(reviewed))
+          : await createApiRouteCredential(payload));
       }
       return { imported, failed: [] };
     },
@@ -5312,7 +4216,6 @@ export function AccountsScreen({
     },
     onSuccess: (outcome) => {
       setModelTestOutcome(outcome);
-      setLastRouteAccount(outcome.selected_account_name);
       queryClient.setQueryData(
         ["route-pool", activePlatform],
         {
@@ -5376,18 +4279,20 @@ export function AccountsScreen({
         mergeCredentialsIntoCache(credentials);
       }
       await invalidateAccountData();
-      const updated = outcomes.filter((item) => item.updated).length;
+      const updated = outcomes.filter((item) => item.updated && item.source !== "none" && item.source !== "error").length;
       const failed = outcomes.filter((item) => item.source === 'error').length;
       const codexSource = outcomes.find(
         (item) => item.updated && item.source === "codex.default_wham_usage",
       )?.source;
-      if (codexSource) {
+      if (codexSource && outcomes.length === 1) {
         setQuotaRefreshMessage(`已更新额度（${codexSource}）`);
         return;
       }
       const parts = [`官方账号 ${outcomes.length} 个`];
       if (updated) parts.push(`更新 ${updated}`);
       if (failed) parts.push(`失败 ${failed}`);
+      const unavailable = outcomes.filter((item) => item.source === "none").length;
+      if (unavailable) parts.push(`暂无额度数据 ${unavailable}`);
       setQuotaRefreshMessage(parts.join(" · "));
     },
     onError: (error) => {
@@ -5424,32 +4329,31 @@ export function AccountsScreen({
   const relayBalanceMutation = useMutation({
     mutationFn: (id: string) => refreshRouteCredentialRelayBalance(id),
     onMutate: (id) => {
+      const row = credentials.find(c => c.id === id) ?? editingCredential;
+      const scope = balanceScope(parseJsonObject(row?.config_json ?? "{}"));
       setRefreshingRelayBalanceId(id);
       setRelayBalanceMessage(null);
       setRelayBalanceStatusById((current) => ({
         ...current,
-        [id]: { snapshot: current[id]?.snapshot ?? null, error: null },
+        [id]: { scope, snapshot: current[id]?.scope === scope ? current[id].snapshot : null, error: null },
       }));
     },
     onSuccess: async (outcome) => {
       mergeCredentialsIntoCache([outcome.credential]);
-      await invalidateAccountData();
       const snapshot = relayBalanceSnapshotFromConfig(
         parseJsonObject(outcome.credential.config_json),
       );
       setRelayBalanceStatusById((current) => ({
         ...current,
-        [outcome.credential.id]: { snapshot, error: outcome.message ?? null },
+        [outcome.credential.id]: { scope: balanceScope(parseJsonObject(outcome.credential.config_json)), snapshot, error: outcome.message ?? null },
       }));
-      setEditRelayBalanceSnapshot((current) =>
-        editingCredential?.id === outcome.credential.id ? snapshot : current,
-      );
+      await invalidateAccountData();
     },
     onError: (error, id) => {
       const message = formatApiError(error, "查询余额失败");
       setRelayBalanceStatusById((current) => ({
         ...current,
-        [id]: { snapshot: current[id]?.snapshot ?? null, error: message },
+        [id]: { scope: current[id]?.scope ?? "", snapshot: current[id]?.snapshot ?? null, error: message },
       }));
     },
     onSettled: () => {
@@ -5479,10 +4383,11 @@ export function AccountsScreen({
           const id = outcome.credential.id;
           if (!id) continue;
           next[id] = {
+            scope: balanceScope(parseJsonObject(outcome.credential.config_json)),
             snapshot: relayBalanceSnapshotFromConfig(
               parseJsonObject(outcome.credential.config_json),
             ),
-            error: outcome.source === "error" ? outcome.message ?? "查询余额失败" : null,
+            error: outcome.source === "skipped" ? null : outcome.message ?? (outcome.source === "error" ? "查询余额失败" : null),
           };
         }
         return next;
@@ -5492,7 +4397,7 @@ export function AccountsScreen({
         return;
       }
       const updated = outcomes.filter((item) => item.updated).length;
-      const failed = outcomes.filter((item) => item.source === "error").length;
+      const failed = outcomes.filter(item => item.source !== "skipped" && (item.source === "error" || !!item.message)).length;
       const parts = [`中转站账号 ${outcomes.length} 个`];
       if (updated) parts.push(`更新 ${updated}`);
       if (failed) parts.push(`失败 ${failed}`);
@@ -5506,74 +4411,6 @@ export function AccountsScreen({
     },
   });
 
-  const refreshSharedServiceStatus = () => Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["web-server-status"] }),
-    queryClient.invalidateQueries({ queryKey: ["tailscale-funnel-status"] }),
-    queryClient.invalidateQueries({ queryKey: ["route-proxy-https-status"] }),
-  ]);
-  const startProxyMutation = useMutation({
-    mutationFn: startRouteProxy,
-    onMutate: () => setProxyOperationError(null),
-    onSuccess: async (status) => {
-      queryClient.setQueryData(["route-proxy-status"], status);
-      await refreshSharedServiceStatus();
-    },
-    onError: (error) => {
-      setProxyOperationError({ operation: "start", error });
-      void routeProxyQuery.refetch();
-    },
-  });
-  const stopProxyMutation = useMutation({
-    mutationFn: stopRouteProxy,
-    onMutate: () => setProxyOperationError(null),
-    onSuccess: async (status) => {
-      queryClient.setQueryData(["route-proxy-status"], status);
-      await refreshSharedServiceStatus();
-    },
-    onError: (error) => {
-      setProxyOperationError({ operation: "stop", error });
-      void routeProxyQuery.refetch();
-    },
-  });
-  // Pool-wide client behavior switches. Claude Code reads these from its own
-  // settings file, which the whole pool shares, so they cannot be per-account.
-  const settingsQuery = useQuery({ queryKey: ["settings"], queryFn: getSettings });
-  /** `null` until the user picks, so the dialog defaults to the native client. */
-  const saveBaselineModelsMutation = useMutation({
-    mutationFn: (models: string[]) =>
-      setRoutePoolBaselineModels({ platform: "codex", models }),
-    onSuccess: (state) => {
-      queryClient.setQueryData(["route-pool", "codex", "active"], state);
-      void queryClient.invalidateQueries({ queryKey: ["route-pool", "codex"] });
-      void queryClient.invalidateQueries({ queryKey: ["route-credential-page", "codex"] });
-      void queryClient.invalidateQueries({ queryKey: ["route-config-stale"] });
-      setBaselineModelsDialogOpen(false);
-    },
-  });
-  // Config is written on demand, so mapping and client-config edits sit unapplied
-  // until the user asks for a write. The backend answers this by rendering through
-  // the real adapter and diffing against disk, so the hint cannot drift from what
-  // a write would actually produce.
-  const configWriteStaleQuery = useQuery({
-    queryKey: [
-      "route-config-stale",
-      activePlatform,
-      routeProxyQuery.data?.base_url ?? null,
-      // Any pool or account edit changes the rendered bytes, so refetch when the
-      // account list version changes rather than hand-listing every mutation.
-      allCredentialsQuery.dataUpdatedAt,
-      settingsQuery.data?.claude_client_config_json ?? null,
-    ],
-    queryFn: () =>
-      routeConfigWriteIsStale(
-        routeProxyQuery.data?.base_url ?? null,
-        activePlatform,
-        null,
-      ),
-    enabled: routeServiceReady && configWriteEnabled,
-    staleTime: 0,
-  });
-  const configWriteStale = !mediaView && configWriteStaleQuery.data === true;
   const updateMutation = useMutation({
     mutationFn: async () => {
       if (!editingCredential) {
@@ -5611,101 +4448,11 @@ export function AccountsScreen({
         throw new Error(proxyError);
       }
       setEditProxyError(null);
-      const retryCount = Number(editRetryCount);
-      const retryIntervalMs = Number(editRetryIntervalMs);
-      const semanticErrorThreshold = Number(editSemanticErrorThreshold);
-      const cooldownSeconds = Number(editCooldownSeconds);
-      const streamContinueMax = Number(editStreamContinueMax);
-      const capacityRetryIntervalMs = Number(editCapacityRetryIntervalMs);
-      const maxRetryElapsedSeconds = Number(editMaxRetryElapsedSeconds);
-      const streamPreludeWaitMs = Number(editStreamPreludeWaitMs);
-      let failurePolicyError: string | null = null;
-      if (!Number.isInteger(retryCount) || retryCount < 0 || retryCount > 10) {
-        failurePolicyError = "额外重试次数必须是 0-10 的整数";
-      } else if (
-        !Number.isInteger(retryIntervalMs) ||
-        retryIntervalMs < 0 ||
-        retryIntervalMs > 60_000
-      ) {
-        failurePolicyError = "重试间隔必须是 0-60000 毫秒的整数";
-      } else if (
-        !Number.isInteger(semanticErrorThreshold) ||
-        semanticErrorThreshold < 1 ||
-        semanticErrorThreshold > 1_000
-      ) {
-        failurePolicyError = "异常触发次数必须是 1-1000 的整数";
-      } else if (
-        !Number.isInteger(cooldownSeconds) ||
-        cooldownSeconds < 1 ||
-        cooldownSeconds > MAX_ROUTE_CREDENTIAL_COOLDOWN_SECONDS
-      ) {
-        failurePolicyError = `失败冷却需在 1 到 ${MAX_ROUTE_CREDENTIAL_COOLDOWN_SECONDS} 秒之间。`;
-      } else if (
-        !Number.isInteger(streamContinueMax) ||
-        streamContinueMax < 0 ||
-        streamContinueMax > MAX_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX
-      ) {
-        failurePolicyError = `最多续写轮次必须是 0-${MAX_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX} 的整数`;
-      } else if (
-        !Number.isInteger(capacityRetryIntervalMs) ||
-        capacityRetryIntervalMs < 0 ||
-        capacityRetryIntervalMs > MAX_ROUTE_CREDENTIAL_CAPACITY_RETRY_INTERVAL_MS
-      ) {
-        failurePolicyError = `容量类重试间隔必须是 0-${MAX_ROUTE_CREDENTIAL_CAPACITY_RETRY_INTERVAL_MS} 毫秒的整数`;
-      } else if (
-        !Number.isInteger(maxRetryElapsedSeconds) ||
-        maxRetryElapsedSeconds < 0 ||
-        maxRetryElapsedSeconds > MAX_ROUTE_CREDENTIAL_MAX_RETRY_ELAPSED_SECONDS
-      ) {
-        failurePolicyError = `重试总时长上限必须是 0-${MAX_ROUTE_CREDENTIAL_MAX_RETRY_ELAPSED_SECONDS} 秒的整数`;
-      } else if (
-        !Number.isInteger(streamPreludeWaitMs) ||
-        streamPreludeWaitMs < 0 ||
-        streamPreludeWaitMs > MAX_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS
-      ) {
-        failurePolicyError = `建流等待窗口必须是 0-${MAX_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS} 毫秒的整数`;
-      }
-      const retryClassLimits: RouteRetryClassLimits = { ...EMPTY_RETRY_CLASS_LIMITS };
-      if (!failurePolicyError) {
-        for (const row of RETRY_CLASS_ROWS) {
-          const raw = editClassRetryLimits[row.key].trim();
-          if (raw === "") {
-            continue;
-          }
-          const value = Number(raw);
-          if (
-            !Number.isInteger(value) ||
-            value < 0 ||
-            value > MAX_ROUTE_CREDENTIAL_CLASS_RETRY_COUNT
-          ) {
-            failurePolicyError = `「${row.label}」的额外重试次数必须是 0-${MAX_ROUTE_CREDENTIAL_CLASS_RETRY_COUNT} 的整数，留空表示跟随通用`;
-            break;
-          }
-          retryClassLimits[row.key] = value;
-        }
-      }
+      const failurePolicyError = recoveryValidationError(editPipeline);
       if (failurePolicyError) {
-        setEditFailurePolicyError(failurePolicyError);
-        setEditTab("failure");
+        setEditTab("requestProcessing");
         throw new Error(failurePolicyError);
       }
-      const failurePolicy: RouteCredentialFailurePolicy = {
-        retry_count: retryCount,
-        retry_interval_ms: retryIntervalMs,
-        semantic_error_threshold: semanticErrorThreshold,
-        cooldown_enabled: editCooldownEnabled,
-        cooldown_seconds: cooldownSeconds,
-        error_status_enabled: editErrorStatusEnabled,
-        stream_continue_enabled: editStreamContinueEnabled,
-        stream_continue_max: streamContinueMax,
-        failover_enabled: editFailoverEnabled,
-        retry_class_limits: retryClassLimits,
-        capacity_retry_interval_ms: capacityRetryIntervalMs,
-        max_retry_elapsed_seconds: maxRetryElapsedSeconds,
-        stream_prelude_wait_ms: streamPreludeWaitMs,
-        stream_salvage_enabled: editStreamSalvageEnabled,
-      };
-      setEditFailurePolicyError(null);
       setEditModelMappingsError(null);
       const relayBalanceError =
         editingCredential.kind === "api" ? relayBalanceFormError(editRelayBalance) : null;
@@ -5728,45 +4475,11 @@ export function AccountsScreen({
               setEditApiInterfaceFormat,
             )
           : editApiInterfaceFormat;
-      const baseConfig =
-        editingCredential.kind === "api"
-          ? parseJsonObject(
-              apiConfigJsonWithFields(
-                editConfigJson.trim() || "{}",
-                editApiBaseUrl,
-                editInterfaceFormat,
-                normalizedMappings.mappings,
-                editApiKeyField,
-                editResponsesCustomToolCompat,
-                editUserAgent,
-                editInlineRemoteImages,
-                editTurnReminder,
-                editTurnReminderText,
-                editResponsesEncryptedContentCleanup,
-                editResponsesEncryptedContentAggressiveStrip,
-                editForceReasoningContent,
-                editPlaintextReasoningMode,
-                editCrossResourceStripMode,
-                editRequestCompressionMode,
-                editContentRejectionCompat,
-                editImageLimitCompat,
-              ),
-            )
-          : writeUserAgentToConfig(
-              writeModelMappingsToConfig(
-                parseJsonObject(editConfigJson.trim() || "{}"),
-                normalizedMappings.mappings,
-              ),
-              editUserAgent,
-            );
-      if (mediaView && editingCredential.kind === "api") {
-        // Settings hidden in this modality must not be silently changed by its form.
-        const previous = parseJsonObject(editConfigJson.trim() || "{}");
-        for (const key of ["request_brotli_compression", "content_rejection_compat", "force_reasoning_content", "responses_custom_tool_compat", "responses_plaintext_reasoning_compat", "responses_cross_resource_strip", "responses_encrypted_content_cleanup", "responses_encrypted_content_aggressive_strip", "inline_remote_images", "image_limit_compat", "turn_reminder", "turn_reminder_text"]) {
-          if (Object.prototype.hasOwnProperty.call(previous, key)) baseConfig[key] = previous[key];
-          else delete baseConfig[key];
-        }
-      }
+      const baseConfig = editingCredential.kind === "api"
+        ? apiConfigWithFields(
+            editConfigJson, editApiBaseUrl, editInterfaceFormat, normalizedMappings.mappings, editApiKeyField,
+          )
+        : writeModelMappingsToConfig(parseJsonObject(editConfigJson), normalizedMappings.mappings);
       const configWithProxy = writeProxyUrlToConfig(baseConfig, editProxyUrl);
       const configWithFetchedModels =
         editingCredential.kind === "api"
@@ -5778,18 +4491,17 @@ export function AccountsScreen({
               configWithFetchedModels,
               editRelayBalance,
               editRelayBalanceSnapshot,
+              editProvider.active,
             )
           : configWithFetchedModels;
-      const nextConfigJson = JSON.stringify(
-        writeFailurePolicyToConfig(configWithRelayBalance, failurePolicy),
-        null,
-        2,
-      );
+      const configWithPipeline = { ...configWithRelayBalance };
+      writePipelineToConfig(configWithPipeline, editPipeline);
+      const nextConfigJson = JSON.stringify(configWithPipeline, null, 2);
       const nextPreviewJson =
         editingCredential.kind === "api"
           ? apiPreviewJsonFromPayloads(activePlatform, nextSecretJson, nextConfigJson)
           : editPreviewJson.trim() || "{}";
-      const updated = await updateRouteCredential(editingCredential.id, {
+      const updateInput: UpdateRouteCredentialInput = {
         ...(editingCredential.kind === "api" ? { provider: editApiProvider } : {}),
         display_name: editName.trim(),
         email: editingCredential.kind === "api" ? null : editEmail.trim() || null,
@@ -5799,7 +4511,12 @@ export function AccountsScreen({
         secret_payload_json: nextSecretJson,
         config_json: nextConfigJson,
         preview_json: nextPreviewJson,
-      });
+      };
+      const review = editingCredential.kind === "api" ? await editProvider.forEdit(editRelayBalance,
+        JSON.stringify(configWithRelayBalance.relay_balance) !== JSON.stringify(parseJsonObject(editingCredential.config_json).relay_balance), taskChanges) : undefined;
+      const updated = review
+        ? await updateRouteCredential(editingCredential.id, updateInput, review)
+        : await updateRouteCredential(editingCredential.id, updateInput);
       const recovery: RecoveryRule = {
         mode: editRecoveryMode,
         times: editRecoveryMode === "scheduled" ? editRecoveryTimes : [],
@@ -5809,6 +4526,11 @@ export function AccountsScreen({
       return setRouteCredentialRecovery(updated.id, recovery);
     },
     onSuccess: async () => {
+      if (editingCredential) setRelayBalanceStatusById(current => {
+        const next = { ...current };
+        delete next[editingCredential.id];
+        return next;
+      });
       setEditingCredential(null);
       await invalidateAccountData();
     },
@@ -6070,6 +4792,7 @@ export function AccountsScreen({
           page.page,
           page.page_size,
           accountFilters,
+          accountKeyword,
           poolMemberKey,
           capabilityFilter ?? null,
         ],
@@ -6085,17 +4808,6 @@ export function AccountsScreen({
       setKeyboardDragId(null);
     },
   });
-  const routePoolModelsMutation = useMutation({
-    mutationFn: async () => {
-      const proxyStatus = routeProxyQuery.data;
-      if (!proxyStatus?.route_access_enabled || !proxyStatus.running || !proxyStatus.base_url?.trim()) {
-        throw new Error("请先启用算力池路由接入，再查看算力池模型列表。");
-      }
-      const proxyKey = await getRouteProxyKey(activePlatform);
-      return fetchRouteProxyModels(proxyStatus.base_url, proxyKey, activePlatform);
-    },
-  });
-
   const batchDeleteMutation = useMutation({
     mutationFn: async (ids: string[]) => {
       for (const id of ids) {
@@ -6175,11 +4887,6 @@ export function AccountsScreen({
     );
   };
 
-  const removeAccountFilter = (key: string) => {
-    setAccountPage(1);
-    setAccountFilters((current) => current.filter((item) => item !== key));
-  };
-
   const copyCredential = (credential: RouteCredential) => {
     if (copyCredentialMutation.isPending) {
       return;
@@ -6220,6 +4927,7 @@ export function AccountsScreen({
       previous_account_id: neighbors.previousAccountId,
       next_account_id: neighbors.nextAccountId,
       filters: accountFilters,
+      keyword: accountKeyword || null,
       pool_scope: accountScope,
       page_size: accountPageSize,
       capability: capabilityFilter ?? null,
@@ -6354,60 +5062,6 @@ export function AccountsScreen({
     batchDeleteMutation.mutate(ids);
   };
 
-  const openRouteTestDialog = () => {
-    if (!modelTestEnabled || !hasEligiblePoolModelTestCredential) {
-      return;
-    }
-    setTestingAccountId(null);
-    setModelTestAccount(null);
-    setModelTestToolCall(false);
-    setModelTestDialogOpen(true);
-  };
-
-  const copyModelTestCurl = async (shell: ModelTestCurlShell = "posix") => {
-    const proxyBaseUrl = routeProxyQuery.data?.base_url?.trim();
-    if (!routeServiceReady || !proxyBaseUrl) {
-      setRoutePoolFeedback({
-        type: "error",
-        message: "复制 curl 失败：算力池路由尚未启用。",
-      });
-      return;
-    }
-    try {
-      const proxyKey = await getRouteProxyKey(activePlatform);
-      const command = modelTestCurlCommand({
-        activePlatform,
-        codexEndpoint: codexModelTestEndpoint,
-        outcome: modelTestOutcome,
-        proxyBaseUrl,
-        proxyKey,
-        requestedModel: routeTestModel,
-        shell,
-      });
-      await copySensitiveText(command);
-      setModelTestMenuCopied(shell === "posix" ? "curl" : `curl-${shell}`);
-      setModelTestMenuOpen(false);
-      window.setTimeout(() => setModelTestMenuCopied(null), 1400);
-    } catch (error) {
-      setRoutePoolFeedback({
-        type: "error",
-        message: "复制 curl 失败：" + formatApiError(error, "剪贴板不可用。"),
-      });
-    }
-  };
-
-  const openRoutePoolModelsDialog = () => {
-    setModelTestMenuOpen(false);
-    routePoolModelsMutation.reset();
-    setRoutePoolModelsDialogOpen(true);
-    routePoolModelsMutation.mutate();
-  };
-
-  const closeRoutePoolModelsDialog = () => {
-    setRoutePoolModelsDialogOpen(false);
-    routePoolModelsMutation.reset();
-  };
-
   const openAccountTestDialog = (credential: RouteCredential) => {
     if (mediaView || credential.archived_at || !credentialKindAllowed(modelTestRule, credential.kind)) {
       return;
@@ -6425,11 +5079,11 @@ export function AccountsScreen({
   const submitModelTest = () => {
     if (
       !modelTestEnabled ||
-      (modelTestAccount && !credentialKindAllowed(modelTestRule, modelTestAccount.kind))
+      !modelTestAccount || !credentialKindAllowed(modelTestRule, modelTestAccount.kind)
     ) {
       return;
     }
-    const accountId = modelTestAccount?.id ?? null;
+    const accountId = modelTestAccount.id;
     // Persist exactly what gets sent, so the cache means "what was last tested".
     const trimmedModel = routeTestModel.trim();
     saveModelTestModel(modelTestStorageKey, trimmedModel, activePlatform);
@@ -6447,7 +5101,7 @@ export function AccountsScreen({
     modelTestMutation.reset();
     modelTestMutation.mutate({
       platform: activePlatform,
-      ...(accountId ? { account_id: accountId } : {}),
+      account_id: accountId,
       model: trimmedModel || null,
       ...(activePlatform === "codex"
         ? { interface_format: codexModelTestInterfaceFormat(codexModelTestEndpoint) }
@@ -6459,7 +5113,7 @@ export function AccountsScreen({
 
   const fetchApiModels = () => {
     try {
-      apiFetchModelsMutation.mutate(createModelsFetchRequest());
+      apiFetchModelsMutation.mutate({ request: createModelsFetchRequest(), revision: apiDraftRevision.current });
     } catch (error) {
       setApiFetchModelsError(formatApiError(error, "获取模型列表失败。"));
     }
@@ -6579,11 +5233,13 @@ export function AccountsScreen({
   };
 
   const recognizeApiKeyImage = async (blob: Blob) => {
+    const revision = apiDraftRevision.current;
     setApiKeyOcrRecognizing(true);
     setApiKeyDecodeError(null);
     setApiKeyOcrError(null);
     try {
       const recognized = await recognizeApiKeysFromImageBlob(blob);
+      if (revision !== apiDraftRevision.current) return;
       if (!recognized) {
         setApiKeyOcrError("未识别到 API Key。");
         return;
@@ -6592,9 +5248,10 @@ export function AccountsScreen({
       setApiFetchedModels([]);
       setApiFetchModelsError(null);
     } catch {
+      if (revision !== apiDraftRevision.current) return;
       setApiKeyOcrError("OCR 识别失败，请换一张更清晰的图片。");
     } finally {
-      setApiKeyOcrRecognizing(false);
+      if (revision === apiDraftRevision.current) setApiKeyOcrRecognizing(false);
     }
   };
 
@@ -6603,11 +5260,14 @@ export function AccountsScreen({
   };
 
   const runApiKeyOcr = async () => {
+    const revision = apiDraftRevision.current;
     setApiKeyDecodeError(null);
     setApiKeyOcrError(null);
     try {
-      await recognizeApiKeyImage(await readClipboardImageBlob());
+      const image = await readClipboardImageBlob();
+      if (revision === apiDraftRevision.current) await recognizeApiKeyImage(image);
     } catch (error) {
+      if (revision !== apiDraftRevision.current) return;
       setApiKeyOcrError(
         error instanceof ClipboardImageReadError && error.code === "no-image"
           ? "剪切板中没有图片，请选择图片文件。"
@@ -6784,520 +5444,46 @@ export function AccountsScreen({
     "rounded-xl border border-stone-200 bg-white px-3 py-2 text-[13px] font-semibold text-stone-700 motion-control hover:bg-stone-50";
   const primaryButtonClass =
     "rounded-xl bg-stone-900 px-3 py-2 text-[13px] font-semibold text-white shadow-sm motion-control hover:bg-stone-800 disabled:opacity-50";
-  const handleEditUserAgentChange = (next: string) => {
-    setEditUserAgent(next);
+  const handlePipelineChange = (next: PipelineConfig) => {
+    setEditPipeline(next);
     if (editingCredential?.kind === "official") {
-      setEditConfigJson(
-        JSON.stringify(
-          writeUserAgentToConfig(parseJsonObject(editConfigJson.trim() || "{}"), next),
-          null,
-          2,
-        ),
-      );
+      const config = parseJsonObject(editConfigJson);
+      writePipelineToConfig(config, next);
+      setEditConfigJson(JSON.stringify(config, null, 2));
     }
   };
 
-  return (
-    <section className="accounts-screen flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      <div
-        className="account-workspace grid h-full min-h-0 overflow-hidden rounded-lg bg-transparent motion-layout duration-300 ease-out"
-        data-testid="account-workspace"
-        onMouseMove={(event) => {
-          if (toolbarAutoHidden && event.clientY <= 10) {
-            revealToolbar();
-          }
-        }}
-        onPointerMove={(event) => {
-          if (toolbarAutoHidden && event.clientY <= 10) {
-            revealToolbar();
-          }
-        }}
-        style={{
-          gridTemplateRows: `${toolbarAutoHidden ? "44px" : "60px"}${mediaModality ? " auto" : ""} minmax(0, 1fr) 32px`,
-        }}
-      >
-        <div
-          className="relative z-30 flex h-full min-h-0 items-center justify-between gap-3 border-b border-stone-300 bg-stone-100 px-3"
-          data-testid="account-workspace-toolbar"
-          onFocus={revealToolbar}
-          onPointerEnter={() => {
-            toolbarHoveredRef.current = true;
-            clearToolbarHideTimer();
-            revealToolbar();
-          }}
-          onPointerLeave={() => {
-            toolbarHoveredRef.current = false;
-            if (toolbarAutoHideEligibleRef.current) {
-              scheduleToolbarHide();
-            }
-          }}
-        >
-          <div
-            className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 rounded-lg border border-stone-300/80 bg-stone-100/75 px-2.5 py-1.5 shadow-[inset_0_1px_2px_rgba(28,25,23,0.08),inset_0_-1px_0_rgba(255,255,255,0.82)]"
-            data-testid="pool-status-strip"
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              <KeyRound aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="shrink-0 text-[11px] font-semibold text-stone-800">算力池</span>
-                  {!mediaView && activeCapability?.support_level === "partial" ? (
-                    <PlatformSupportBadge displayName={activeCapability.display_name} supportLevel={activeCapability.support_level} />
-                  ) : null}
-                  <span className="shrink-0 font-mono text-[10px] text-stone-500">{draftPoolIds.size} 个账号</span>
-                </div>
-                <div className="hidden min-w-0 items-center gap-2 truncate text-[10px] text-stone-500 sm:flex">
-                  <span className="truncate" title={routeProxyQuery.data?.base_url ?? undefined}>
-                    {routeAccessEnabled
-                      ? routeListenerRunning
-                        ? draftPoolIds.size > 0
-                          ? routeProxyQuery.data?.base_url ?? "路由已启用"
-                          : "路由已启用，暂无可用账号"
-                        : "AI 服务未启动"
-                      : routeListenerRunning
-                        ? "算力池路由已关闭（AI 服务运行中）"
-                        : "AI 服务未启动"}
-                  </span>
-                  {lastRouteAccount ? <span className="truncate">最近：{lastRouteAccount}</span> : null}
-                </div>
-                <span className="sr-only">已加入 {draftPoolIds.size} 个账号</span>
-                <span className="sr-only">
-                  算力池路由：{routeAccessEnabled ? routeListenerRunning ? routeProxyQuery.data?.base_url ?? "已启用" : "已启用，AI 服务未启动" : routeListenerRunning ? "已关闭，AI 服务运行中" : "已关闭"}
-                </span>
-                {lastRouteAccount ? <span className="sr-only">最近路由到：{lastRouteAccount}</span> : null}
-              </div>
-            </div>
+  const createDialog = useAccountDialogFocus<HTMLDivElement>(createOpen,
+    createMutation.isPending || oauthBusy ? undefined : cancelCreate);
+  const editDialog = useAccountDialogFocus<HTMLElement>(!!editingCredential,
+    updateMutation.isPending || deleteMutation.isPending || pendingDelete ? undefined : () => setEditingCredential(null));
 
-            <div aria-label="算力池操作" role="group" className="flex shrink-0 items-center gap-1 sm:gap-2">
-              {!mediaView && onOpenTraffic ? (
-                <button
-                  aria-label="实时路由"
-                  className="grid h-6 w-6 shrink-0 place-items-center border border-stone-300 bg-white text-indigo-600 motion-control hover:bg-stone-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
-                  onClick={onOpenTraffic}
-                  title="实时路由：查看客户端与账号调用关系"
-                  type="button"
-                >
-                  <Network aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-              ) : null}
-              {!mediaView && activePlatform === "codex" ? (
-                <button
-                  aria-label="配置 Codex 基线模型"
-                  className="grid h-6 w-6 shrink-0 place-items-center border border-stone-300 bg-white text-stone-700 motion-control hover:bg-stone-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
-                  onClick={() => {
-                    saveBaselineModelsMutation.reset();
-                    setBaselineModelsDialogOpen(true);
-                  }}
-                  title="配置 Codex 基线模型"
-                  type="button"
-                >
-                  <Settings2 aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-              ) : !mediaView && activePlatform !== "codex" ? (
-                <button
-                  aria-label="会话管理"
-                  className="grid h-6 w-6 shrink-0 place-items-center border border-stone-300 bg-white text-stone-700 motion-control hover:bg-stone-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
-                  onClick={() => onOpenSessions?.(activePlatform)}
-                  title="会话管理"
-                  type="button"
-                >
-                  <MessageSquareText aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-              ) : null}
-              {routeServiceReady ? (
-                <button
-                  aria-label="关闭算力池路由接入"
-                  className="grid h-6 w-6 place-items-center border border-red-700 bg-red-600 text-white motion-control hover:bg-red-700 disabled:opacity-50"
-                  disabled={startProxyMutation.isPending || stopProxyMutation.isPending}
-                  onClick={() => stopProxyMutation.mutate()}
-                  title="停止 AI 服务并关闭算力池路由接入"
-                  type="button"
-                >
-                  <Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
-                </button>
-              ) : (
-                <button
-                  aria-label={routeAccessEnabled ? "启动算力池路由" : "启用算力池路由接入"}
-                  className="grid h-6 w-6 place-items-center border border-emerald-700 bg-emerald-600 text-white motion-control hover:bg-emerald-700 disabled:opacity-50"
-                  disabled={startProxyMutation.isPending || stopProxyMutation.isPending}
-                  onClick={() => startProxyMutation.mutate()}
-                  title={
-                    routeAccessEnabled
-                      ? "启动 AI 服务并恢复算力池路由"
-                      : "启动 AI 服务并启用算力池路由接入"
-                  }
-                  type="button"
-                >
-                  <Play aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
-                </button>
-              )}
-              {!mediaView ? <button
-                aria-label="写入路由配置文件"
-                className={`relative grid h-6 w-6 place-items-center border bg-white motion-control hover:bg-stone-200 disabled:opacity-50 ${
-                  configWriteStale
-                    ? "border-amber-400 text-amber-700"
-                    : "border-stone-300 text-stone-700"
-                }`}
-                disabled={!routeServiceReady || directModeMutation.isPending}
-                onClick={() => onOpenClientSetup?.(activePlatform)}
-                title={
-                  !configWriteEnabled
-                    ? configWriteReason + "可在客户端接入页复制端点参数手动配置。"
-                    : configWriteStale
-                      ? "配置已变更，需重新写入才会生效"
-                      : "客户端接入：把当前算力池写入客户端配置"
-                }
-                type="button"
-              >
-                <Plug aria-hidden="true" className="h-3.5 w-3.5" />
-                {configWriteStale ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"
-                  />
-                ) : null}
-              </button> : null}
-              {configWriteStale ? (
-                <span className="shrink-0 text-[11px] font-semibold text-amber-700">
-                  配置已变更，需重新写入
-                </span>
-              ) : null}
-              <div className="relative flex shrink-0" ref={modelTestMenuRef}>
-              {!mediaView ? <button
-                  aria-label="真实生成测试算力池路由"
-                  className="grid h-6 w-6 place-items-center rounded-l-md border border-stone-300 border-r-0 bg-transparent text-sky-700 motion-control hover:bg-stone-100 disabled:opacity-50"
-                  disabled={!modelTestEnabled || !hasEligiblePoolModelTestCredential || modelTestMutation.isPending}
-                  onClick={openRouteTestDialog}
-                  title={
-                    !modelTestEnabled
-                      ? modelTestReason
-                      : !hasEligiblePoolModelTestCredential
-                        ? "当前算力池没有可测试账号"
-                        : "发送测试"
-                  }
-                  type="button"
-                >
-                  <Send aria-hidden="true" className="h-3.5 w-3.5" />
-                </button> : null}
-                <button
-                  aria-expanded={modelTestMenuOpen}
-                  aria-haspopup="menu"
-                  aria-label="打开算力池测试菜单"
-                  className={`grid h-6 w-5 place-items-center ${mediaView ? "rounded-md" : "rounded-r-md"} border border-stone-300 bg-transparent text-sky-700 motion-control hover:bg-stone-100`}
-                  onClick={() => setModelTestMenuOpen((open) => !open)}
-                  title="更多测试操作"
-                  type="button"
-                >
-                  {modelTestMenuCopied ? (
-                    <Check aria-hidden="true" className="h-3 w-3 text-emerald-600" />
-                  ) : (
-                    <ChevronDown
-                      aria-hidden="true"
-                      className={"h-3 w-3 motion-control " + (modelTestMenuOpen ? "rotate-180" : "")}
-                    />
-                  )}
-                </button>
-                <MotionMenu
-                  ariaLabel="算力池测试菜单"
-                  className="absolute right-0 top-full z-50 mt-1 min-w-44 rounded-lg border border-stone-200 bg-white p-1 shadow-lg"
-                  open={modelTestMenuOpen}
-                  origin="top-right"
-                  role="menu"
-                >
-                    {!mediaView ? <>
-                    <button
-                      aria-label="复制 curl 执行语句"
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-medium text-stone-700 motion-control hover:bg-stone-100"
-                      onClick={() => void copyModelTestCurl("posix")}
-                      role="menuitem"
-                      title="Git Bash / WSL / macOS / Linux"
-                      type="button"
-                    >
-                      <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                      复制 curl（Bash）
-                    </button>
-                    <button
-                      aria-label="复制 PowerShell curl 执行语句"
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-medium text-stone-700 motion-control hover:bg-stone-100"
-                      onClick={() => void copyModelTestCurl("powershell")}
-                      role="menuitem"
-                      title="Windows PowerShell 5.1 与 PowerShell 7 都适用"
-                      type="button"
-                    >
-                      <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                      复制 curl（PowerShell）
-                    </button>
-                    <button
-                      aria-label="复制 CMD curl 执行语句"
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-medium text-stone-700 motion-control hover:bg-stone-100"
-                      onClick={() => void copyModelTestCurl("cmd")}
-                      role="menuitem"
-                      title="cmd.exe"
-                      type="button"
-                    >
-                      <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                      复制 curl（CMD）
-                    </button>
-                    </> : null}
-                    <button
-                      aria-label="查看模型列表"
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-medium text-stone-700 motion-control hover:bg-stone-100"
-                      onClick={openRoutePoolModelsDialog}
-                      role="menuitem"
-                      type="button"
-                    >
-                      <List aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                      查看模型列表
-                    </button>
-                    <button
-                      aria-label="实时日志"
-                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-medium text-stone-700 motion-control hover:bg-stone-100"
-                      onClick={() => {
-                        setModelTestMenuOpen(false);
-                        setLiveLogOpen(true);
-                      }}
-                      role="menuitem"
-                      type="button"
-                    >
-                      <ScrollText aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                      实时日志
-                    </button>
-                </MotionMenu>
-              </div>
-            </div>
-            {!vectorView ? <div aria-label="账号列表操作" role="group" className="flex shrink-0 items-center gap-1.5 justify-self-end border-l border-stone-300/80 pl-2 sm:gap-2 sm:pl-3">
-            <button
-              aria-label="新增账号"
-              className="grid h-7 w-7 place-items-center border border-stone-700 bg-stone-800 text-white motion-control hover:bg-stone-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
-              onClick={() => {
-                setJoinPoolOnCreate(true);
-                setCreateTab("basic");
-                setCreateOpen(true);
-              }}
-              title="新增账号"
-              type="button"
-            >
-              <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
-            <div className="relative" ref={refreshMenuRef}>
-              <div className="flex overflow-hidden rounded-lg border border-stone-300 bg-white shadow-sm">
-                <button
-                  aria-label="刷新账号列表"
-                  className="grid h-7 w-7 place-items-center bg-white text-stone-700 motion-control hover:bg-stone-100 disabled:opacity-50"
-                  disabled={credentialsQuery.isFetching || quotaRefreshPlatformMutation.isPending}
-                  onClick={() => {
-                    setRefreshMenuOpen(false);
-                    void invalidateAccountData();
-                  }}
-                  title="刷新账号列表"
-                  type="button"
-                >
-                  <RefreshCw
-                    aria-hidden="true"
-                    className={`h-3.5 w-3.5 ${credentialsQuery.isFetching ? "animate-spin" : ""}`}
-                  />
-                  <span className="sr-only">刷新账号列表</span>
-                </button>
-                <button
-                  aria-expanded={refreshMenuOpen}
-                  aria-haspopup="menu"
-                  aria-label="打开刷新菜单"
-                  className="grid h-7 w-6 place-items-center border-l border-stone-200 bg-white text-stone-600 motion-control hover:bg-stone-100 disabled:opacity-50"
-                  disabled={credentialsQuery.isFetching || quotaRefreshPlatformMutation.isPending}
-                  onClick={() => setRefreshMenuOpen((open) => !open)}
-                  title="更多刷新操作"
-                  type="button"
-                >
-                  <ChevronDown
-                    aria-hidden="true"
-                    className={`h-3.5 w-3.5 motion-control ${refreshMenuOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-              </div>
-              <MotionMenu
-                ariaLabel="刷新操作"
-                className="absolute right-0 top-full z-30 mt-1 min-w-36 overflow-hidden rounded-xl border border-stone-200 bg-white p-1 shadow-lg"
-                open={refreshMenuOpen}
-                origin="top-right"
-                role="menu"
-              >
-                  <button
-                    aria-label="刷新账号列表"
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] font-semibold text-stone-700 motion-control hover:bg-stone-50 disabled:opacity-50"
-                    disabled={credentialsQuery.isFetching || quotaRefreshPlatformMutation.isPending}
-                    onClick={() => {
-                      setRefreshMenuOpen(false);
-                      void invalidateAccountData();
-                    }}
-                    role="menuitem"
-                    type="button"
-                  >
-                    <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-                    刷新账号列表
-                  </button>
-                  {/* 列表/卡片切换原本单摆在工具栏上，现在收进刷新下拉：少一个
-                      常驻控件，切换动作也更靠近它影响的那张列表。 */}
-                  <div
-                    aria-label="账号展示模式"
-                    className="my-1 border-t border-stone-100 pt-1"
-                    role="group"
-                  >
-                    <p className="px-2.5 py-1 text-[11px] font-semibold text-stone-400">
-                      展示模式
-                    </p>
-                    {accountLayoutOptions.map((option) => {
-                      const active = accountLayout === option.key;
-                      return (
-                        <button
-                          aria-checked={active}
-                          aria-label={option.label}
-                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] font-semibold motion-control ${
-                            active ? "bg-stone-100 text-stone-950" : "text-stone-700 hover:bg-stone-50"
-                          }`}
-                          key={option.key}
-                          onClick={() => {
-                            selectAccountLayout(option.key);
-                            setRefreshMenuOpen(false);
-                          }}
-                          role="menuitemradio"
-                          type="button"
-                        >
-                          {option.key === "card" ? (
-                            <LayoutGrid aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                          ) : (
-                            <List aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <span className="min-w-0 flex-1">{option.label}</span>
-                          {active ? <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div
-                    aria-label="显示内容自定义"
-                    className="my-1 border-t border-stone-100 pt-1"
-                    role="group"
-                  >
-                    <p className="px-2.5 py-1 text-[11px] font-semibold text-stone-400">
-                      显示内容自定义
-                    </p>
-                    {(
-                      [
-                        ["showProvider", "账号来源"],
-                        ["showAccountType", "账号类型（API/Token）"],
-                        ["showModelList", "模型列表"],
-                        ["showRequestStats", "请求统计"],
-                        ["showLatencyStats", "请求耗时"],
-                        ["showResetTime", "重置时间"],
-                        ["showRelayGroupName", "API Key 用户组名"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <label
-                        className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-stone-700 motion-control hover:bg-stone-50"
-                        key={key}
-                      >
-                        <input
-                          aria-label={`显示${label}`}
-                          checked={accountDisplayPreferences[key]}
-                          className="h-3.5 w-3.5 accent-blue-600"
-                          onChange={(event) =>
-                            updateAccountDisplayPreference(key, event.target.checked)
-                          }
-                          type="checkbox"
-                        />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                  <button
-                    aria-label="刷新官方账号额度"
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] font-semibold text-violet-700 motion-control hover:bg-violet-50 disabled:opacity-50"
-                    disabled={
-                      !officialQuotaEnabled ||
-                      quotaRefreshPlatformMutation.isPending ||
-                      credentialsQuery.isFetching
-                    }
-                    onClick={() => {
-                      setRefreshMenuOpen(false);
-                      quotaRefreshPlatformMutation.mutate();
-                    }}
-                    role="menuitem"
-                    title={!officialQuotaEnabled ? officialQuotaReason : undefined}
-                    type="button"
-                  >
-                    <RefreshCw
-                      aria-hidden="true"
-                      className={`h-3.5 w-3.5 ${quotaRefreshPlatformMutation.isPending ? "animate-spin" : ""}`}
-                    />
-                    刷新账号额度
-                  </button>
-                  <button
-                    aria-label="查询中转站余额"
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] font-semibold text-teal-700 motion-control hover:bg-teal-50 disabled:opacity-50"
-                    disabled={
-                      relayBalancePlatformMutation.isPending || credentialsQuery.isFetching
-                    }
-                    onClick={() => {
-                      setRefreshMenuOpen(false);
-                      relayBalancePlatformMutation.mutate();
-                    }}
-                    role="menuitem"
-                    title="查询本平台所有开启了余额查询的中转站账号"
-                    type="button"
-                  >
-                    {/* 钱包只是这条菜单项的身份标记，转起来会像在翻跟头；查询期间
-                        让位给刷新图标，跟上面「刷新账号额度」一个转法。 */}
-                    {relayBalancePlatformMutation.isPending ? (
-                      <RefreshCw
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 animate-spin"
-                        data-testid="relay-balance-platform-icon"
-                      />
-                    ) : (
-                      <Wallet
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                        data-testid="relay-balance-platform-icon"
-                      />
-                    )}
-                    查中转站余额
-                  </button>
-              </MotionMenu>
-            </div>
-            </div> : <div aria-hidden="true" />}
-          </div>
-        </div>
-        {mediaModality ? <ModalityAccessPanel modality={mediaModality} /> : null}
-
-        <div
-          className="flex min-h-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-transparent"
-          data-testid="account-workspace-scroll-region"
-          ref={accountScrollRef}
-        >
-        {proxyOperationError ? (
-          <div className="m-3">
-            <NativeErrorNotice
-              title={proxyOperationError.operation === "start" ? "启动算力池失败" : "停止算力池失败"}
-              error={proxyOperationError.error}
-              retryLabel={proxyOperationError.operation === "start" ? "重试启动算力池" : "重试停止算力池"}
-              retrying={startProxyMutation.isPending || stopProxyMutation.isPending}
-              onRetry={() => proxyOperationError.operation === "start" ? startProxyMutation.mutate() : stopProxyMutation.mutate()}
-            />
-          </div>
-        ) : null}
-        {routeProxyQuery.error ? (
-          <div className="m-3"><NativeErrorNotice title="读取 AI 服务状态失败" error={routeProxyQuery.error} retryLabel="重试读取服务状态" retrying={routeProxyQuery.isFetching} onRetry={() => void routeProxyQuery.refetch()} /></div>
-        ) : null}
-        {!vectorView ? <>
+  const floatingOperationNotices = createPortal(
+    <div
+      className="pointer-events-none fixed left-3 right-3 top-3 z-[90] flex max-h-[calc(100dvh-1.5rem)] flex-col items-end gap-2 overflow-y-auto sm:left-auto sm:right-4 sm:w-[min(42rem,calc(100vw-2rem))]"
+      data-testid="floating-operation-notices"
+    >
+      {!vectorView ? (
+        <>
         {/* The dialog stays open on failure and shows this same sentence, so
             rendering it here too would duplicate it on screen. */}
-        {directModeMessage ? <p role="status" className="mx-4 mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-950">{directModeMessage}</p> : null}
-        {directModeError && !pendingDirectCredential ? <p role="alert" className="mx-4 mb-3 rounded-xl bg-red-50 px-3 py-2 text-[12px] text-red-700">{directModeError}</p> : null}
+        {directModeMessage ? (
+          <div className="pointer-events-auto flex w-full max-w-xl items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] text-amber-950 shadow-lg" role="status">
+            <p>{directModeMessage}</p>
+            <DismissButton ariaLabel="关闭直连提示" onClick={() => setDirectModeMessage(null)} />
+          </div>
+        ) : null}
+        {directModeError && !pendingDirectCredential ? (
+          <div className="pointer-events-auto flex w-full max-w-xl items-start justify-between gap-3 rounded-xl bg-red-50 px-3 py-2 text-[12px] text-red-700 shadow-lg" role="alert">
+            <p>{directModeError}</p>
+            <DismissButton ariaLabel="关闭直连错误" onClick={() => setDirectModeError(null)} />
+          </div>
+        ) : null}
         {modelTestMutation.isPending ? (
           <div
             aria-label="真实生成测试进行中"
             aria-live="polite"
-            className="mx-4 mb-3 mt-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-3 text-[12px] text-sky-950"
+            className="pointer-events-auto w-full max-w-xl rounded-xl border border-sky-200 bg-sky-50 px-3 py-3 text-[12px] text-sky-950 shadow-lg"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -7306,7 +5492,7 @@ export function AccountsScreen({
                   真实生成测试：正在请求中...
                 </p>
                 <p className="mt-1 text-[11px] opacity-80">
-                  {(modelTestAccount?.display_name ?? "算力池路由")}
+                  {modelTestAccount?.display_name}
                   {routeTestModel.trim() ? ` · 模型 ${routeTestModel.trim()}` : " · 默认测试模型"}
                 </p>
                 <p className="mt-1 text-[11px] text-sky-800/80">
@@ -7322,7 +5508,7 @@ export function AccountsScreen({
         {modelTestOutcome ? (
           <div
             aria-label="真实生成测试结果"
-            className={`mx-4 mb-3 mt-3 space-y-3 rounded-xl border px-3 py-2 text-[12px] ${
+            className={`pointer-events-auto max-h-[calc(100dvh-2.5rem)] w-full max-w-2xl overflow-y-auto space-y-3 rounded-xl border px-3 py-2 text-[12px] shadow-lg ${
               modelTestOutcome.success
                 ? "border-emerald-200 bg-emerald-50 text-emerald-950"
                 : "border-red-200 bg-red-50 text-red-950"
@@ -7428,7 +5614,7 @@ export function AccountsScreen({
         ) : null}
         {modelTestMutation.isError ? (
           <div
-            className="mx-4 mb-3 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-800"
+            className="pointer-events-auto flex w-full max-w-xl items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-800 shadow-lg"
             onMouseEnter={() => setModelTestAutoClosePaused(true)}
             onMouseLeave={() => setModelTestAutoClosePaused(false)}
           >
@@ -7448,84 +5634,111 @@ export function AccountsScreen({
             </div>
           </div>
         ) : null}
-      <>
-          <motion.div
-            key={accountView}
-            className="account-view-motion flex min-h-min flex-1 flex-col"
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-          >
-      <section className="flex min-h-min flex-1 flex-col border-t border-stone-300/80 bg-transparent pt-1">
-        <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-y border-stone-300/80 bg-stone-100/90 px-2 pb-1.5 pt-0.5 backdrop-blur-sm">
-          <div className="min-w-0 flex-1">
-            {/* 来源筛选（provider）在左，批量名/账号筛选框在右，两端对齐。 */}
-            <div aria-label="账号筛选条件" className="flex min-w-0 items-center justify-between gap-2" role="group">
-              {!mediaView && (
-                <AccountSourceFilterBar
-                  items={accountSourceFilters}
-                  icons={sourceFilterIcons}
-                  activeKey={activeSourceFilterKey}
-                  onSelect={selectSourceFilter}
-                />
-              )}
-              {mediaView && (
-                <SupplierFilterSelect
-                  ariaLabel="账号来源筛选"
-                  label="来源"
-                  onChange={(value) => { setAccountProviderFilter(value); setAccountPage(1); }}
-                  options={apiAccountProviders}
-                  value={accountProviderFilter}
-                />
-              )}
-              <div className="flex min-w-0 shrink-0 items-center gap-1.5">
-              <span className="shrink-0 text-[12px] font-semibold text-stone-600 max-[599px]:hidden">筛选：</span>
-              <div className="relative w-72 min-w-0" ref={accountFilterMenuRef}>
-                <div
-                  className="flex min-h-8 w-full min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-stone-300 bg-white px-2 py-1"
-                  onClick={() => setAccountFilterMenuOpen(true)}
+        </>
+      ) : null}
+          {quotaRefreshMessage && (
+            <div className="pointer-events-auto flex w-full max-w-xl items-start justify-between gap-3 rounded-xl bg-violet-50 px-3 py-2 text-[12px] font-medium text-violet-800 shadow-lg" data-testid="quota-refresh-toast">
+              <p>{quotaRefreshMessage}</p>
+              <DismissButton
+                ariaLabel="关闭额度刷新提示"
+                onClick={() => setQuotaRefreshMessage(null)}
+              />
+            </div>
+          )}
+          {relayBalanceMessage && (
+            <div className="pointer-events-auto flex w-full max-w-xl items-start justify-between gap-3 rounded-xl bg-teal-50 px-3 py-2 text-[12px] font-medium text-teal-800 shadow-lg">
+              <p>{relayBalanceMessage}</p>
+              <DismissButton
+                ariaLabel="关闭余额查询提示"
+                onClick={() => setRelayBalanceMessage(null)}
+              />
+            </div>
+          )}
+    </div>,
+    document.body,
+  );
+
+  return (
+    <section className="accounts-screen flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      {floatingOperationNotices}
+      <div
+        className="account-workspace grid h-full min-h-0 overflow-hidden rounded-lg bg-transparent motion-layout duration-300 ease-out"
+        data-testid="account-workspace"
+        onMouseMove={(event) => {
+          if (toolbarAutoHidden && event.clientY <= 10) {
+            revealToolbar();
+          }
+        }}
+        onPointerMove={(event) => {
+          if (toolbarAutoHidden && event.clientY <= 10) {
+            revealToolbar();
+          }
+        }}
+        style={{
+          gridTemplateRows: `${toolbarAutoHidden ? "44px" : "auto"}${mediaModality ? " auto" : ""} minmax(0, 1fr) 32px`,
+        }}
+      >
+        <div
+          className="relative z-30 flex min-h-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-stone-300 bg-stone-100 px-3 py-2"
+          data-testid="account-workspace-toolbar"
+          onFocus={revealToolbar}
+          onPointerEnter={() => {
+            toolbarHoveredRef.current = true;
+            clearToolbarHideTimer();
+            revealToolbar();
+          }}
+          onPointerLeave={() => {
+            toolbarHoveredRef.current = false;
+            if (toolbarAutoHideEligibleRef.current) {
+              scheduleToolbarHide();
+            }
+          }}
+        >
+          <div aria-label="账号筛选条件" className="flex min-w-0 flex-wrap items-center gap-2" role="group">
+            {toolbarLeading}
+            {!vectorView ? <>
+              <SupplierFilterSelect
+                ariaLabel="账号来源筛选"
+                label="供应商"
+                onChange={(value) => {
+                  if (mediaView) { setAccountProviderFilter(value); setAccountPage(1); }
+                  else selectSourceFilter(value);
+                }}
+                options={mediaView
+                  ? [{ value: "", label: "全部" }, ...apiAccountProviders]
+                  : accountSourceFilters.map((item) => ({ value: item.key, label: item.label }))}
+                value={mediaView ? accountProviderFilter : activeSourceFilterKey}
+              />
+              <div className="relative min-w-0" ref={accountFilterMenuRef}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setAccountFilterMenuOpen(false);
+                    event.currentTarget.querySelector<HTMLButtonElement>("button")?.focus();
+                  }
+                }}
+              >
+                <button
+                  aria-expanded={accountFilterMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="打开账号筛选"
+                  className={`${supplierFilterClassName} max-w-48`}
+                  onClick={() => setAccountFilterMenuOpen((open) => !open)}
+                  title={accountFilters.length ? accountFilters.map((key) => accountFilterLabels.get(key) ?? credentialBatchFilterLabel(key)).join("、") : "按批次或单账号筛选"}
+                  type="button"
                 >
-                  {accountFilters.length === 0 ? (
-                    <span className="px-1 text-[12px] text-stone-400">选择批量名或单账号</span>
-                  ) : (
-                    accountFilters.map((filterKey) => (
-                      <span
-                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-800"
-                        key={filterKey}
-                      >
-                        {accountFilterLabels.get(filterKey) ?? credentialBatchFilterLabel(filterKey)}
-                        <button
-                          aria-label={`移除筛选 ${accountFilterLabels.get(filterKey) ?? credentialBatchFilterLabel(filterKey)}`}
-                            className="p-0.5 text-blue-700 motion-control hover:bg-blue-100"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            removeAccountFilter(filterKey);
-                          }}
-                          type="button"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
-                    ))
-                  )}
-                  <button
-                    aria-label="打开账号筛选"
-                    className="ml-auto inline-flex items-center gap-1 px-1.5 py-1 text-[12px] font-semibold text-stone-600 motion-control hover:bg-stone-50"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setAccountFilterMenuOpen((open) => !open);
-                    }}
-                    type="button"
-                  >
-                    <ChevronDown className={`h-3.5 w-3.5 motion-control ${accountFilterMenuOpen ? "rotate-180" : ""}`} />
-                  </button>
-                </div>
-                <MotionMenu
+                  <span className="shrink-0 text-stone-500">批次：</span>
+                  <span className="truncate">{accountFilters.length === 0 ? "全部" : accountFilters.length === 1
+                    ? accountFilterLabels.get(accountFilters[0]) ?? credentialBatchFilterLabel(accountFilters[0])
+                    : `已选 ${accountFilters.length} 项`}</span>
+                  <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-stone-400" />
+                </button>
+                <SupplierFilterMenu
                   ariaLabel="账号筛选"
-                  className="absolute left-0 right-0 z-20 mt-1 max-h-56 overflow-auto rounded-xl border border-stone-300 bg-white p-1 shadow-lg"
+                  anchorRef={accountFilterMenuRef}
+                  minWidth={256}
+                  onClose={() => setAccountFilterMenuOpen(false)}
                   open={accountFilterMenuOpen}
-                  origin="top-left"
                   role="menu"
                 >
                     {accountFilterOptions.length === 0 ? (
@@ -7536,15 +5749,16 @@ export function AccountsScreen({
                         return (
                           <button
                             aria-label={`筛选 ${accountFilterLabels.get(option) ?? credentialBatchFilterLabel(option)}`}
-                            className={`flex w-full items-center justify-between rounded-sm px-2.5 py-1.5 text-left text-[12px] font-semibold motion-control ${
-                              checked ? "bg-blue-50 text-blue-800" : "text-stone-700 hover:bg-stone-50"
-                            }`}
+                            aria-checked={checked}
+                            role="menuitemcheckbox"
+                            tabIndex={-1}
+                            className={`${supplierFilterOptionClassName} ${checked ? supplierFilterSelectedClassName : "bg-transparent text-stone-700"}`}
                             key={option}
                             onClick={() => toggleAccountFilter(option)}
                             type="button"
                           >
                             <span>{accountFilterLabels.get(option) ?? credentialBatchFilterLabel(option)}</span>
-                            {checked ? <Check className="h-3.5 w-3.5" /> : null}
+                            {checked ? <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-emerald-600" /> : <span aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
                           </button>
                         );
                       })
@@ -7552,20 +5766,277 @@ export function AccountsScreen({
                     {accountFilters.length > 0 && (
                       <button
                         aria-label="清空账号筛选"
-                        className="mt-1 w-full rounded-sm border border-stone-300 px-2.5 py-1.5 text-[12px] font-semibold text-stone-600 motion-control hover:bg-stone-50"
+                        className={`${supplierFilterOptionClassName} mt-1 border-t border-stone-100 text-stone-500`}
+                        role="menuitem"
+                        tabIndex={-1}
                         onClick={() => { setAccountFilters([]); setAccountPage(1); }}
                         type="button"
                       >
                         清空筛选
                       </button>
                     )}
-                </MotionMenu>
+                </SupplierFilterMenu>
               </div>
-              </div>
-            </div>
+            </> : null}
           </div>
+          {!vectorView ? (
+            <div aria-label="账号列表操作" role="group" className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                <div aria-label="账号关键词搜索" className="flex shrink-0 items-center gap-1" role="group">
+                  <div
+                    className={`overflow-hidden motion-safe:transition-[width,opacity] motion-safe:duration-200 motion-safe:ease-out ${accountSearchOpen ? "w-36 opacity-100 sm:w-44" : "w-0 opacity-0"}`}
+                  >
+                    {accountSearchOpen ? (
+                      <input
+                        aria-label="账号关键词"
+                        className="h-8 w-full rounded-md border border-stone-200/80 bg-stone-50 px-2 text-[12px] text-stone-800 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+                        onChange={(event) => {
+                          setAccountSearchText(event.target.value);
+                          setAccountPage(1);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            setAccountSearchText("");
+                            setAccountPage(1);
+                            setAccountSearchOpen(false);
+                            accountSearchToggleRef.current?.focus();
+                          }
+                        }}
+                        placeholder="名称、邮箱、供应商或批次"
+                        ref={accountSearchRef}
+                        type="search"
+                        value={accountSearchText}
+                      />
+                    ) : null}
+                  </div>
+                  <button
+                    aria-expanded={accountSearchOpen}
+                    aria-label={accountSearchOpen ? "关闭搜索" : "搜索账号"}
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-stone-200/80 bg-stone-50 text-stone-600 motion-control hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-200"
+                    onClick={() => {
+                      if (accountSearchOpen) {
+                        setAccountSearchOpen(false);
+                        setAccountSearchText("");
+                        setAccountPage(1);
+                      } else {
+                        setAccountSearchOpen(true);
+                      }
+                    }}
+                    ref={accountSearchToggleRef}
+                    title={accountSearchOpen ? "关闭搜索" : "搜索账号"}
+                    type="button"
+                  >
+                    {accountSearchOpen ? <X aria-hidden="true" className="h-3.5 w-3.5" /> : <Search aria-hidden="true" className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              <button
+                aria-label="刷新账号列表"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-stone-200/80 bg-stone-50 text-stone-600 motion-control hover:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 disabled:opacity-50"
+                disabled={credentialsQuery.isFetching || quotaRefreshPlatformMutation.isPending}
+                onClick={() => { setRefreshMenuOpen(false); void invalidateAccountData(); }}
+                title="刷新账号列表"
+                type="button"
+              >
+                <RefreshCw aria-hidden="true" className={`h-3.5 w-3.5 ${credentialsQuery.isFetching ? "animate-spin" : ""}`} />
+              </button>
+              <div className="relative" ref={refreshMenuRef}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setRefreshMenuOpen(false);
+                    event.currentTarget.querySelector<HTMLButtonElement>("button")?.focus();
+                  }
+                }}
+              >
+                <button
+                  aria-expanded={refreshMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="更多操作"
+                  className="grid h-8 w-8 place-items-center rounded-lg border border-stone-200/80 bg-stone-50 text-stone-600 motion-control hover:bg-stone-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                  onClick={() => setRefreshMenuOpen((open) => !open)}
+                  title="更多操作"
+                  type="button"
+                >
+                  <MoreVertical aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              <MotionMenu
+                ariaLabel="更多操作"
+                className="absolute right-0 top-full z-30 mt-1 min-w-52 max-h-[min(34rem,75dvh)] overflow-y-auto rounded-xl border border-stone-200 bg-white p-1 shadow-lg"
+                open={refreshMenuOpen}
+                origin="top-right"
+                role="menu"
+              >
+                  <button
+                    aria-label="刷新账号列表"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] font-semibold text-stone-700 motion-control hover:bg-stone-50 disabled:opacity-50"
+                    disabled={credentialsQuery.isFetching || quotaRefreshPlatformMutation.isPending}
+                    onClick={() => {
+                      setRefreshMenuOpen(false);
+                      void invalidateAccountData();
+                    }}
+                    role="menuitem"
+                    type="button"
+                  >
+                    <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+                    刷新账号列表
+                  </button>
+                  {/* 低频展示设置与额度/余额操作统一收进更多菜单。 */}
+                  <div
+                    aria-label="账号展示模式"
+                    className="my-1 border-t border-stone-100 pt-1"
+                    role="group"
+                  >
+                    <p className="px-2.5 py-1 text-[11px] font-semibold text-stone-400">
+                      展示模式
+                    </p>
+                    {accountLayoutOptions.map((option) => {
+                      const active = accountLayout === option.key;
+                      return (
+                        <button
+                          aria-checked={active}
+                          aria-label={option.label}
+                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] font-semibold motion-control ${
+                            active ? "bg-stone-100 text-stone-950" : "text-stone-700 hover:bg-stone-50"
+                          }`}
+                          key={option.key}
+                          onClick={() => {
+                            selectAccountLayout(option.key);
+                            setRefreshMenuOpen(false);
+                          }}
+                          role="menuitemradio"
+                          type="button"
+                        >
+                          {option.key === "card" ? (
+                            <LayoutGrid aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <List aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span className="min-w-0 flex-1">{option.label}</span>
+                          {active ? <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /> : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div
+                    aria-label="显示内容自定义"
+                    className="my-1 border-t border-stone-100 pt-1"
+                    role="group"
+                  >
+                    <p className="px-2.5 py-1 text-[11px] font-semibold text-stone-400">
+                      显示内容自定义
+                    </p>
+                    {(
+                      [
+                        ["showProvider", "账号来源"],
+                        ["showAccountType", "账号类型（API/Token）"],
+                        ["showResetTime", "重置时间"],
+                        ["showRelayGroupName", "API Key 用户组名"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label
+                        className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-[12px] font-semibold text-stone-700 motion-control hover:bg-stone-50"
+                        key={key}
+                      >
+                        <input
+                          aria-label={`显示${label}`}
+                          checked={accountDisplayPreferences[key]}
+                          className="h-3.5 w-3.5 accent-blue-600"
+                          onChange={(event) =>
+                            updateAccountDisplayPreference(key, event.target.checked)
+                          }
+                          type="checkbox"
+                        />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <button
+                    aria-label="刷新官方账号额度"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] font-semibold text-violet-700 motion-control hover:bg-violet-50 disabled:opacity-50"
+                    disabled={
+                      !officialQuotaEnabled ||
+                      quotaRefreshPlatformMutation.isPending ||
+                      credentialsQuery.isFetching
+                    }
+                    onClick={() => {
+                      setRefreshMenuOpen(false);
+                      quotaRefreshPlatformMutation.mutate();
+                    }}
+                    role="menuitem"
+                    title={!officialQuotaEnabled ? officialQuotaReason : undefined}
+                    type="button"
+                  >
+                    <RefreshCw
+                      aria-hidden="true"
+                      className={`h-3.5 w-3.5 ${quotaRefreshPlatformMutation.isPending ? "animate-spin" : ""}`}
+                    />
+                    刷新账号额度
+                  </button>
+                  <button
+                    aria-label="查询中转站余额"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[12px] font-semibold text-teal-700 motion-control hover:bg-teal-50 disabled:opacity-50"
+                    disabled={
+                      relayBalancePlatformMutation.isPending || credentialsQuery.isFetching
+                    }
+                    onClick={() => {
+                      setRefreshMenuOpen(false);
+                      relayBalancePlatformMutation.mutate();
+                    }}
+                    role="menuitem"
+                    title="查询本平台所有开启了余额查询的中转站账号"
+                    type="button"
+                  >
+                    {/* 钱包只是这条菜单项的身份标记，转起来会像在翻跟头；查询期间
+                        让位给刷新图标，跟上面「刷新账号额度」一个转法。 */}
+                    {relayBalancePlatformMutation.isPending ? (
+                      <RefreshCw
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 animate-spin"
+                        data-testid="relay-balance-platform-icon"
+                      />
+                    ) : (
+                      <Wallet
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5"
+                        data-testid="relay-balance-platform-icon"
+                      />
+                    )}
+                    查中转站余额
+                  </button>
+              </MotionMenu>
+              </div>
+              <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-stone-200" />
+              <button
+                aria-label="新增账号"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-stone-900 px-3 text-[12px] font-semibold text-white motion-control hover:bg-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 focus-visible:ring-offset-2"
+                onClick={() => { createMutation.reset(); setJoinPoolOnCreate(true); setCreateTab("basic"); setCreateOpen(true); }}
+                title="新增供应商"
+                type="button"
+              >
+                <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                新增
+              </button>
+            </div>
+          ) : null}
         </div>
+        {mediaModality ? <ModalityAccessPanel modality={mediaModality} /> : null}
 
+        <div
+          className="flex min-h-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-transparent"
+          data-testid="account-workspace-scroll-region"
+          ref={accountScrollRef}
+        >
+        {!vectorView ? <>
+      <>
+          <motion.div
+            key={accountView}
+            className="account-view-motion flex min-h-min flex-1 flex-col"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+          >
+      <section className="flex min-h-min flex-1 flex-col border-t border-stone-300/80 bg-transparent pt-1">
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
           {selectedAccountIds.size > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2">
@@ -7647,7 +6118,7 @@ export function AccountsScreen({
                     {groupPresentation.items.map((item) =>
                       item.kind === "group" ? (
                         <option key={item.group.id} value={item.group.id}>
-                          {item.group.name}
+                          {routePoolGroupLabel(item.group, routePoolGroups, t)}
                         </option>
                       ) : (
                         <optgroup key={item.key} label={t("accounts.backupGroup.optgroup")}>
@@ -7661,6 +6132,15 @@ export function AccountsScreen({
                     )}
                   </select>
                   </>
+                {providerCatalog.data?.providers.some((item) => item.available && item.pack_id) && (
+                  <ProviderBatchReview
+                    key={JSON.stringify([activePlatform, ...selectedAccountIds])}
+                    catalog={providerCatalog.data}
+                    selectedIds={selectedAccountIds}
+                    accounts={allCredentials ?? credentials}
+                    onApplied={invalidateAccountData}
+                  />
+                )}
                 <button
                   aria-label="导出选中账号"
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-[12px] font-semibold text-stone-700 motion-control hover:bg-stone-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-400"
@@ -7684,24 +6164,6 @@ export function AccountsScreen({
               </div>}
             </div>
           )}
-          {quotaRefreshMessage && (
-            <div className="flex items-start justify-between gap-3 rounded-xl bg-violet-50 px-3 py-2 text-[12px] font-medium text-violet-800">
-              <p>{quotaRefreshMessage}</p>
-              <DismissButton
-                ariaLabel="关闭额度刷新提示"
-                onClick={() => setQuotaRefreshMessage(null)}
-              />
-            </div>
-          )}
-          {relayBalanceMessage && (
-            <div className="flex items-start justify-between gap-3 rounded-xl bg-teal-50 px-3 py-2 text-[12px] font-medium text-teal-800">
-              <p>{relayBalanceMessage}</p>
-              <DismissButton
-                ariaLabel="关闭余额查询提示"
-                onClick={() => setRelayBalanceMessage(null)}
-              />
-            </div>
-          )}
           {credentialsQuery.isLoading && <p className="rounded-xl bg-stone-50 p-4 text-sm text-stone-500">正在加载账号...</p>}
           {credentialsQuery.error ? <NativeErrorNotice title="账号加载失败" error={credentialsQuery.error} retryLabel="重试加载账号" retrying={credentialsQuery.isFetching} onRetry={() => void credentialsQuery.refetch()} /> : null}
           {!credentialsQuery.isLoading && !credentialsQuery.error && credentials.length === 0 && (
@@ -7709,7 +6171,7 @@ export function AccountsScreen({
               className="flex min-h-0 flex-1 items-center justify-center rounded-xl border border-dashed border-stone-300 bg-stone-50 p-6 text-center text-sm text-stone-500"
               data-testid="account-empty-state"
             >
-              空空如也
+              {accountKeyword ? "没有匹配的账号" : "空空如也"}
             </div>
           )}
           {batchStatusMutation.error && (
@@ -7738,9 +6200,8 @@ export function AccountsScreen({
           {credentials.map((credential, credentialIndex) => {
                   const subscriptionType = officialSubscriptionType(credential);
                   const subscriptionTypeDisplay = formatSubscriptionType(subscriptionType);
-                  const primaryRemain = officialPrimaryRemain(credential);
-                  const weeklyRemain = officialWeeklyRemain(credential);
-                  const latestReset = officialLatestResetLabel(credential);
+                  const quotaDisplay = officialQuotaDisplay(credential);
+                  const resetWindows = quotaDisplay.windows.filter((window) => window.resetAt !== null);
                   const credits = officialCredits(credential);
                   const retryLabel = credentialRetryLabel(credential);
                   const cooldownState = credentialCooldownState(credential, cooldownNow);
@@ -7752,11 +6213,14 @@ export function AccountsScreen({
                   const modelIssues = credentialModelIssues(credential, cooldownNow);
                   const baseUrlLink = credentialBaseUrlLink(credential);
                   const credentialConfig = parseJsonObject(credential.config_json);
-                  const credentialRelayBalanceEnabled =
-                    credential.kind === "api" &&
-                    relayBalanceFormFromConfig(credentialConfig).provider !== "none";
-                  const relayBalanceSnapshot = relayBalanceSnapshotFromConfig(credentialConfig);
-                  const relayBalanceStatus = relayBalanceStatusById[credential.id];
+                  const balanceForm = relayBalanceFormFromConfig(
+                    credentialConfig,
+                    providerCatalog.data?.providers.find((provider) => provider.id === credential.provider),
+                  );
+                  const credentialRelayBalanceEnabled = credential.kind === "api" && canRefreshBalance(balanceForm);
+                  const relayBalanceSnapshot = credentialRelayBalanceEnabled ? relayBalanceSnapshotFromConfig(credentialConfig) : null;
+                  const status = relayBalanceStatusById[credential.id];
+                  const relayBalanceStatus = credentialRelayBalanceEnabled && status?.scope === balanceScope(credentialConfig) ? status : undefined;
                   // A failed refresh must not hide the reading that is still in
                   // the config. The batch path writes an `error` for every account
                   // whose panel did not answer, so nulling the snapshot here turned
@@ -7795,7 +6259,9 @@ export function AccountsScreen({
                   const relayBalanceToneClass =
                     relayBalanceTag?.toneClass ??
                     (relayBalanceError ? "bg-rose-50 text-rose-700" : "bg-teal-50 text-teal-800");
-                  const relayBalanceBlock = !relayBalanceRefreshable ? (
+                  const relayBalanceBlock = credential.kind === "api" && balanceForm.provider === "unavailable" ? (
+                    <span className="text-xs text-amber-700" title={balanceForm.unavailableId}>余额驱动不可用</span>
+                  ) : !relayBalanceRefreshable ? (
                     relayBalanceTag ? (
                       <span
                         className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${relayBalanceTag.toneClass}`}
@@ -7910,10 +6376,10 @@ export function AccountsScreen({
                       key: "direct",
                       ariaLabel: active ? `${credential.display_name} 直连中，恢复算力池` : `启用 ${credential.display_name} 的直连模式`,
                       menuLabel: active ? "直连中 · 恢复算力池" : "启用直连模式",
-                      title: !configWriteEnabled ? configWriteReason : active ? "当前账号直连中；点击选择客户端并恢复算力池" : "仅将对应的 Codex / Claude 原生客户端切换到此账号直连",
+                      title: !configWriteEnabled ? configWriteReason : active ? "当前账号直连中；点击选择客户端并恢复算力池" : "选择兼容的原生客户端切换到此账号直连",
                       disabled: !configWriteEnabled || directModeMutation.isPending || directModesQuery.isPending || directModesQuery.isError,
                       onClick: () => {
-                        if (active) { onOpenClientSetup?.(activePlatform, directStatus.client_key); }
+                        if (active) { onOpenClientSetup?.(directStatus.platform, directStatus.client_key); }
                         else requestDirectMode(credential);
                       },
                       inlineToneClass: active ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100" : "border-stone-200 text-stone-700 hover:bg-stone-50",
@@ -8089,65 +6555,23 @@ export function AccountsScreen({
                         </button>
                       </CredentialFailureTooltip>
                     ) : null;
-                  // The model list gets a line of its own in both layouts: it can carry
-                  // four tags on its own, and inline it pushed the status badges past a
-                  // wrap where they were easy to miss.
-                  const modelListBlock = accountDisplayPreferences.showModelList ? (
-                    <ModelMappingSummary
-                      baselineModels={activePlatform === "codex" ? routePoolQuery.data?.baseline_models : undefined}
-                      platform={activePlatform}
-                      mappings={modelMappings}
-                    />
-                  ) : null;
-                  // Switch 显示模型列表 off and the models have nowhere left to go, so the
-                  // stats line doubles as their slot: click it to swap the numbers for a
-                  // dot-separated model list in the very same type, click again to swap
-                  // back. The swap is list-wide, so one click never leaves half the rows
-                  // showing models and half showing counts. Null while the tag row is on
-                  // — there is nothing to reveal.
-                  const modelLineToggle = accountDisplayPreferences.showModelList
-                    ? null
-                    : (() => {
-                        const summary = statsLineShowsModels
-                          ? modelSummaryLine(
-                              activePlatform,
-                              modelMappings,
-                              activePlatform === "codex" ? routePoolQuery.data?.baseline_models : undefined,
-                            )
-                          : null;
-                        return {
-                          showsModels: statsLineShowsModels,
-                          text: summary?.text ?? "",
-                          title: summary?.title ?? "点击把所有账号的这一行换成模型列表",
-                        };
-                      })();
-                  // 请求耗时 is off by default and lives at the right end of the stats
-                  // line. Only wall-clock duration is recorded (`duration_ms` in the
-                  // proxy's usage-event metadata), so this is the whole request, and
-                  // nothing here claims to be a time-to-first-token — that number does
-                  // not exist anywhere in the pipeline yet.
-                  const latencyTag =
-                    accountDisplayPreferences.showLatencyStats &&
-                    credential.last_duration_ms != null ? (
-                      <span
-                        data-testid={`account-latency-${credential.id}`}
-                        title={
-                          credential.avg_recent_duration_ms != null
-                            ? `最近 10 次成功请求平均 ${formatRequestDuration(credential.avg_recent_duration_ms)}（最近一次 ${formatRequestDuration(credential.last_duration_ms)}）`
-                            : `最近一次请求 ${formatRequestDuration(credential.last_duration_ms)}；还没有成功的请求可以求平均`
-                        }
-                      >
-                        耗时 {formatRequestDuration(credential.last_duration_ms)}
-                      </span>
-                    ) : null;
-                  const resetTimeTag = accountDisplayPreferences.showResetTime && latestReset ? (
-                    <span
-                      className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700"
-                      data-testid={`account-reset-time-${credential.id}`}
-                      title="最近重置时间"
-                    >
-                      重置 {latestReset}
-                    </span>
+                  const resetTimeTag = accountDisplayPreferences.showResetTime ? (
+                    <>
+                      {resetWindows.length > 0 && (
+                        <span data-testid={`account-reset-time-${credential.id}`} className="inline-flex flex-wrap gap-x-2" title="各额度窗口重置时间">
+                          {resetWindows.map((window) => (
+                            <span key={window.id}>
+                              {window.label === "5H额度" ? "5H" : window.label}重置 {window.resetAt}
+                            </span>
+                          ))}
+                        </span>
+                      )}
+                      {quotaDisplay.updatedAt && (
+                        <span data-testid={`account-quota-updated-${credential.id}`} title="额度最后刷新时间">
+                          额度刷新 {quotaDisplay.updatedAt}
+                        </span>
+                      )}
+                    </>
                   ) : null;
                   const creditsTags = credits ? (
                     <>
@@ -8273,130 +6697,35 @@ export function AccountsScreen({
                             订阅 {subscriptionTypeDisplay.label}
                           </span>
                         )}
-                        {primaryRemain != null && (
+                        {quotaDisplay.notice && (
+                          <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-500"
+                            data-testid={`account-quota-unavailable-${credential.id}`} title={quotaDisplay.notice.title}>
+                            {quotaDisplay.notice.label}
+                          </span>
+                        )}
+                        {quotaDisplay.windows.map((window) => window.remaining !== null && (
                           <span
+                            key={window.id}
                             className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-semibold text-violet-800"
-                            title="5小时额度剩余"
+                            title={`${window.label}剩余${window.unit === "percent" ? "（百分比）" : window.unit === "count" ? "（数量）" : ""}${window.resetAt ? `；重置时间 ${window.resetAt}` : ""}`}
                           >
-                            5H额度 {primaryRemain}
+                            {window.label} {window.remaining}{window.unit === "percent" ? "%" : ""}
                           </span>
-                        )}
-                        {weeklyRemain != null && (
-                          <span
-                            className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800"
-                            title="周额度剩余"
-                          >
-                            周额度 {weeklyRemain}
-                          </span>
-                        )}
+                        ))}
                         {creditsTags}
                         {relayBalanceBlock}
                         {cardLayout ? null : concurrencyBadge}
                     </>
                   );
-                  const statsLine = (() => {
-                          const requestStats = credentialRequestStats(credential);
-                          const statsMappings = parseModelMappingsFromConfig(credential.config_json);
-                          const displayMappings = expandDisplayModelMappings(
-                            credential.platform,
-                            statsMappings,
-                          );
-                          const modelCount = new Set(
-                            statsMappings.map((mapping) => mapping.to.trim()).filter(Boolean),
-                          ).size;
-                          return (
-                            <>
-                              <StatsDetailsPopover
-                                label="模型映射详情"
-                                trigger={`${modelCount}个模型`}
-                                width={360}
-                              >
-                                <p className="mb-1.5 text-[11px] font-semibold text-stone-950">
-                                  完整模型映射
-                                </p>
-                                {displayMappings.length > 0 ? (
-                                  <ul className="space-y-1 font-mono text-[10px] leading-5 text-stone-800">
-                                    {displayMappings.map((mapping, index) => (
-                                      <li key={`${mapping.alias}-${index}`}>
-                                        {mapping.alias} → {mapping.target}
-                                        {mapping.label ? ` · ${mapping.label}` : ""}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                ) : (
-                                  <p className="text-[10px] leading-5 text-stone-500">
-                                    {modelSummaryLine(
-                                      credential.platform,
-                                      statsMappings,
-                                      routePoolQuery.data?.baseline_models,
-                                    ).title}
-                                  </p>
-                                )}
-                              </StatsDetailsPopover>
-                              {requestStats.requestCount <= 0 ? (
-                                <span>暂无请求</span>
-                              ) : (
-                                <>
-                                  <span>请求 {requestStats.requestCount}</span>
-                                  {/* A card is too narrow for the breakdown, same as a
-                                      list squeezed against the sidebar. */}
-                                  <span
-                                    className={
-                                      cardLayout || sidebarCollapsed ? "hidden" : "max-[599px]:hidden"
-                                    }
-                                  >
-                                    {` · 成功 ${requestStats.successCount} · 失败 ${requestStats.failureCount}`}
-                                  </span>
-                                  <StatsDetailsPopover
-                                    label="请求统计详情"
-                                    trigger={`成功率 ${requestStats.rateLabel}`}
-                                    triggerLabel={`成功率 ${requestStats.rateLabel} 详情`}
-                                    triggerClassName="font-semibold text-stone-700 hover:text-stone-950"
-                                  >
-                                    <p className="mb-1.5 text-[11px] font-semibold text-stone-950">
-                                      请求统计
-                                    </p>
-                                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px]">
-                                      <dt className="text-stone-400">请求</dt>
-                                      <dd className="text-right font-mono text-stone-800">
-                                        {requestStats.requestCount}
-                                      </dd>
-                                      <dt className="text-stone-400">成功 / 失败</dt>
-                                      <dd className="text-right font-mono text-stone-800">
-                                        {requestStats.successCount} / {requestStats.failureCount}
-                                      </dd>
-                                      <dt className="text-stone-400">成功率</dt>
-                                      <dd className="text-right font-mono text-stone-800">
-                                        {requestStats.rateLabel}
-                                      </dd>
-                                      <dt className="text-stone-400">最近耗时</dt>
-                                      <dd className="text-right font-mono text-stone-800">
-                                        {credential.last_duration_ms == null
-                                          ? "—"
-                                          : formatRequestDuration(credential.last_duration_ms)}
-                                      </dd>
-                                      <dt className="text-stone-400">平均耗时</dt>
-                                      <dd className="text-right font-mono text-stone-800">
-                                        {credential.avg_recent_duration_ms == null
-                                          ? "—"
-                                          : formatRequestDuration(credential.avg_recent_duration_ms)}
-                                      </dd>
-                                      <dt className="text-stone-400">并发</dt>
-                                      <dd className="text-right font-mono text-stone-800">
-                                        {credential.active_request_count ?? 0}/{credential.max_concurrency}
-                                      </dd>
-                                    </dl>
-                                  </StatsDetailsPopover>
-                                </>
-                              )}
-                              {credential.batch_id && (
-                                <span title={credential.batch_name?.trim() || credential.batch_id}>
-                                  {` · 批量 ${credential.batch_name?.trim() || shortId(credential.batch_id)}`}
-                                </span>
-                              )}
-                            </>
-                          );
-                  })();
+                  const statsMappings = parseModelMappingsFromConfig(credential.config_json);
+                  const statsLine = (
+                    <AccountStatsStrip
+                      credential={credential}
+                      modelMappings={statsMappings}
+                      baselineModels={credential.platform === "codex" ? routePoolQuery.data?.baseline_models : undefined}
+                      onEditConcurrency={() => openQuickEditConcurrency(credential)}
+                    />
+                  );
                   const actionsBlock = (
                     <div className="flex shrink-0 flex-nowrap items-center justify-end gap-1">
                       {rowActionsInMenu ? (
@@ -8430,7 +6759,10 @@ export function AccountsScreen({
                                   className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[12px] font-medium text-stone-700 motion-control hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45"
                                   disabled={action.disabled}
                                   key={action.key}
-                                  onClick={() => {
+                                  onClick={(event) => {
+                                    // The menu item unmounts; return to its persistent row trigger instead.
+                                    if (action.key === "edit") event.currentTarget.closest("[data-account-action-menu]")
+                                      ?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
                                     setOpenActionMenuId(null);
                                     action.onClick();
                                   }}
@@ -8469,15 +6801,6 @@ export function AccountsScreen({
                       )}
                     </div>
                   );
-                  // Without stats the footer still has to render when a counter is
-                  // live, otherwise turning off 请求统计 would also hide 并发/冷却.
-                  const cardFooterVisible = Boolean(
-                    accountDisplayPreferences.showRequestStats ||
-                      latencyTag ||
-                      resetTimeTag ||
-                      concurrencyBadge ||
-                      cooldownBadge,
-                  );
                   if (cardLayout) {
                     return (
                       <Fragment key={credential.id}>
@@ -8505,40 +6828,18 @@ export function AccountsScreen({
                             {actionsBlock}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">{badges}</div>
-                          {modelListBlock ? (
-                            <div
-                              className="flex min-w-0 flex-wrap items-center gap-1.5"
-                              data-testid={`account-model-list-${credential.id}`}
-                            >
-                              {modelListBlock}
-                            </div>
-                          ) : null}
-                          {/* mt-auto keeps the footer pinned to the bottom so the
-                              footers of a grid row stay on one baseline. The live
-                              counters sit at its right end, away from the stats. */}
-                          {cardFooterVisible ? (
-                            <div
-                              className="mt-auto flex items-center gap-2 border-t border-stone-200/70 pt-1.5"
-                              data-testid={`account-card-footer-${credential.id}`}
-                            >
-                              {accountDisplayPreferences.showRequestStats ? (
-                                <p className="min-w-0 flex-1 truncate text-[11px] text-stone-500">
-                                  {statsLine}
-                                </p>
-                              ) : null}
-                              {latencyTag}
-                              {resetTimeTag}
-                              {concurrencyBadge || cooldownBadge ? (
-                                // ml-auto rather than justify-between: with the stats
-                                // line hidden the counters are the only child, and
-                                // justify-between would leave them at the left edge.
-                                <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                                  {concurrencyBadge}
-                                  {cooldownBadge}
-                                </span>
-                              ) : null}
-                            </div>
-                          ) : null}
+                          <div
+                            className="mt-auto flex flex-wrap items-center gap-2 border-t border-stone-200/70 pt-1.5"
+                            data-testid={`account-card-footer-${credential.id}`}
+                          >
+                            {statsLine}
+                            {resetTimeTag || cooldownBadge ? (
+                              <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                                {resetTimeTag}
+                                {cooldownBadge}
+                              </span>
+                            ) : null}
+                          </div>
                         </article>
                       </Fragment>
                     );
@@ -8564,48 +6865,10 @@ export function AccountsScreen({
                         {nameBlock}
                         {badges}
                       </div>
-                      {modelListBlock ? (
-                        <div
-                          className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5"
-                          data-testid={`account-model-list-${credential.id}`}
-                        >
-                          {modelListBlock}
-                        </div>
-                      ) : null}
-                      {accountDisplayPreferences.showRequestStats || latencyTag || resetTimeTag ? (
-                        <div className="mt-0.5 flex min-w-0 shrink-0 items-center gap-2 text-[11px] text-stone-500">
-                          {accountDisplayPreferences.showRequestStats ? (
-                            modelLineToggle ? (
-                              <button
-                                aria-label={
-                                  modelLineToggle.showsModels
-                                    ? "全部账号改显示请求统计"
-                                    : "全部账号改显示模型列表"
-                                }
-                                aria-pressed={modelLineToggle.showsModels}
-                                // It is a line of text that happens to be clickable, so
-                                // the global button chrome — a 1px hover lift and a press
-                                // scale from styles.css, plus the radius and shadow that
-                                // drew a ghost border around the sentence — is cancelled
-                                // here. Only the colour shifts; `data-plain-text` leaves
-                                // box-shadow free for the focus ring.
-                                className={`min-w-0 ${STATS_LINE_WIDTH} truncate rounded text-left motion-control hover:translate-y-0 hover:text-stone-700 active:translate-y-0 active:scale-100`}
-                                data-plain-text=""
-                                data-testid={`account-stats-line-${credential.id}`}
-                                onClick={() => setStatsLineShowsModels((current) => !current)}
-                                title={modelLineToggle.title}
-                                type="button"
-                              >
-                                {modelLineToggle.showsModels ? modelLineToggle.text : statsLine}
-                              </button>
-                            ) : (
-                              <p className={`min-w-0 ${STATS_LINE_WIDTH} truncate`}>{statsLine}</p>
-                            )
-                          ) : null}
-                          {latencyTag}
-                          {resetTimeTag}
-                        </div>
-                      ) : null}
+                      <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-stone-500">
+                        {statsLine}
+                        {resetTimeTag}
+                      </div>
                     </div>
                     {actionsBlock}
                   </div>
@@ -8736,10 +6999,11 @@ export function AccountsScreen({
                 );
               }
               const group = item.group;
+              const label = routePoolGroupLabel(group, routePoolGroups, t);
               const selected = group.id === selectedGroupId;
               return (
                 <button
-                  aria-label={`${group.name}${group.is_active ? "，当前激活" : ""}`}
+                  aria-label={`${label}${group.is_active ? "，当前激活" : ""}`}
                   aria-pressed={selected}
                   className={`relative inline-flex h-6 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-semibold motion-control ${selected ? "bg-stone-900 text-white shadow-sm" : "text-stone-600 hover:bg-stone-100"}`}
                   key={group.id}
@@ -8754,10 +7018,10 @@ export function AccountsScreen({
                       openGroupEditor(group);
                     }
                   }}
-                  title={`${group.name} · ${group.account_count} 个账号${group.is_internal ? " · 内部" : ""}${group.is_active ? " · 当前承接普通路由" : ""}（右键编辑）`}
+                  title={`${label} · ${group.account_count} 个账号${group.is_internal ? " · 内部" : ""}${group.is_active ? " · 当前承接普通路由" : ""}（右键编辑）`}
                   type="button"
                 >
-                  <span className="whitespace-nowrap">{group.name}</span>
+                  <span className="whitespace-nowrap">{label}</span>
                   {group.is_active ? (
                     <span aria-hidden="true" className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400 ring-1 ring-amber-500/40" data-testid="active-route-group-dot" />
                   ) : null}
@@ -8979,7 +7243,7 @@ export function AccountsScreen({
         </div>
       )}
 
-      {modelTestDialogOpen && (
+      {modelTestDialogOpen && modelTestAccount && (
         <div className="motion-overlay fixed inset-0 z-50 grid place-items-center bg-stone-950/35 p-4 backdrop-blur-sm"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
@@ -8997,7 +7261,7 @@ export function AccountsScreen({
                   {platformLabels[activePlatform]}
                 </p>
                 <h3 className="mt-0.5 text-lg font-semibold text-stone-950">
-                  {modelTestAccount ? `真实生成测试 ${modelTestAccount.display_name}` : "真实生成测试算力池路由"}
+                  {`真实生成测试 ${modelTestAccount.display_name}`}
                 </h3>
                 <p className="mt-1 text-[12px] text-stone-500">
                   会向上游发起一次真实生成请求；cc-switch 的站点可达测试仅代表 Base URL 可访问。模型可选，留空使用当前平台默认测试模型。
@@ -9101,9 +7365,7 @@ export function AccountsScreen({
                 disabled={
                   modelTestMutation.isPending ||
                   !modelTestEnabled ||
-                  (modelTestAccount
-                    ? !credentialKindAllowed(modelTestRule, modelTestAccount.kind)
-                    : !hasEligiblePoolModelTestCredential)
+                  !credentialKindAllowed(modelTestRule, modelTestAccount.kind)
                 }
                 onClick={submitModelTest}
                 title={!modelTestEnabled ? modelTestReason : undefined}
@@ -9116,269 +7378,12 @@ export function AccountsScreen({
         </div>
       )}
 
-      {liveLogOpen && (
-        <div className="motion-overlay fixed inset-0 z-50 grid place-items-center bg-stone-950/35 p-4 backdrop-blur-sm"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setLiveLogOpen(false);
-            }
-          }}
-        >
-          <div
-            aria-label="实时日志弹窗"
-            className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-2xl border border-stone-200 bg-white p-4 shadow-2xl"
-            role="dialog"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-sm font-semibold text-stone-900">实时日志</h2>
-                <p className="mt-0.5 text-[11px] text-stone-500">
-                  实时显示经本机路由代理转发的请求，含协议转换的四个阶段（原始请求 / 发往上游 / 上游原始返回 / 最终返回），便于排查出错。仅当前平台，最多保留最近 {LIVE_LOG_MAX_ENTRIES} 条，并同时落盘，重启后仍在。
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {desktop ? (
-                  <button
-                    className={`${primaryButtonClass} whitespace-nowrap`}
-                    disabled={liveLogExportPending}
-                    onClick={() => void handleExportDiagnostics()}
-                    type="button"
-                  >
-                    {liveLogExportPending ? "导出中…" : "导出排错数据"}
-                  </button>
-                ) : null}
-                <button className={`${secondaryButtonClass} whitespace-nowrap`} onClick={() => setLiveLogEntries([])} type="button">
-                  清空
-                </button>
-                <button aria-label="关闭" onClick={() => setLiveLogOpen(false)} type="button">
-                  <X className="h-4 w-4 text-stone-500" />
-                </button>
-              </div>
-            </div>
-            {liveLogExportMessage ? (
-              <p
-                className={`mt-2 text-[11px] ${
-                  liveLogExportMessage.kind === "error" ? "text-red-600" : "text-stone-500"
-                }`}
-                role="status"
-              >
-                {liveLogExportMessage.text}
-              </p>
-            ) : null}
-            <p className="mt-1 text-[10px] text-stone-400">
-              导出包含实时日志全文、应用与系统版本、脱敏后的设置摘要和账号概况，压缩后可直接发送。
-            </p>
-            <div className="mt-3 flex-1 overflow-auto rounded-lg border border-stone-200">
-              {liveLogEntries.length === 0 ? (
-                <p className="p-6 text-center text-[12px] text-stone-400">
-                  暂无请求。通过算力池发起一次请求后会实时出现在这里。
-                </p>
-              ) : (
-                <ul className="divide-y divide-stone-100">
-                  {[...liveLogEntries].reverse().map((entry) => (
-                    <li key={entry.id}>
-                      <button
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-stone-50"
-                        onClick={() =>
-                          setExpandedLiveLogId((current) => (current === entry.id ? null : entry.id))
-                        }
-                        type="button"
-                      >
-                        <span
-                          className={`inline-flex min-w-9 justify-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${entry.success ? "bg-emerald-50 text-emerald-600" : "bg-red-50 text-red-600"}`}
-                        >
-                          {entry.status ?? "ERR"}
-                        </span>
-                        <span className="font-mono text-[11px] text-stone-600">
-                          {entry.requested_model ?? "?"}
-                        </span>
-                        {entry.bridge ? (
-                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-600">
-                            协议转换
-                          </span>
-                        ) : null}
-                        {entry.notes && entry.notes.length > 0 ? (
-                          <span
-                            className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600"
-                            title={entry.notes.join("\n")}
-                          >
-                            提示
-                          </span>
-                        ) : null}
-                        <span className="truncate text-[11px] text-stone-500">{entry.credential_name}</span>
-                        <span className="ml-auto shrink-0 text-[10px] text-stone-400">
-                          {formatUsageTime(entry.created_at)} · {entry.duration_ms}ms
-                        </span>
-                      </button>
-                      {expandedLiveLogId === entry.id ? (
-                        <div className="space-y-2 bg-stone-50 px-3 pb-3 pt-1">
-                          {entry.error_message ? (
-                            <p className="text-[11px] text-red-600">{entry.error_message}</p>
-                          ) : null}
-                          {entry.notes && entry.notes.length > 0 ? (
-                            <ul className="space-y-0.5">
-                              {entry.notes.map((note, index) => (
-                                <li key={index} className="text-[11px] text-amber-600">
-                                  ⚠ {note}
-                                </li>
-                              ))}
-                            </ul>
-                          ) : null}
-                          <LiveLogStage title="原始请求" body={entry.client_request} />
-                          {entry.target_url ? (
-                            <LiveLogStage title="上游地址" body={entry.target_url} />
-                          ) : null}
-                          {entry.upstream_headers ? (
-                            <LiveLogStage title="上游请求头" body={entry.upstream_headers} />
-                          ) : null}
-                          <LiveLogStage title="发往上游" body={entry.upstream_request} />
-                          <LiveLogStage title="上游原始返回" body={entry.upstream_response} />
-                          <LiveLogStage
-                            title="最终返回"
-                            body={
-                              liveLogStagesIdentical(entry) ? "（与上游原始返回一致）" : entry.final_response
-                            }
-                          />
-                          <LiveLogReasoningNote entry={entry} />
-                          {entry.truncated ? (
-                            <p className="text-[10px] text-stone-400">
-                              {liveLogTruncationLabel(entry)}
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-      {baselineModelsDialogOpen && (
-        <CodexBaselineModelsDialog
-          defaultModels={routePoolQuery.data?.default_baseline_models ?? []}
-          error={
-            saveBaselineModelsMutation.error
-              ? formatApiError(saveBaselineModelsMutation.error, "保存 Codex 基线模型失败。")
-              : null
-          }
-          loading={saveBaselineModelsMutation.isPending}
-          models={routePoolQuery.data?.baseline_models ?? []}
-          onClose={() => setBaselineModelsDialogOpen(false)}
-          onSave={(models) => saveBaselineModelsMutation.mutate(models)}
-        />
-      )}
-      {routePoolModelsDialogOpen && (
-        <div className="motion-overlay fixed inset-0 z-50 grid place-items-center bg-stone-950/35 p-4 backdrop-blur-sm"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setRoutePoolModelsDialogOpen(false);
-            }
-          }}
-        >
-          <div
-            aria-label="算力池模型列表"
-            className="w-full max-w-lg rounded-2xl border border-stone-200 bg-white p-4 shadow-2xl"
-            role="dialog"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">
-                  {platformLabels[activePlatform]}
-                </p>
-                <h3 className="mt-0.5 text-lg font-semibold text-stone-950">算力池模型列表</h3>
-                <p className="mt-1 text-[12px] text-stone-500">
-                  当前列表来自本地路由代理 `/v1/models`，表示算力池对外公开的模型集合。
-                </p>
-              </div>
-              <button
-                aria-label="关闭算力池模型列表"
-                className="rounded-xl border border-stone-200 p-1.5 text-stone-500 motion-control hover:bg-stone-50"
-                onClick={closeRoutePoolModelsDialog}
-                type="button"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            {routePoolModelsMutation.isPending ? (
-              <div className="mt-4 flex items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-3 text-[12px] text-sky-900">
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                正在读取模型列表...
-              </div>
-            ) : routePoolModelsMutation.isError ? (
-              <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-[12px] font-medium text-amber-900" role="alert">
-                {formatApiError(routePoolModelsMutation.error, "获取算力池模型列表失败。")}
-              </p>
-            ) : (
-              <div className="mt-4">
-                {routePoolModelsMutation.data && routePoolModelsMutation.data.length > 0 ? (
-                  <div className="grid max-h-72 gap-1.5 overflow-y-auto rounded-xl border border-stone-200 bg-stone-50 p-2">
-                    {routePoolModelsMutation.data.map((model) => {
-                      const mappingTargets = poolModelMappingTargets.get(model.id.trim().toLowerCase());
-                      const reasoningLevels = model.supported_reasoning_levels ?? [];
-                      const contextWindow = normalizeCodexContextWindow(model.context_window);
-                      return (
-                        <div className="flex gap-3 rounded-lg bg-white px-3 py-2" key={model.id}>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-3">
-                              <span
-                                className="min-w-0 truncate font-mono text-[12px] font-semibold text-stone-800"
-                                title={model.id}
-                              >
-                                {model.id}
-                              </span>
-                              {model.owned_by ? (
-                                <span className="shrink-0 text-[11px] text-stone-500">{model.owned_by}</span>
-                              ) : null}
-                            </div>
-                            {mappingTargets?.length ? (
-                              <p className="mt-0.5 break-words text-[11px] leading-4 text-sky-700">
-                                映射的上游模型：{mappingTargets.join("、")}
-                              </p>
-                            ) : null}
-                            {reasoningLevels.length > 0 ? (
-                              <p className="mt-0.5 break-words text-[11px] leading-4 text-violet-700">
-                                推理等级：{reasoningLevels.map((level) => level.effort).join("、")}
-                                {model.default_reasoning_level
-                                  ? ` · 默认 ${model.default_reasoning_level}`
-                                  : ""}
-                              </p>
-                            ) : null}
-                            {contextWindow ? (
-                              <p className="mt-0.5 text-[11px] leading-4 text-emerald-700">
-                                上下文：{codexContextWindowLabel(contextWindow)}
-                              </p>
-                            ) : null}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="rounded-xl border border-dashed border-stone-300 bg-stone-50 px-3 py-4 text-center text-[12px] text-stone-500">
-                    当前算力池没有可公开的模型。
-                  </p>
-                )}
-              </div>
-            )}
-
-            <div className="mt-4 flex justify-end border-t border-stone-100 pt-3">
-              <button className={secondaryButtonClass} onClick={closeRoutePoolModelsDialog} type="button">
-                关闭
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pendingDirectCredential ? (
+      {pendingDirectCredential && directModeSupported && configWriteEnabled ? (
         <DirectModeDialog
           accountName={pendingDirectCredential.display_name}
           targets={directTargetsQuery.data ?? []}
-          targetsLoading={directTargetsQuery.isPending}
-          targetsError={directTargetsQuery.isError ? "无法检查可用的原生客户端，请重试。" : null}
+          targetsLoading={directTargetsQuery.isLoading}
+          targetsError={directTargetsQuery.error ? formatApiError(directTargetsQuery.error, "读取兼容客户端失败。") : null}
           loading={directModeMutation.isPending}
           error={directModeError}
           onClose={() => { if (!directModeMutation.isPending) setPendingDirectCredential(null); }}
@@ -9571,14 +7576,13 @@ export function AccountsScreen({
 
       {createOpen && (
         <div className="motion-overlay fixed inset-0 z-50 grid place-items-center bg-stone-950/35 p-4 backdrop-blur-sm"
-          style={codexOAuthOpen ? { visibility: "hidden" } : undefined}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
-              setCreateOpen(false);
+              cancelCreate();
             }
           }}
         >
-          <div aria-label="新增账号" aria-modal="true" role="dialog" className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white p-4 shadow-2xl">
+          <div {...createDialog} aria-label="新增账号" aria-modal="true" role="dialog" className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white p-4 shadow-2xl">
             <div className="flex shrink-0 items-center justify-between gap-4">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">
@@ -9589,7 +7593,7 @@ export function AccountsScreen({
               <button
                 aria-label="关闭新增账号"
                 className="rounded-xl border border-stone-200 p-1.5 text-stone-500 motion-control hover:bg-stone-50"
-                onClick={() => setCreateOpen(false)}
+                onClick={cancelCreate}
                 type="button"
               >
                 <X className="h-4 w-4" />
@@ -9597,19 +7601,19 @@ export function AccountsScreen({
             </div>
 
             <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
-            <div className="grid gap-1 rounded-xl bg-stone-100 p-1 sm:grid-cols-3">
+            <div className="grid gap-1 rounded-xl bg-stone-100 p-1 sm:grid-cols-4">
               {[
                 ["api", "API 账号"],
-                ...(!mediaView ? [["official", "批量导入"], ["external", "导入其他客户端"]] : []),
+                ...(!mediaView ? [["oauth", "OAuth 导入"], ["official", "批量导入"], ["external", "导入其他客户端"]] : []),
               ].map(([mode, label]) => (
                 <button
                   className={`rounded-lg px-3 py-1.5 text-[13px] font-semibold motion-control ${
                     createMode === mode ? "bg-white text-stone-950 shadow-sm" : "text-stone-500"
                   }`}
-                  disabled={mode === "official" && !officialImportEnabled}
+                  disabled={oauthBusy || createMutation.isPending || ((mode === "official" || mode === "oauth") && !officialImportEnabled)}
                   key={mode}
                   onClick={() => setCreateMode(mode as CreateMode)}
-                  title={mode === "official" && !officialImportEnabled ? officialImportReason : undefined}
+                  title={(mode === "official" || mode === "oauth") && !officialImportEnabled ? officialImportReason : undefined}
                   type="button"
                 >
                   {label}
@@ -9700,6 +7704,7 @@ export function AccountsScreen({
                 {createTab === "basic" ? (
                   <>
                     <PresetFields
+                      extraPresets={pluginPresets}
                       capabilityFilter={capabilityFilter}
                       modelMappings={apiMappings}
                       interfaceFormat={apiInterfaceFormat}
@@ -9708,7 +7713,7 @@ export function AccountsScreen({
                       idPrefix="创建"
                       labelClass={labelClass}
                       onApply={(preset) => {
-                        setApiBaseUrl(preset.baseUrl);
+                        changePanelUrl(preset.baseUrl, false);
                         setApiBaseUrlAdjustment(null);
                         setApiInterfaceFormat(preset.interfaceFormat);
                         setApiMappings(mappingsWithMediaCapability(preset.modelMappings.map((mapping) => ({ ...mapping })), capabilityFilter));
@@ -9728,22 +7733,7 @@ export function AccountsScreen({
                         value={apiName}
                       />
                     </label>
-                    <label className={labelClass}>
-                      API 账号来源
-                      <select
-                        aria-label="API 账号来源"
-                        className={fieldClass}
-                        onChange={(event) => setApiProvider((event.target.value || null) as ApiAccountProvider | null)}
-                        value={apiProvider ?? ""}
-                      >
-                        <option value="">自动识别</option>
-                        {apiAccountProviders.map((item) => (
-                          <option key={item.value} value={item.value}>
-                            {item.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <ProviderPicker picker={createProvider} fieldClass={fieldClass} labelClass={labelClass} />
                     <label className={labelClass}>
                       API Key
                       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
@@ -9798,7 +7788,7 @@ export function AccountsScreen({
                         aria-label="Base URL"
                         className={fieldClass}
                         onChange={(event) => {
-                          setApiBaseUrl(event.target.value);
+                          changePanelUrl(event.target.value, false);
                           setApiBaseUrlAdjustment(null);
                           setApiFetchedModels([]);
                           setApiFetchModelsError(null);
@@ -9823,7 +7813,7 @@ export function AccountsScreen({
                             setApiInterfaceFormat(interfaceFormat);
                             setApiBaseUrlAdjustment(adjustment);
                             if (adjustment) {
-                              setApiBaseUrl(adjustment.adjustedBaseUrl);
+                              changePanelUrl(adjustment.adjustedBaseUrl, false);
                             }
                             setApiFetchedModels([]);
                             setApiFetchModelsError(null);
@@ -9874,7 +7864,6 @@ export function AccountsScreen({
                       error={apiMappingsError}
                       fetchError={apiFetchModelsError}
                       fetchedModels={apiFetchedModels}
-                      interfaceFormat={apiInterfaceFormat}
                       isFetchingModels={apiFetchModelsMutation.isPending}
                       label="模型映射"
                       onChange={(next) => {
@@ -9887,8 +7876,9 @@ export function AccountsScreen({
                     />
                   </>
                 ) : null}
-                {createTab === "advanced" ? (
+                {createTab === "requestProcessing" ? (
                   <>
+                    <p className="text-xs text-stone-500">请求头设置插件：填写 User-Agent 后会自动添加到新账号。更多请求头规则可在创建后编辑此插件。</p>
                     <UserAgentFields
                       fieldClass={fieldClass}
                       idPrefix="创建"
@@ -9896,6 +7886,10 @@ export function AccountsScreen({
                       onChange={setApiUserAgent}
                       value={apiUserAgent}
                     />
+                  </>
+                ) : null}
+                {createTab === "advanced" ? (
+                  <>
                     {!mediaView ? <>
                     <RequestCompressionOption mode={apiRequestCompressionMode} baseUrl={apiBaseUrl} onChange={setApiRequestCompressionMode} />
                     <ContentRejectionCompatOption
@@ -9903,8 +7897,9 @@ export function AccountsScreen({
                       onChange={setApiContentRejectionCompat}
                     />
                     </> : null}
-                    <RelayBalanceFields
-                      allowCustom={false}
+                    <BalanceDriverField
+                      provider={createProvider.active}
+                      allowCustom={balanceFeature(createProvider.active)?.drivers.includes("custom") ?? false}
                       fieldClass={fieldClass}
                       idPrefix="创建"
                       labelClass={labelClass}
@@ -9975,6 +7970,16 @@ export function AccountsScreen({
               </div>
             )}
 
+            {createMode === "oauth" && (
+              <div className="mt-4 grid gap-3">
+                <label className={labelClass}>
+                  批量名称（选填）
+                  <input aria-label="OAuth 批量名称" className={fieldClass} value={oauthBatchName} onChange={(event) => setOAuthBatchName(event.target.value)} placeholder="不填写则不创建批次" />
+                </label>
+                <OAuthImportPanel text={oauthText} onChange={setOAuthText} disabled={!officialImportEnabled || createMutation.isPending} owner={oauthOwner} />
+              </div>
+            )}
+
             {createMode === "official" && (
               <div className="mt-4 grid gap-3">
                 <p className="text-[13px] leading-5 text-stone-600">
@@ -9983,12 +7988,6 @@ export function AccountsScreen({
                 <p className="text-[12px] leading-5 text-stone-500">
                   支持 Codex++ 完整配置导出，以及 Magpie 的 Sub2API / CLIProxyAPI 账号导出、providers.json / logins.json。可粘贴 JSON 或选择 JSON 文件；Magpie 加密备份请先在原客户端导出账号 JSON。
                 </p>
-                <OAuthImportPanel
-                  disabled={!officialImportEnabled}
-                  onChange={setOfficialText}
-                  owner={oauthOwner}
-                  text={officialText}
-                />
                 <details className="overflow-hidden rounded-xl border border-stone-200 bg-white">
                   <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-stone-100 px-3 py-2 text-[12px] font-semibold text-stone-700">
                     <ChevronDown className="h-3.5 w-3.5" />
@@ -10047,9 +8046,8 @@ export function AccountsScreen({
                   <input
                     aria-label="导入批量名称"
                     className={fieldClass}
-                    onChange={(event) => { setOfficialBatchName(event.target.value); setCodexOAuthError(null); }}
-                    placeholder="必填，用于标记本次批量导入"
-                    required
+                    onChange={(event) => setOfficialBatchName(event.target.value)}
+                    placeholder="不填写则不创建批次"
                     value={officialBatchName}
                   />
                 </label>
@@ -10070,23 +8068,6 @@ export function AccountsScreen({
                 </label>
                 <div className="grid gap-2">
                   <div className={`grid gap-2 ${activePlatform === "codex" ? "sm:grid-cols-2" : ""}`}>
-                    {activePlatform === "codex" && (
-                      <button
-                        aria-label="OAuth 登录 Codex"
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] font-semibold text-blue-900 motion-control hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
-                        disabled={!desktop || createMutation.isPending}
-                        onClick={() => {
-                          if (!officialBatchName.trim()) { setCodexOAuthError("批量名称不能为空"); return; }
-                          setCodexOAuthError(null);
-                          setCodexOAuthOpen(true);
-                        }}
-                        title={desktop ? "使用官方 Codex CLI 登录，不覆盖现有登录" : "此功能仅桌面端可用。"}
-                        type="button"
-                      >
-                        <KeyRound className="h-3.5 w-3.5" />
-                        OAuth 登录 Codex
-                      </button>
-                    )}
                     <button
                       aria-label="导入 JSON 文件"
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-[13px] font-semibold text-blue-900 motion-control hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
@@ -10099,7 +8080,6 @@ export function AccountsScreen({
                       导入 JSON 文件
                     </button>
                   </div>
-                  {codexOAuthError && <p role="alert" className="text-[12px] text-red-700">{codexOAuthError}</p>}
                   {!desktop && (
                     <p className="text-[12px] text-stone-500">此功能仅桌面端可用。</p>
                   )}
@@ -10143,7 +8123,7 @@ export function AccountsScreen({
             <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-stone-100 bg-white pt-3">
               <button
                 className={secondaryButtonClass}
-                onClick={() => setCreateOpen(false)}
+                onClick={cancelCreate}
                 type="button"
               >
                 取消
@@ -10151,8 +8131,8 @@ export function AccountsScreen({
               <button
                 className={primaryButtonClass}
                 disabled={
-                  createMutation.isPending ||
-                  (createMode === "official" && !officialImportEnabled) ||
+                  createMutation.isPending || oauthBusy ||
+                  ((createMode === "official" || createMode === "oauth") && !officialImportEnabled) ||
                   (createMode === "external" && externalSelectedIds.size === 0)
                 }
                 onClick={() => createMutation.mutate()}
@@ -10169,14 +8149,6 @@ export function AccountsScreen({
         </div>
       )}
 
-      {createOpen && codexOAuthOpen && activePlatform === "codex" && (
-        <CodexOAuthDialog
-          batchName={officialBatchName}
-          onClose={() => setCodexOAuthOpen(false)}
-          onImported={handleCodexOAuthImported}
-        />
-      )}
-
       {editingCredential && (
         <div className="motion-overlay fixed inset-0 z-50 flex justify-end bg-stone-950/28 backdrop-blur-sm"
           onMouseDown={(event) => {
@@ -10185,7 +8157,8 @@ export function AccountsScreen({
             }
           }}
         >
-          <aside className="m-3 h-[calc(100%-1.5rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-stone-200 bg-white p-4 shadow-2xl">
+          <aside {...editDialog} aria-label="编辑账号" aria-modal="true" role="dialog"
+            className="m-3 h-[calc(100%-1.5rem)] w-full max-w-2xl overflow-y-auto rounded-2xl border border-stone-200 bg-white p-4 shadow-2xl">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-stone-400">
@@ -10258,7 +8231,6 @@ export function AccountsScreen({
                   error={editModelMappingsError}
                   fetchError={editFetchModelsError}
                   fetchedModels={editFetchedModels}
-                  interfaceFormat={defaultInterfaceFormat(activePlatform)}
                   isFetchingModels={editFetchModelsMutation.isPending}
                   label="模型映射"
                   onChange={(next) => {
@@ -10337,383 +8309,16 @@ export function AccountsScreen({
                   </p>
                 </section>
               ) : null}
-              {editTab === "failure" ? (
+              {editTab === "requestProcessing" ? (
                 <>
-                  <section
-                    aria-label="账号失败处理策略"
-                    className="rounded-xl border border-blue-100 bg-blue-50/60 p-3"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-[13px] font-semibold text-stone-900">① 通用重试</p>
-                        <p className="mt-0.5 text-[11px] font-medium text-stone-500">
-                          所有可重试错误默认共用这个次数与等待节奏。想让某一类错误重试更多次，到「② 按错误类型」单独设置。
-                        </p>
-                      </div>
-                      <span className="shrink-0 rounded-full bg-white px-2 py-1 text-[10px] font-semibold text-blue-700">
-                        按账号生效
-                      </span>
-                    </div>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      <label className={labelClass}>
-                        额外重试次数
-                        <input
-                          aria-label="额外重试次数"
-                          className={fieldClass}
-                          max={10}
-                          min={0}
-                          onChange={(event) => {
-                            setEditRetryCount(event.target.value);
-                            setEditFailurePolicyError(null);
-                          }}
-                          step={1}
-                          type="number"
-                          value={editRetryCount}
-                        />
-                      </label>
-                      <label className={labelClass}>
-                        重试间隔（毫秒）
-                        <input
-                          aria-label="重试间隔（毫秒）"
-                          className={fieldClass}
-                          max={60_000}
-                          min={0}
-                          onChange={(event) => {
-                            setEditRetryIntervalMs(event.target.value);
-                            setEditFailurePolicyError(null);
-                          }}
-                          step={1}
-                          type="number"
-                          value={editRetryIntervalMs}
-                        />
-                      </label>
-                      <label className={labelClass}>
-                        重试总时长上限（秒）
-                        <input
-                          aria-label="重试总时长上限（秒）"
-                          className={fieldClass}
-                          max={MAX_ROUTE_CREDENTIAL_MAX_RETRY_ELAPSED_SECONDS}
-                          min={0}
-                          onChange={(event) => {
-                            setEditMaxRetryElapsedSeconds(event.target.value);
-                            setEditFailurePolicyError(null);
-                          }}
-                          step={1}
-                          type="number"
-                          value={editMaxRetryElapsedSeconds}
-                        />
-                      </label>
-                    </div>
-                    <p className="mt-2 text-[11px] leading-5 text-stone-600">
-                      通用次数上限 10 次，只适合普通抖动。总时长上限填 0 表示只按次数收手；填了秒数后，无论哪一类重试，整次请求累计耗时超过它就会停止重试。
-                    </p>
-                    {editFailurePolicyError && (
-                      <p className="mt-2 text-[12px] font-semibold text-red-700">
-                        {editFailurePolicyError}
-                      </p>
-                    )}
-                  </section>
-
-                  <section
-                    aria-label="按错误类型设置重试次数"
-                    className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3"
-                  >
-                    <div>
-                      <p className="text-[13px] font-semibold text-stone-900">
-                        ② 按错误类型单独设置
-                      </p>
-                      <p className="mt-0.5 text-[11px] font-medium text-stone-500">
-                        留空 = 跟随「① 通用重试」；填数字则单独覆盖这一类，范围 0-1000 次。
-                      </p>
-                    </div>
-                    <div className="mt-3 grid gap-2">
-                      {RETRY_CLASS_ROWS.map((row) => (
-                        <div
-                          key={row.key}
-                          className={
-                            row.key === "capacity"
-                              ? "rounded-lg border border-amber-200 bg-amber-50/80 p-2.5"
-                              : "rounded-lg border border-stone-200 bg-white/80 p-2.5"
-                          }
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="min-w-0 flex-1">
-                              <p className="text-[12px] font-semibold text-stone-900">
-                                {row.label}
-                              </p>
-                              <p className="mt-0.5 text-[11px] leading-4 text-stone-600">
-                                {row.description}
-                              </p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <input
-                                aria-label={`${row.label}的额外重试次数`}
-                                className={`${fieldClass} w-24`}
-                                max={MAX_ROUTE_CREDENTIAL_CLASS_RETRY_COUNT}
-                                min={0}
-                                onChange={(event) => {
-                                  setEditClassRetryLimits((previous) => ({
-                                    ...previous,
-                                    [row.key]: event.target.value,
-                                  }));
-                                  setEditFailurePolicyError(null);
-                                }}
-                                placeholder="跟随"
-                                step={1}
-                                type="number"
-                                value={editClassRetryLimits[row.key]}
-                              />
-                              <span className="text-[11px] text-stone-500">次</span>
-                            </div>
-                          </div>
-                          {row.key === "capacity" ? (
-                            <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-amber-200 pt-2">
-                              <button
-                                aria-label="一键设为容量类重试100次、间隔500毫秒"
-                                className="rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
-                                onClick={() => {
-                                  setEditClassRetryLimits((previous) => ({
-                                    ...previous,
-                                    capacity: "100",
-                                  }));
-                                  setEditCapacityRetryIntervalMs("500");
-                                  setEditFailurePolicyError(null);
-                                }}
-                                type="button"
-                              >
-                                一键设为 100 次 / 500 毫秒
-                              </button>
-                              <label className="flex items-center gap-1.5 text-[11px] font-medium text-stone-700">
-                                容量类重试间隔（毫秒）
-                                <input
-                                  aria-label="容量类重试间隔（毫秒）"
-                                  className={`${fieldClass} w-28`}
-                                  max={MAX_ROUTE_CREDENTIAL_CAPACITY_RETRY_INTERVAL_MS}
-                                  min={0}
-                                  onChange={(event) => {
-                                    setEditCapacityRetryIntervalMs(event.target.value);
-                                    setEditFailurePolicyError(null);
-                                  }}
-                                  step={1}
-                                  type="number"
-                                  value={editCapacityRetryIntervalMs}
-                                />
-                              </label>
-                            </div>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                    <p className="mt-2.5 text-[11px] leading-5 text-stone-600">
-                      「容量不足 / 高负载」包括 no_capacity、high demand、服务器过载类提示，以及区域级吞吐限流（code 是 rate_limit_exceeded 但消息写的是「exceeded token rate limit」这类上游区域/部署的 token 预算，不是账号配额），也覆盖 HTTP 200 流里先 response.created 再 response.failed 的情况。这类失败是上游暂时没余量，不是账号坏了，所以给再多次重试也不会让账号进入冷却或异常状态。容量类间隔填 0 表示沿用「① 通用重试」的间隔；要等 100 次时建议单独调大，别用 200 毫秒连续打爆上游。注意：开启「④ 失败后切换到池内其它账号」时，换号后次数会从 0 重新算，想给整次请求封顶请同时设置「重试总时长上限（秒）」。容量与限流类失败会按本类间隔等待，不再套用流式断流的固定 500 毫秒。
-                    </p>
-                  </section>
-
-                  <section
-                    aria-label="账号状态与冷却"
-                    className="rounded-xl border border-stone-200 bg-white p-3"
-                  >
-                    <p className="text-[13px] font-semibold text-stone-900">③ 账号状态与冷却</p>
-                    <p className="mt-0.5 text-[11px] font-medium text-stone-500">
-                      只有看起来是账号本身的问题才动状态。手动「模型测试」只使用「① 通用重试」的次数，不受 ② 的分类上限影响。
-                    </p>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                      <label className={labelClass}>
-                        异常触发次数
-                        <input
-                          aria-label="异常触发次数"
-                          className={fieldClass}
-                          max={1_000}
-                          min={1}
-                          onChange={(event) => {
-                            setEditSemanticErrorThreshold(event.target.value);
-                            setEditFailurePolicyError(null);
-                          }}
-                          step={1}
-                          type="number"
-                          value={editSemanticErrorThreshold}
-                        />
-                      </label>
-                      <label className={labelClass}>
-                        失败冷却（秒）
-                        <input
-                          aria-label="失败冷却（秒）"
-                          className={fieldClass}
-                          max={MAX_ROUTE_CREDENTIAL_COOLDOWN_SECONDS}
-                          min={1}
-                          onChange={(event) => {
-                            setEditCooldownSeconds(event.target.value);
-                            setEditFailurePolicyError(null);
-                          }}
-                          step={1}
-                          type="number"
-                          value={editCooldownSeconds}
-                        />
-                      </label>
-                    </div>
-                    <div className="mt-3 grid gap-2">
-                      <label className="flex items-start gap-2 text-[12px] leading-5 text-stone-700">
-                        <input
-                          aria-label="启用失败冷却"
-                          checked={editCooldownEnabled}
-                          className="mt-0.5"
-                          onChange={(event) => setEditCooldownEnabled(event.target.checked)}
-                          type="checkbox"
-                        />
-                        <span>
-                          <span className="font-semibold">启用失败冷却</span>
-                          <span className="block text-[11px] text-stone-600">
-                            开启后每次临时失败都会让账号冷却「失败冷却（秒）」设定的时长（默认 10
-                            秒）暂不参与路由，冷却结束后自动恢复。默认关闭，即失败后立刻仍可被选中。
-                          </span>
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-2 text-[12px] leading-5 text-stone-700">
-                        <input
-                          aria-label="启用异常状态标记"
-                          checked={editErrorStatusEnabled}
-                          className="mt-0.5"
-                          onChange={(event) => setEditErrorStatusEnabled(event.target.checked)}
-                          type="checkbox"
-                        />
-                        <span>
-                          <span className="font-semibold">启用异常状态标记</span>
-                          <span className="block text-[11px] text-stone-600">
-                            开启后连续同类语义错误达到上面的次数时，账号会被标记为异常并停止参与路由。默认开启，因为触发条件严格，通常意味着账号确实不可用。
-                          </span>
-                        </span>
-                      </label>
-                    </div>
-                  </section>
-
-                  <section
-                    aria-label="流式断流与账号切换"
-                    className="rounded-xl border border-stone-200 bg-white p-3"
-                  >
-                    <p className="text-[12px] font-semibold text-stone-900">
-                      ④ 流式断流与账号切换
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-stone-500">
-                      分三个阶段：响应开头只有建流帧、失败帧迟到时的等待窗口；正文已经发出但上游在流内报错时是否救回；以及上游吐出内容却没发收尾标记时的断流续写。
-                    </p>
-                    <label className={`${labelClass} mt-2.5`}>
-                      建流等待窗口（毫秒）
-                      <input
-                        aria-label="建流等待窗口（毫秒）"
-                        className={fieldClass}
-                        max={MAX_ROUTE_CREDENTIAL_STREAM_PRELUDE_WAIT_MS}
-                        min={0}
-                        onChange={(event) => {
-                          setEditStreamPreludeWaitMs(event.target.value);
-                          setEditFailurePolicyError(null);
-                        }}
-                        step={1000}
-                        type="number"
-                        value={editStreamPreludeWaitMs}
-                      />
-                    </label>
-                    <p className="text-[11px] leading-5 text-stone-600">
-                      Responses 上游常先发 <code>response.created</code>（没有任何输出），隔十几秒才发{" "}
-                      <code>error</code> / <code>response.failed</code>。在这段窗口内网关会扣住建流帧，
-                      等到真正的输出或失败帧：失败帧仍在窗口内就能自动重试，超过窗口才把 200 提交给客户端、失败帧只能透传。
-                      默认 60000（60 秒），覆盖已观测到的 14 秒迟到拒绝；最大 600000。填 0
-                      表示收到建流帧立刻提交，适合上游确实会长时间停在 <code>response.created</code> 上思考的情况——代价是迟到的失败不会再重试。
-                      窗口从第一条建流帧开始计时，不受上游持续发心跳帧影响。
-                    </p>
-                    <div className="mt-2.5 grid gap-2">
-                      <label className="flex items-start gap-2 text-[12px] leading-5 text-stone-700">
-                        <input
-                          aria-label="流内失败时自动救回"
-                          checked={editStreamSalvageEnabled}
-                          className="mt-0.5"
-                          onChange={(event) => {
-                            setEditStreamSalvageEnabled(event.target.checked);
-                            setEditFailurePolicyError(null);
-                          }}
-                          type="checkbox"
-                        />
-                        <span>
-                          <span className="font-semibold">流内失败时自动救回</span>
-                          <span className="block text-[11px] text-stone-600">
-                            正文已经发给客户端后，上游才在 SSE 流里报「容量不足 / 区域级 token rate
-                            limit / 限流 / 5xx」时，网关扣住这条失败帧，用「原会话 + 已写出的半截回答」再问一次，把答案接回同一条响应，客户端看不到中断。重试次数取第 ② 组里该错误类别的上限，间隔也走该类别的专用间隔。默认关闭：每轮救回都是一次完整计费请求。额度耗尽、内容审核、上下文超长、图片过多、权限不足这类硬判决永不救回，照常把错误透传给客户端。仅对 Responses 协议生效。
-                          </span>
-                        </span>
-                      </label>
-                      <label className="flex items-start gap-2 text-[12px] leading-5 text-stone-700">
-                        <input
-                          aria-label="断流后自动续写"
-                          checked={editStreamContinueEnabled}
-                          className="mt-0.5"
-                          onChange={(event) => {
-                            setEditStreamContinueEnabled(event.target.checked);
-                            setEditFailurePolicyError(null);
-                          }}
-                          type="checkbox"
-                        />
-                        <span>
-                          <span className="font-semibold">断流后自动续写</span>
-                          <span className="block text-[11px] text-stone-600">
-                            字节已经发给客户端、无法回滚重试，所以由网关拿着「原会话 + 半截回答 +
-                            继续指令」再问一次，把结果接回同一条响应，客户端只看到一轮正常完成的回答。默认关闭：续写是一次完整的计费请求，且交给客户端的是模型并非一次写成的答案，是否值得按渠道自己定。
-                          </span>
-                        </span>
-                      </label>
-                      <label className={labelClass}>
-                        最多续写轮次
-                        <input
-                          aria-label="最多续写轮次"
-                          className={fieldClass}
-                          disabled={!editStreamContinueEnabled}
-                          max={MAX_ROUTE_CREDENTIAL_STREAM_CONTINUE_MAX}
-                          min={0}
-                          onChange={(event) => {
-                            setEditStreamContinueMax(event.target.value);
-                            setEditFailurePolicyError(null);
-                          }}
-                          step={1}
-                          type="number"
-                          value={editStreamContinueMax}
-                        />
-                      </label>
-                      <label className="flex items-start gap-2 text-[12px] leading-5 text-stone-700">
-                        <input
-                          aria-label="失败后切换到池内其它账号"
-                          checked={editFailoverEnabled}
-                          className="mt-0.5"
-                          onChange={(event) => setEditFailoverEnabled(event.target.checked)}
-                          type="checkbox"
-                        />
-                        <span>
-                          <span className="font-semibold">失败后切换到池内其它账号</span>
-                          <span className="block text-[11px] text-stone-600">
-                            重试次数用尽、或续写仍然断流时，是否换池里的下一个账号继续。默认开启——这正是池的价值。关闭后客户端拿到的是本账号自己的错误，而不是一句聚合的「所有凭据都失败」。仅聚合模式有效；精确模式下请求本来就钉在这个账号上。
-                          </span>
-                        </span>
-                      </label>
-                    </div>
-                  </section>
-
-                  <section
-                    aria-label="失败判定规则"
-                    className="rounded-xl border border-stone-200 bg-stone-50 p-3"
-                  >
-                    <p className="text-[12px] font-semibold text-stone-900">⑤ 判定规则</p>
-                    <div className="mt-2 grid gap-2 text-[11px] leading-5 text-stone-600">
-                      <p>
-                        <span className="font-semibold text-emerald-700">会自动重试：</span>
-                        网络连接失败、请求超时、响应读取失败、HTTP 408 / 429 / 5xx，以及 Codex“服务器当前过载”。“容量不足 / 高负载”单独归为第 ② 类，可按自己的次数上限一直重试，直到次数或总时长用尽。HTTP 200 流内的 response.failed：输出尚未发出且在「④ 建流等待窗口」内 → 直接回滚重试；正文已发出且开启「流内失败时自动救回」→ 扣住失败帧并续写接完；两者都不满足 → 只能透传。
-                      </p>
-                      <p>
-                        <span className="font-semibold text-amber-700">会累计为异常：</span>
-                        不可重试的永久语义错误，在 HTTP 状态和规范化错误消息相同且连续达到设定次数后，账号才会标记为异常；成功、临时错误或错误变化会清零。关闭「启用异常状态标记」后仍会累计次数，但不再改变账号状态。
-                      </p>
-                      <p>
-                        <span className="font-semibold text-red-700">不会同账号重试：</span>
-                        HTTP 401 / 403；它们继续按现有鉴权失效和切换账号逻辑处理。
-                      </p>
-                    </div>
-                  </section>
+                  <ProviderFeatures
+                    provider={editProvider.active}
+                    catalog={flowCatalog}
+                    providerMiddlewareIds={(packCatalogQuery.data ?? []).filter(pack => pack.schema_version === 2 && pack.has_middleware)
+                      .map(pack => `pack:${pack.id}`)}
+                    onChange={handlePipelineChange}
+                    pipeline={editPipeline}
+                  />
                   <section
                     aria-label="模型状态"
                     className="rounded-xl border border-orange-100 bg-orange-50/50 p-3"
@@ -10938,21 +8543,33 @@ export function AccountsScreen({
                     {editApiKeyDecodeError && <span className="text-[12px] font-semibold text-red-700">{editApiKeyDecodeError}</span>}
                     {editApiKeyOcrError && <span className="text-[12px] font-semibold text-red-700">{editApiKeyOcrError}</span>}
                   </label>
-                  <label className={labelClass}>
-                    API 账号来源
-                    <select
-                      aria-label="编辑 API 账号来源"
-                      className={fieldClass}
-                      onChange={(event) => setEditApiProvider(event.target.value)}
-                      value={editApiProvider}
-                    >
-                      {[...apiAccountProviders, ...(apiAccountProviders.some((item) => item.value === editApiProvider) ? [] : [{ value: editApiProvider, label: editApiProvider }])].map((item) => (
-                        <option key={item.value} value={item.value}>
-                          {item.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <ProviderPicker picker={editProvider} fieldClass={fieldClass} labelClass={labelClass}
+                    stage={(draft, provider) => {
+                      const views = describeFeatures(editPipeline, flowCatalog, featureRecipes(editPipeline, flowCatalog, provider));
+                      let next = editPipeline;
+                      for (const change of draft.changes) {
+                        const view = views.find(v => v.id === change.id && v.provider);
+                        if (!view || view.state === "bypassed" || view.state === "unavailable") return false;
+                        next = editFeature(next, view, { enabled: change.enabled });
+                      }
+                      setEditPipeline(next);
+                      return true;
+                    }}
+                    savedVersion={(parseJsonObject(editingCredential.config_json).provider_options as { template_version?: number } | undefined)?.template_version} />
+                  {editProvider.active?.pack_id && <ProviderTasks
+                    key={`${editingCredential.id}:${editProvider.revision}`}
+                    accountId={editingCredential.id} name={editingCredential.display_name} provider={editProvider.active}
+                    config={editingCredential.provider === editProvider.active.id ? parseJsonObject(editingCredential.config_json) : {}}
+                    changes={taskChanges} onChange={(id, enabled) => setTaskChanges(current => ({ ...current, [id]: enabled }))}
+                    dirty={editingCredential.provider !== editProvider.active.id || editBalanceDirty ||
+                      editProxyUrl.trim() !== stringFromRecord(parseJsonObject(editingCredential.config_json), "proxy_url")}
+                    onModels={models => { setEditFetchedModels(models); setEditFetchModelsError(null); }}
+                    onBalance={snapshot => {
+                      const scope = balanceScope(parseJsonObject(editingCredential.config_json));
+                      setRelayBalanceStatusById(current => ({ ...current, [editingCredential.id]: { scope, snapshot, error: null } }));
+                      void invalidateAccountData();
+                    }}
+                  />}
                   {capabilityFilter === IMAGE_CAPABILITY ? <PresetFields
                     capabilityFilter={capabilityFilter}
                     modelMappings={editModelMappings}
@@ -10963,7 +8580,7 @@ export function AccountsScreen({
                     labelClass={labelClass}
                     platform={activePlatform}
                     onApply={(preset) => {
-                      setEditApiBaseUrl(preset.baseUrl);
+                      changePanelUrl(preset.baseUrl, true);
                       setEditApiBaseUrlAdjustment(null);
                       setEditApiInterfaceFormat(preset.interfaceFormat);
                       setEditModelMappings(mappingsWithMediaCapability(preset.modelMappings.map((mapping) => ({ ...mapping })), capabilityFilter));
@@ -10977,7 +8594,7 @@ export function AccountsScreen({
                       aria-label="编辑 Base URL"
                       className={fieldClass}
                       onChange={(event) => {
-                        setEditApiBaseUrl(event.target.value);
+                        changePanelUrl(event.target.value, true);
                         setEditApiBaseUrlAdjustment(null);
                         setEditFetchedModels([]);
                         setEditFetchModelsError(null);
@@ -11002,7 +8619,7 @@ export function AccountsScreen({
                           setEditApiInterfaceFormat(interfaceFormat);
                           setEditApiBaseUrlAdjustment(adjustment);
                           if (adjustment) {
-                            setEditApiBaseUrl(adjustment.adjustedBaseUrl);
+                            changePanelUrl(adjustment.adjustedBaseUrl, true);
                           }
                           setEditFetchedModels([]);
                           setEditFetchModelsError(null);
@@ -11058,7 +8675,6 @@ export function AccountsScreen({
                     error={editModelMappingsError}
                     fetchError={editFetchModelsError}
                     fetchedModels={editFetchedModels}
-                    interfaceFormat={editApiInterfaceFormat}
                     isFetchingModels={editFetchModelsMutation.isPending}
                     label="模型映射"
                     onChange={(next) => {
@@ -11072,126 +8688,18 @@ export function AccountsScreen({
                 </>
               ) : null}
               {editTab === "advanced" ? (
-                <UserAgentFields
-                  fieldClass={fieldClass}
-                  idPrefix="编辑"
-                  labelClass={labelClass}
-                  onChange={handleEditUserAgentChange}
-                  value={editUserAgent}
-                />
+                <p className="text-xs text-stone-500">
+                  User-Agent 和自定义请求头已移至请求处理中的“请求头设置”插件。
+                  <button type="button" className="ml-2 underline" onClick={() => setEditTab("requestProcessing")}>
+                    前往请求头设置
+                  </button>
+                </p>
               ) : null}
               {editTab === "advanced" && editingCredential.kind === "api" ? (
                 <>
-                  {!mediaView ? <>
-                  <RequestCompressionOption mode={editRequestCompressionMode} baseUrl={editApiBaseUrl} onChange={setEditRequestCompressionMode} />
-                  <ContentRejectionCompatOption
-                    checked={editContentRejectionCompat}
-                    onChange={setEditContentRejectionCompat}
-                  />
-                  <ImageLimitCompatOption
-                    checked={editImageLimitCompat}
-                    onChange={setEditImageLimitCompat}
-                  />
-                  {shouldShowResponsesCustomToolCompatForFormat(activePlatform, editApiInterfaceFormat) ? (
-                    <label className="flex items-start gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] font-medium text-stone-700">
-                      <input
-                        aria-label="兼容 custom 工具（Responses 中转）"
-                        checked={editResponsesCustomToolCompat}
-                        className="mt-0.5"
-                        onChange={(event) => setEditResponsesCustomToolCompat(event.target.checked)}
-                        type="checkbox"
-                      />
-                      <span className="grid gap-1">
-                        <span>兼容 custom 工具（Responses 中转）</span>
-                        <span className="text-[11px] font-medium text-stone-500">
-                          仅当上游为 Responses 中转且不支持 custom 工具时勾选，把 custom 改写成 function。Chat/Anthropic/Gemini 上游会自动处理，无需勾选。
-                        </span>
-                      </span>
-                    </label>
-                  ) : null}
-                  {shouldShowResponsesCustomToolCompatForFormat(activePlatform, editApiInterfaceFormat) ? (
-                    <ResponsesPlaintextReasoningOption mode={editPlaintextReasoningMode} baseUrl={editApiBaseUrl} onChange={setEditPlaintextReasoningMode} />
-                  ) : null}
-                  {shouldShowResponsesCustomToolCompatForFormat(activePlatform, editApiInterfaceFormat) ? (
-                    <ResponsesCrossResourceStripOption mode={editCrossResourceStripMode} baseUrl={editApiBaseUrl} onChange={setEditCrossResourceStripMode} />
-                  ) : null}
-                  {shouldShowResponsesCustomToolCompatForFormat(activePlatform, editApiInterfaceFormat) ? (
-                    <ResponsesEncryptedContentCleanupOption
-                      aggressiveStrip={editResponsesEncryptedContentAggressiveStrip}
-                      checked={editResponsesEncryptedContentCleanup}
-                      onAggressiveStripChange={setEditResponsesEncryptedContentAggressiveStrip}
-                      onChange={setEditResponsesEncryptedContentCleanup}
-                    />
-                  ) : null}
-                  {shouldShowForceReasoningContentForFormat(activePlatform, editApiInterfaceFormat) ? (
-                    <label className="flex items-start gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] font-medium text-stone-700">
-                      <input
-                        aria-label="强制回传推理内容（Chat 中转）"
-                        checked={editForceReasoningContent}
-                        className="mt-0.5"
-                        onChange={(event) => setEditForceReasoningContent(event.target.checked)}
-                        type="checkbox"
-                      />
-                      <span className="grid gap-1">
-                        <span>强制回传推理内容（Chat 中转）</span>
-                        <span className="text-[11px] font-medium text-stone-500">
-                          仅当上游为思考模型（DeepSeek/MiMo 等）且报 reasoning_content 缺失（如 11155）时勾选，会在每次请求主动回传 reasoning_content。默认不勾选：第一次碰到该报错会自动补齐并重试一次，并直接帮本账号打开此开关，之后不再走报错重试。
-                        </span>
-                      </span>
-                    </label>
-                  ) : null}
-                  <label className="flex items-start gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-[12px] font-medium text-stone-700">
-                    <input
-                      aria-label="内联远程图片"
-                      checked={editInlineRemoteImages}
-                      className="mt-0.5"
-                      onChange={(event) => setEditInlineRemoteImages(event.target.checked)}
-                      type="checkbox"
-                    />
-                    <span className="grid gap-1">
-                      <span>内联远程图片</span>
-                      <span className="text-[11px] font-medium text-stone-500">
-                        转发前把请求里的 http(s) 图片链接抓取并转成 base64 data URL。用于上游会抓取图片链接、且因图床返回非 image/* 类型而报错的情况（如 OSS 对象被当作 text/plain）。会增加延迟，仅在需要时勾选。
-                      </span>
-                    </span>
-                  </label>
-                  {shouldShowTurnReminder(activePlatform) ? (
-                    <div className="grid gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2">
-                      <label className="flex items-start gap-2 text-[12px] font-medium text-stone-700">
-                        <input
-                          aria-label="每轮追加纠偏提醒"
-                          checked={editTurnReminder}
-                          className="mt-0.5"
-                          onChange={(event) => setEditTurnReminder(event.target.checked)}
-                          type="checkbox"
-                        />
-                        <span className="grid gap-1">
-                          <span>每轮追加纠偏提醒</span>
-                          <span className="text-[11px] font-medium text-stone-500">
-                            在每次请求的最后一条用户消息后追加一句要求。紧凑模型在长会话里会逐渐忘掉系统提示里的约束（比如开始用英文回复），而追加在末尾的这句离生成最近、最有效。写在末尾也不会打断 prompt 缓存前缀，不增加重复上下文的费用。
-                          </span>
-                        </span>
-                      </label>
-                      {editTurnReminder ? (
-                        <label className={labelClass}>
-                          提醒内容
-                          <input
-                            aria-label="纠偏提醒内容"
-                            className={fieldClass}
-                            onChange={(event) => setEditTurnReminderText(event.target.value)}
-                            placeholder={DEFAULT_TURN_REMINDER_PLACEHOLDER}
-                            value={editTurnReminderText}
-                          />
-                          <span className="text-[11px] font-medium text-stone-500">
-                            留空则使用默认：{DEFAULT_TURN_REMINDER_PLACEHOLDER}
-                          </span>
-                        </label>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  </> : null}
                   <div className="grid gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2">
-                    <RelayBalanceFields
+                    <BalanceDriverField
+                      provider={editProvider.active}
                       fieldClass={fieldClass}
                       idPrefix="编辑"
                       labelClass={labelClass}
@@ -11208,17 +8716,12 @@ export function AccountsScreen({
                         {editRelayBalanceError}
                       </p>
                     ) : null}
-                    {editRelayBalance.provider !== "none" &&
-                    relayBalanceSettingsDirty(
-                      editingCredential,
-                      editRelayBalance,
-                      editRelayBalancePanelAccount,
-                    ) ? (
+                    {editRelayBalance.provider !== "none" && editRelayBalance.provider !== "unavailable" && editBalanceDirty ? (
                       <p className="text-[11px] font-semibold text-amber-700">
-                        立即查询用的是已保存的设置，刚改的这些要先保存修改才会生效。
+                        刚改的这些要先保存修改才会生效，保存后可立即查询。
                       </p>
                     ) : null}
-                    {editRelayBalance.provider === "none" ? null : editRelayBalanceSnapshot ? (
+                    {!canRefreshBalance(editRelayBalance) || editBalanceDirty ? null : editRelayBalanceSnapshot ? (
                       <div className="flex flex-wrap items-center gap-2 border-t border-stone-100 pt-2">
                         <span
                           className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
@@ -11295,7 +8798,7 @@ export function AccountsScreen({
                           onChange={(event) => {
                             const nextConfigJson = event.target.value;
                             setEditConfigJson(nextConfigJson);
-                            setEditUserAgent(readUserAgentFromConfig(parseJsonObject(nextConfigJson)));
+                            setEditPipeline(resolvePipeline(nextConfigJson, stringFromRecord(parseJsonObject(nextConfigJson), "base_url")));
                             setEditProxyUrl(readProxyUrlFromConfig(parseJsonObject(nextConfigJson)));
                             setEditProxyError(null);
                             setEditModelMappings(parseModelMappingsFromConfig(nextConfigJson));

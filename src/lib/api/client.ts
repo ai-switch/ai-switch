@@ -52,7 +52,12 @@ import type {
   PrivacyMaskAuditRow,
   PluginPackSummary,
   PluginPreset,
+  ProviderConsent, ProviderTaskInput, ProviderTaskResult, ProviderMatch, ProviderMatchInput,
+  ProviderDraft, ProviderDraftInput, ProviderPreview, ProviderCatalog,
   PluginDetail,
+  PluginAccountUsage,
+  BuiltinAccountToggle,
+  PluginRegistryIndex,
   TrafficReplayCursor,
   TrafficReplayPage,
   StagedOAuthStatus,
@@ -357,6 +362,55 @@ export function listBuiltinPlugins(): Promise<BuiltinPluginDescriptor[]> {
   return invoke("list_builtin_plugins");
 }
 
+export function accountProviderConsent(credentialId: string, featureId: string): Promise<ProviderConsent> {
+  return invoke("account_provider_consent", { credentialId, featureId });
+}
+
+export function grantAccountProviderFeature(credentialId: string, featureId: string, revision: string): Promise<boolean> {
+  return invoke("account_provider_grant", { credentialId, featureId, revision });
+}
+
+export function revokeAccountProviderFeature(credentialId: string, featureId: string): Promise<boolean> {
+  return invoke("account_provider_revoke", { credentialId, featureId });
+}
+
+export function runAccountProviderFeature(input: ProviderTaskInput): Promise<ProviderTaskResult> {
+  return invoke("account_provider_run", { input });
+}
+
+export function cancelAccountProviderFeature(requestId: string): Promise<boolean> {
+  return invoke("account_provider_cancel", { requestId });
+}
+
+export function applyAccountProvider(providerDraft: ProviderDraft): Promise<string> {
+  return invoke("account_provider_apply", { providerDraft });
+}
+
+export function previewAccountProvider(input: ProviderDraftInput): Promise<ProviderPreview> {
+  return invoke("account_provider_preview", { input });
+}
+
+export function matchAccountProvider(input: ProviderMatchInput): Promise<ProviderMatch> {
+  return invoke("account_provider_match", { input });
+}
+
+export function accountProviderCatalog(): Promise<ProviderCatalog> {
+  return invoke("account_provider_catalog");
+}
+
+export function pluginAccountUsage(): Promise<PluginAccountUsage[]> {
+  return invoke("plugin_account_usage");
+}
+
+export function setBuiltinAccountPlugin(input: BuiltinAccountToggle): Promise<PluginAccountUsage> {
+  return invoke("set_builtin_account_plugin", { input });
+}
+
+/** Reads a community plugin index only after the user explicitly requests it. */
+export function readPluginRegistry(repository: string): Promise<PluginRegistryIndex> {
+  return invoke("plugin_registry_read", { repository });
+}
+
 export function getPrivacyMaskInsights(limit = 50): Promise<PrivacyMaskAuditRow[]> {
   return invoke("get_privacy_mask_insights", { limit });
 }
@@ -459,12 +513,14 @@ export function getUsageOverview(
   since: string | null,
   page: number,
   pageSize: number,
+  until: string | null = null,
   includeSessionOnly = true,
   clientKey?: string | null,
   accountKey?: string | null,
 ): Promise<UsageOverview> {
   return invoke("get_usage_overview", {
     since: since ?? null,
+    until: until ?? null,
     page,
     page_size: pageSize,
     // Older statistics callers keep the full window; the log explicitly opts out.
@@ -639,7 +695,7 @@ export function writeRouteProxyConfigs(
     baseUrl: baseUrl ?? null,
     platform,
     clientKeys: clientKeys ?? null,
-    codexDefaultModel: codexDefaultModel ?? null,
+    ...(codexDefaultModel == null ? {} : { codexDefaultModel }),
   });
 }
 
@@ -656,7 +712,7 @@ export function routeConfigWriteIsStale(
     baseUrl: baseUrl ?? null,
     platform,
     clientKeys: clientKeys ?? null,
-    codexDefaultModel: codexDefaultModel ?? null,
+    ...(codexDefaultModel == null ? {} : { codexDefaultModel }),
   });
 }
 
@@ -736,8 +792,8 @@ export function reorderRouteCredentials(input: ReorderRouteCredentialInput): Pro
   return invoke("reorder_route_credentials", { input });
 }
 
-export function createApiRouteCredential(input: CreateApiRouteCredentialInput): Promise<RouteCredential> {
-  return invoke("create_api_route_credential", { input });
+export function createApiRouteCredential(input: CreateApiRouteCredentialInput, providerDraft?: ProviderDraft): Promise<RouteCredential> {
+  return invoke("create_api_route_credential", providerDraft ? { input, providerDraft } : { input });
 }
 
 export function startCodexOAuth(input: {
@@ -772,8 +828,9 @@ export function importOfficialRouteCredentialsFromFiles(input: {
 export function updateRouteCredential(
   id: string,
   input: UpdateRouteCredentialInput,
+  providerDraft?: ProviderDraft,
 ): Promise<RouteCredential> {
-  return invoke("update_route_credential", { id, input });
+  return invoke("update_route_credential", providerDraft ? { id, input, providerDraft } : { id, input });
 }
 
 export function copyRouteCredential(
@@ -1141,8 +1198,8 @@ export function getClientDirectTargets(credentialId: string): Promise<DirectMode
 
 export function enableClientDirectMode(
   credentialId: string,
-  clientKey?: string | null,
-  platform?: string | null,
+  clientKey: string,
+  platform: string,
 ): Promise<DirectModeStatus> {
   return invoke("enable_client_direct_mode", { credentialId, clientKey, platform });
 }

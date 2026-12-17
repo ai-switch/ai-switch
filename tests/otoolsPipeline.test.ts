@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import defaultRules from "../src-tauri/src/services/builtin_plugins/scripts/failure-rules.json";
 import {
   createDefaultPipeline,
   defaultFailurePolicy,
@@ -30,6 +31,26 @@ describe("pipeline contract", () => {
     const parsed = JSON.parse(JSON.stringify(config));
     expect(resolvePipeline(JSON.stringify(parsed)).request.chain.length)
       .toBe(pipeline.request.chain.length);
+  });
+
+  it("uses shipped failure rules for fresh recovery plugins without sharing editor mutations", () => {
+    const retry = () => createDefaultPipeline().recovery!.chain.find(p => p.id === "builtin.recovery.retry")!;
+    const first = retry().config.rules;
+    expect(first).toEqual(defaultRules);
+    expect(first).not.toBe(defaultRules);
+    expect(first).not.toBe(retry().config.rules);
+    const config = { pipeline: createDefaultPipeline() };
+    config.pipeline.recovery!.chain[0].config.rules = [];
+    expect(resolvePipeline(JSON.stringify(config)).recovery!.chain[0].config.rules).toEqual([]);
+  });
+
+  it.each([undefined, false, true])("keeps aggressive cleanup a separate legacy opt-in (%s)", aggressive => {
+    const config = {
+      responses_encrypted_content_cleanup: true,
+      responses_encrypted_content_aggressive_strip: aggressive,
+    };
+    const cleanup = resolvePipeline(JSON.stringify(config)).request.chain.find(item => item.id === "builtin.request.encryptedContentCleanup");
+    expect(cleanup).toMatchObject({ enabled: true, config: { aggressive_strip: aggressive === true } });
   });
 
   it("disabled_instances_keep_order_and_id", () => {
@@ -91,6 +112,22 @@ describe("pipeline contract", () => {
     expect(pipeline.version).toBe(2);
     expect(pipeline.request.chain.length).toBe(0);
     expect(failurePolicyFromPipeline(pipeline, defaultFailurePolicy()).retry_count).toBe(2);
+  });
+
+  it("migrates legacy failure settings only on read and does not reapply stale values to v2", () => {
+    const legacy = { retry_count: 5, retry_interval_ms: 1234 };
+    const config: Record<string, unknown> = { failure_policy: legacy };
+    const pipeline = resolvePipeline(JSON.stringify(config));
+    const retry = pipeline.recovery!.chain.find(item => item.id === "builtin.recovery.retry")!;
+    expect(retry.config).toMatchObject(legacy);
+    retry.config = { ...retry.config, retry_count: 1, legacy_matching: false, rules: [{ id: "custom" }] };
+    pipeline.recovery!.chain.push({ id: "custom.recovery.audit", enabled: true, config: { keep: true } });
+    writePipelineToConfig(config, pipeline);
+    expect(config.failure_policy).toEqual({ retry_count: 5, retry_interval_ms: 1234 });
+    expect(resolvePipeline(JSON.stringify(config))).toEqual(pipeline);
+    const fresh: Record<string, unknown> = {};
+    writePipelineToConfig(fresh, pipeline);
+    expect(fresh).not.toHaveProperty("failure_policy");
   });
 
   it("legacy_failure_switches_map_to_the_same_policy", () => {

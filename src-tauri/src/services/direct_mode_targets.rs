@@ -1,54 +1,82 @@
-//! Credential-aware direct-mode target discovery. The backend is authoritative:
-//! a caller-supplied client/platform pair is revalidated against the freshly
-//! computed targets before any write.
-
+//! Native client targets are determined from the saved credential's protocol.
+//! Discovery and the final pre-write check must use the same set.
+use crate::adapters::route_config::TargetAdapterRegistry;
 use crate::models::direct_mode::DirectModeTarget;
+use crate::models::platform::PlatformId;
 use serde_json::Value;
 
-fn target(client_key: &str, client_name: &str, platform: &str) -> DirectModeTarget {
-    DirectModeTarget {
-        client_key: client_key.to_string(),
-        client_name: client_name.to_string(),
-        platform: platform.to_string(),
-        restart_required: true,
-    }
-}
-
-fn official_client(provider: &str) -> Option<DirectModeTarget> {
-    match provider.trim().to_ascii_lowercase().as_str() {
-        "openai" | "codex" => Some(target("codex", "Codex CLI", "codex")),
-        "claude" | "anthropic" => Some(target("claude_code", "Claude Code", "claude")),
-        _ => None,
-    }
-}
-
-fn interface_format(config_json: &str) -> String {
+fn credential_interface_format(config_json: &str) -> String {
     serde_json::from_str::<Value>(config_json)
         .ok()
-        .and_then(|value| {
-            value
+        .and_then(|config| {
+            config
                 .get("interface_format")
                 .and_then(Value::as_str)
-                .map(str::to_string)
+                .map(str::to_owned)
         })
         .unwrap_or_default()
 }
 
+fn api_direct_platform_order(interface_format: &str) -> &'static [PlatformId] {
+    match interface_format {
+        "openai-responses" => &[PlatformId::Codex],
+        "anthropic" => &[PlatformId::Claude],
+        "gemini" => &[PlatformId::Gemini],
+        "openai" => &[
+            PlatformId::Grok,
+            PlatformId::OpenCode,
+            PlatformId::OpenClaw,
+            PlatformId::Hermes,
+        ],
+        _ => &[],
+    }
+}
+
+fn official_direct_client(provider: &str) -> Option<(&'static str, PlatformId)> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai" => Some(("codex", PlatformId::Codex)),
+        "claude" => Some(("claude_code", PlatformId::Claude)),
+        "gemini" => Some(("gemini_cli", PlatformId::Gemini)),
+        "grok" => Some(("grok", PlatformId::Grok)),
+        _ => None,
+    }
+}
+
 pub fn targets_for(kind: &str, provider: &str, config_json: &str) -> Vec<DirectModeTarget> {
-    if kind == "official" {
-        return official_client(provider).into_iter().collect();
+    let registry = TargetAdapterRegistry::new();
+    let official = match kind {
+        "official" => match official_direct_client(provider) {
+            Some(target) => Some(target),
+            None => return Vec::new(),
+        },
+        "api" => None,
+        _ => return Vec::new(),
+    };
+    let dialect = credential_interface_format(config_json);
+    let mut targets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // Try the established defaults first, then clients whose wire protocol
+    // differs from their pool (e.g. Chat clients in the Codex pool).
+    for platform in api_direct_platform_order(&dialect).iter().chain(&PlatformId::ALL) {
+        for adapter in registry.adapters() {
+            if adapter.platform() != *platform || !adapter.visible_in_setup() {
+                continue;
+            }
+            let compatible = match official {
+                Some(pair) => adapter.native() && pair == (adapter.client_key(), *platform),
+                None => !dialect.is_empty() && adapter.direct_api_interface_format() == dialect,
+            };
+            if compatible && seen.insert(adapter.client_key()) {
+                targets.push(DirectModeTarget {
+                    client_key: adapter.client_key().to_string(),
+                    client_name: adapter.client_display_name().to_string(),
+                    platform: platform.as_str().to_string(),
+                    restart_required: adapter.restart_required(),
+                });
+            }
+        }
     }
-    // Only advertise profiles supported by the standalone native writer.
-    // Other protocol/client combinations still use the gateway.
-    if kind != "api" {
-        return Vec::new();
-    }
-    let format = interface_format(config_json);
-    match format.as_str() {
-        "openai-responses" => vec![target("codex", "Codex CLI", "codex")],
-        "anthropic" => vec![target("claude_code", "Claude Code", "claude")],
-        _ => Vec::new(),
-    }
+    targets
 }
 
 pub fn validate_target(
@@ -70,6 +98,15 @@ pub fn validate_target(
 mod tests {
     use super::*;
 
+    fn target(client_key: &str, client_name: &str, platform: &str) -> DirectModeTarget {
+        DirectModeTarget {
+            client_key: client_key.to_string(),
+            client_name: client_name.to_string(),
+            platform: platform.to_string(),
+            restart_required: false,
+        }
+    }
+
     #[test]
     fn direct_targets_follow_credential_kind() {
         assert_eq!(
@@ -86,10 +123,10 @@ mod tests {
     #[test]
     fn direct_targets_follow_api_dialect() {
         let responses = targets_for("api", "any", r#"{"interface_format":"openai-responses"}"#);
-        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].client_key, "codex");
         let openai = targets_for("api", "any", r#"{"interface_format":"openai"}"#);
-        assert!(openai.is_empty());
-        assert!(targets_for("api", "any", r#"{"interface_format":"gemini"}"#).is_empty());
+        assert!(openai.iter().any(|target| target.client_key == "opencode"));
+        assert_eq!(targets_for("api", "any", r#"{"interface_format":"gemini"}"#)[0].client_key, "gemini_cli");
         assert!(targets_for("api", "any", "{}").is_empty());
     }
 
@@ -125,10 +162,19 @@ mod tests {
             let config = serde_json::json!({
                 "base_url": "https://upstream.example/v1", "interface_format": dialect,
                 "expired": "2099-01-01T00:00:00Z",
+                "client_id": "fixture",
                 "model_mappings": [{"from": "alias", "to": "native-model"}]
             })
             .to_string();
             for target in targets_for(kind, provider, &config) {
+                if kind == "api" && !matches!(target.client_key.as_str(), "codex" | "claude_code") {
+                    let adapter = TargetAdapterRegistry::new()
+                        .by_client_and_platform(&target.client_key, PlatformId::parse(&target.platform).unwrap())
+                        .expect("discovered target must have an adapter");
+                    assert_eq!(adapter.direct_api_interface_format(), dialect);
+                    assert!(adapter.visible_in_setup());
+                    continue;
+                }
                 let profile = render(&target.client_key, kind, &secret, &config, None, None);
                 assert!(
                     profile.is_ok(),

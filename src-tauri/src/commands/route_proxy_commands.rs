@@ -156,6 +156,16 @@ pub async fn get_claude_slot_plan(state: State<'_, AppState>) -> Result<ClaudeSl
 }
 
 #[tauri::command]
+pub async fn list_route_proxy_catalog(
+    state: State<'_, AppState>,
+    platform: String,
+) -> Result<Vec<serde_json::Value>, ApiError> {
+    RouteProxyService::list_catalog(&state.pool, &platform)
+        .await
+        .map_err(ApiError::from)
+}
+
+#[tauri::command]
 pub async fn list_route_proxy_models(
     state: State<'_, AppState>,
     platform: String,

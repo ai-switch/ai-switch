@@ -1465,6 +1465,7 @@ mod tests {
 
         TestState {
             state: AppState {
+                provider_tasks: Default::default(),
                 paths: AppPaths::from_data_dir(temp.path().join("app-data")),
                 pool,
                 config_writes: ConfigWriteRuntimeState::default(),

@@ -15,6 +15,7 @@ import { agentClientInfo } from "../lib/agentClients";
 import { useI18n } from "../lib/i18n";
 import type { RecordedCharge, RouteProxyAccountBalance, TrafficReplayEvent } from "../lib/api/types";
 import { buildTrafficModel, type TrafficCatalog, type TrafficClient } from "../lib/trafficState";
+import { toOtReplayEvent } from "../lib/trafficReplayAdapter";
 import { buildTrafficReplayCatalog, buildTrafficReplaySchedule, getRecordedCharge, loadTrafficReplayEvents, toReplayAttempt, type TrafficReplaySpeed } from "../lib/trafficReplay";
 import { buildTrafficViewport, trafficRowLimit, type TrafficSelection } from "../lib/trafficLayout";
 import { useTrafficActivity } from "../lib/useTrafficActivity";
@@ -69,7 +70,8 @@ function TrafficAccountBalanceBadge({ balance, depleted = false }: { balance?: R
     const unit = balance.unit?.trim() || "USD";
     amount = unit === "USD" ? `$${value}` : `${value} ${unit}`;
   }
-  const label = balance.unlimited ? t("traffic.unlimitedBalance") : t("traffic.balance", { amount });
+  const amountLabel = balance.unlimited ? t("traffic.unlimitedBalance") : t("traffic.balance", { amount });
+  const label = balance.account_level ? `${t("traffic.accountLevel")} · ${amountLabel}` : amountLabel;
   return <span className={`traffic-account-balance ${depleted ? "traffic-balance-depleted" : ""}`} data-testid="traffic-account-balance"
     title={depleted ? `${label} · ${t("traffic.simulationAccountDepleted")}` : label} aria-label={depleted ? `${label} · ${t("traffic.simulationAccountDepleted")}` : undefined}>
     {label}
@@ -262,6 +264,7 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
   }, []);
 
   const currentReplayEvent = replayIndex >= 0 ? replaySchedule[replayIndex]?.event ?? null : null;
+  const currentReplayDetails = currentReplayEvent ? toOtReplayEvent(currentReplayEvent) : null;
   const activeAttempts = useMemo(() => mode === "replay"
     ? (currentReplayEvent ? [toReplayAttempt(currentReplayEvent)] : [])
     : simulation?.active ?? activity.snapshot?.active ?? [],
@@ -383,17 +386,18 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
             : !replayRangeValid ? t("traffic.replayInvalidRange")
               : replayEvents === null ? t("traffic.replayChooseRange")
               : replayEvents.length === 0 ? t("traffic.replayEmpty")
-                : `${Math.max(0, replayIndex + 1)} / ${replayEvents.length}${currentReplayEvent ? ` · ${new Date(currentReplayEvent.occurred_at).toLocaleString()}` : ""}`}
+                : `${Math.max(0, replayIndex + 1)} / ${replayEvents.length}${currentReplayEvent ? ` · ${new Date(currentReplayEvent.created_at).toLocaleString()}` : ""}`}
       </span>
     </div>}
 
-    {mode === "replay" && currentReplayEvent && <dl data-testid="traffic-replay-metadata" className="traffic-replay-metadata">
-      <div><dt>{t("traffic.replayModel")}</dt><dd>{currentReplayEvent.model || t("traffic.notRecorded")}</dd></div>
-      <div><dt>{t("traffic.clients")}</dt><dd>{t("traffic.notRecorded")}</dd></div>
-      <div><dt>{t("traffic.replayPlatform")}</dt><dd>{t("traffic.notRecorded")}</dd></div>
-      <div><dt>{t("traffic.replayOutcome")}</dt><dd>{t("traffic.notRecorded")}</dd></div>
-      <div><dt>{t("traffic.replayDuration")}</dt><dd>{t("traffic.notRecorded")}</dd></div>
-      <div><dt>{t("traffic.replayCharge")}</dt><dd>{getRecordedCharge(currentReplayEvent) ? formatRecordedCharge(getRecordedCharge(currentReplayEvent)!) : t("traffic.notRecorded")}</dd></div>
+    {mode === "replay" && currentReplayDetails && <dl data-testid="traffic-replay-metadata" className="traffic-replay-metadata">
+      <div><dt>{t("traffic.replayModel")}</dt><dd>{currentReplayDetails.upstream_model ?? currentReplayDetails.requested_model ?? t("traffic.notRecorded")}</dd></div>
+      <div><dt>{t("traffic.replayClient")}</dt><dd>{currentReplayDetails.client_key ? agentClientInfo(currentReplayDetails.client_key).label : t("traffic.notRecorded")}</dd></div>
+      <div><dt>{t("traffic.replayPlatform")}</dt><dd>{currentReplayDetails.platform === "unknown" ? t("traffic.notRecorded") : currentReplayDetails.platform}</dd></div>
+      <div><dt>{t("traffic.replayOutcome")}</dt><dd>{currentReplayDetails.success === 1 ? t("traffic.replaySuccess") : currentReplayDetails.success === 0 ? t("traffic.replayFailed") : t("traffic.notRecorded")}</dd></div>
+      <div><dt>{t("traffic.replayAttempts")}</dt><dd>{currentReplayDetails.attempt == null ? t("traffic.notRecorded") : currentReplayDetails.attempt}</dd></div>
+      <div><dt>{t("traffic.replayDuration")}</dt><dd>{currentReplayDetails.duration_ms == null ? t("traffic.notRecorded") : `${currentReplayDetails.duration_ms} ms`}</dd></div>
+      <div><dt>{t("traffic.replayCharge")}</dt><dd>{currentReplayDetails.charge ? formatRecordedCharge(currentReplayDetails.charge) : t("traffic.notRecorded")}</dd></div>
     </dl>}
     <div className="traffic-network" ref={geometry.boardRef}>
       <svg className="traffic-links" viewBox={`0 0 ${geometry.width} ${geometry.height}`} aria-hidden="true">
@@ -450,6 +454,7 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
         <div className="traffic-node-list" style={{ gridTemplateRows: `repeat(${view.accounts.length || 1}, minmax(0, 1fr))` }}>
           {view.accounts.map((account) => {
             const edges = model.edges.filter((edge) => edge.credential_id === account.id);
+            const activeModels = account.active_models ?? [];
             const color = edges[0] ? agentClientInfo(edges[0].client_key).color : "#64748b";
             return <button key={account.id} type="button" data-testid="traffic-account"
               ref={(node) => { if (node) geometry.accountRefs.current.set(account.id, node); else geometry.accountRefs.current.delete(account.id); }}
@@ -458,7 +463,11 @@ export function TrafficScreen({ onBack }: { onBack?: () => void }) {
               aria-pressed={selected?.kind === "account" && selected.key === account.id} onClick={() => choose("account", account.id)}
               title={`${account.display_name} · P${account.route_priority} · ${confirmed ? t("traffic.concurrency", { count: account.active_count }) : t("traffic.syncing")} · ${account.max_concurrency > 0 ? account.max_concurrency : "∞"}`}>
               <i className="traffic-port" /><Server size={16} className="traffic-account-icon" />
-              <span className="traffic-account-details"><strong className="traffic-node-name">{account.display_name}</strong></span>
+              <span className="traffic-account-details"><strong className="traffic-node-name">{account.display_name}</strong>
+                {!simulating && activeModels.length > 0 && <span className="traffic-account-models">{activeModels.map(({ model: modelName, count }) => <small key={modelName ?? "unknown"} data-testid="traffic-account-model" title={modelName ?? t("traffic.unknownModel")}>
+                  {modelName ?? t("traffic.unknownModel")}{count > 1 ? ` ×${count}` : ""}
+                </small>)}</span>}
+              </span>
               {mode !== "replay" && <TrafficAccountBalanceBadge balance={account.balance} depleted={simulating && simulationControl.session?.balances[account.id] === 0} />}
               {simulating && simulationControl.session?.charges.filter((row) => row.credential_id === account.id).map((row, index) => <span
                 key={row.request_id} className="traffic-charge-animation traffic-simulation-charge" data-testid="traffic-charge-animation" style={{ top: `calc(50% - ${6 + index % 3 * 10}px)` }}>−{formatRecordedCharge(row.charge)}</span>)}

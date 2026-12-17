@@ -1,6 +1,17 @@
 //! Host effects requested by middleware. Every effect is explicit and can be
 //! denied before any state changes.
 
+mod account_events;
+pub(crate) use account_events::AccountHooks;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+// The last disable epoch of each installation, keyed by workspace + package.
+// Only in-flight scopes need it; durable account grants survive a global toggle.
+pub(crate) static LIFECYCLE: tokio::sync::RwLock<BTreeMap<PathBuf, uuid::Uuid>> =
+    tokio::sync::RwLock::const_new(BTreeMap::new());
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

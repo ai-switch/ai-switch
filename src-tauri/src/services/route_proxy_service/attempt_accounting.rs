@@ -76,6 +76,7 @@ impl StreamCompletion {
             accounting.upstream_model.as_deref(),
             Some(&preview),
         );
+        self.plugin_events.recorded(&metadata);
         let recorded = insert_route_credential_request_event(
             &self.state,
             &accounting.credential.id,

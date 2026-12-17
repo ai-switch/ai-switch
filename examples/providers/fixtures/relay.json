@@ -1,0 +1,15 @@
+{
+  "drivers": [
+    "new_api",
+    "sub2api"
+  ],
+  "targets": [
+    {
+      "lane": "request",
+      "plugin_id": "builtin.request.plaintextReasoning",
+      "fields": [
+        "mode"
+      ]
+    }
+  ]
+}

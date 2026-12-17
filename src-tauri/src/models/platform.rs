@@ -330,8 +330,13 @@ mod tests {
     #[test]
     fn modalities_are_rejected_as_platforms_with_a_pointer_to_the_account() {
         for value in ["video", "audio", "tts", "speech", "VIDEO"] {
-            let error = PlatformId::parse(value).expect_err("modality must not parse as a platform");
-            assert_eq!(error.code(), "platform.modality_is_not_a_platform", "{value}");
+            let error =
+                PlatformId::parse(value).expect_err("modality must not parse as a platform");
+            assert_eq!(
+                error.code(),
+                "platform.modality_is_not_a_platform",
+                "{value}"
+            );
             let message = error.to_string();
             assert!(message.contains("codex"), "{message}");
             assert!(message.contains(".generate"), "{message}");

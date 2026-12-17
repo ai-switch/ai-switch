@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { exportUsageCsv, getQuotaOverview, getModelPriceConfigs, getRouteProxyKey, getRouteProxyStatus, getUsageOverview, refreshRouteCredentialsQuota, saveModelPriceConfigs } from "../src/lib/api/client";
@@ -123,6 +123,34 @@ describe("RequestLogPanel", () => {
     vi.mocked(getRouteProxyStatus).mockResolvedValue({ running: false, bind_host: "127.0.0.1" });
   });
 
+  it("queries a validated custom time range and sends its exclusive end to the backend", async () => {
+    renderPanel();
+    await screen.findByTestId("request-log-row");
+    vi.mocked(getUsageOverview).mockClear();
+
+    await userEvent.click(screen.getByRole("button", { name: "自定义" }));
+    const sinceInput = screen.getByLabelText("日志开始时间");
+    const untilInput = screen.getByLabelText("日志结束时间");
+    fireEvent.change(sinceInput, { target: { value: "2026-11-20T12:00" } });
+    expect(getUsageOverview).not.toHaveBeenCalled();
+    fireEvent.change(untilInput, { target: { value: "2026-11-20T13:00" } });
+
+    await waitFor(() => expect(getUsageOverview).toHaveBeenCalledWith(
+      new Date("2026-11-20T12:00").toISOString(),
+      1,
+      20,
+      new Date("2026-11-20T13:00").toISOString(),
+      false,
+      null,
+      null,
+    ));
+
+    vi.mocked(getUsageOverview).mockClear();
+    fireEvent.change(untilInput, { target: { value: "2026-11-20T11:00" } });
+    expect(screen.getByRole("status")).toHaveTextContent("有效的开始与结束时间");
+    expect(getUsageOverview).not.toHaveBeenCalled();
+  });
+
   it("lays out one request like a trace row with duration, first-token time and output speed", async () => {
     vi.mocked(getUsageOverview).mockResolvedValue(
       overviewFixture({
@@ -165,18 +193,14 @@ describe("RequestLogPanel", () => {
     vi.mocked(getUsageOverview).mockResolvedValue(overviewFixture({ row_count: 42 }));
     renderPanel();
     await screen.findByTestId("request-log-row");
-    const table = screen.getByRole("region", { name: "请求日志表格" });
-    expect(table).toHaveClass("overflow-x-auto");
-    expect(table).toHaveAttribute("tabindex", "0");
-    // The grid needs ~932px after padding/gaps. Only desktop uses that minimum;
-    // smaller viewports keep the existing wrapped flex rows rather than a wide table.
-    expect(table.firstElementChild).toHaveClass("lg:min-w-[940px]");
-    expect(within(table).getByTestId("request-log-header")).toBeInTheDocument();
-    const detail = within(table).getByRole("button", { name: "查看请求 row-1 详情" });
-    expect(within(table).queryByRole("button", { name: "下一页" })).not.toBeInTheDocument();
+    const header = screen.getByTestId("request-log-header");
+    const row = screen.getByTestId("request-log-row");
+    expect(screen.queryByRole("region", { name: "请求日志表格" })).not.toBeInTheDocument();
+    expect(header.parentElement).toBe(row.parentElement?.parentElement);
+    const detail = screen.getByRole("button", { name: "查看请求 row-1 详情" });
     expect(screen.getByRole("button", { name: "下一页" })).toBeEnabled();
     await userEvent.click(detail);
-    expect(within(table).getByLabelText("请求 row-1 详情")).toBeInTheDocument();
+    expect(screen.getByLabelText("请求 row-1 详情")).toBeInTheDocument();
   });
 
   it("omits speed when there is no first-token sample", async () => {
@@ -212,7 +236,7 @@ describe("RequestLogPanel", () => {
   });
 
   it("labels each row as AI Switch or direct, and hides direct rows until asked", async () => {
-    vi.mocked(getUsageOverview).mockImplementation(async (_since, _page, _size, include) => {
+    vi.mocked(getUsageOverview).mockImplementation(async (_since, _page, _size, _until, include) => {
       if (include) {
         return overviewFixture({
           rows: [
@@ -236,7 +260,7 @@ describe("RequestLogPanel", () => {
     // The first request asks the backend to leave direct calls out entirely.
     expect(await screen.findByText("AI Switch")).toBeInTheDocument();
     expect(screen.queryByText("直连")).not.toBeInTheDocument();
-    expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 1, 20, false, null, null);
+    expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 1, 20, null, false, null, null);
 
     const toggle = screen.getByRole("checkbox", { name: "显示直连会话请求" });
     expect(toggle).not.toBeChecked();
@@ -245,7 +269,7 @@ describe("RequestLogPanel", () => {
     expect(toggle).toBeChecked();
     expect(await screen.findByText("直连")).toBeInTheDocument();
     await waitFor(() =>
-      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 1, 20, true, null, null),
+      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 1, 20, null, true, null, null),
     );
   });
 
@@ -264,20 +288,21 @@ describe("RequestLogPanel", () => {
       expect(within(select).getByRole("option", { name: label })).toBeInTheDocument();
     }
 
-    await userEvent.selectOptions(select, "gemini_cli");
+    await userEvent.selectOptions(select, within(select).getByRole("option", { name: "Cursor IDE" }));
 
     await waitFor(() =>
       expect(getUsageOverview).toHaveBeenLastCalledWith(
         expect.any(String),
         1,
         20,
+        null,
         false,
-        "gemini_cli",
+        "cursor",
         null,
       ),
     );
 
-    expect(select).toHaveValue("gemini_cli");
+    expect(select).toHaveValue("cursor");
   });
 
   it("filters by account from a default-all dropdown and keeps the other accounts listed", async () => {
@@ -301,6 +326,7 @@ describe("RequestLogPanel", () => {
         expect.any(String),
         1,
         20,
+        null,
         false,
         null,
         "cred-2",
@@ -326,6 +352,7 @@ describe("RequestLogPanel", () => {
         expect.any(String),
         2,
         20,
+        null,
         false,
         null,
         null,
@@ -339,6 +366,7 @@ describe("RequestLogPanel", () => {
         expect.any(String),
         1,
         20,
+        null,
         false,
         null,
         "cred-1",
@@ -355,7 +383,7 @@ describe("RequestLogPanel", () => {
     expect(await screen.findByText("1/3")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "下一页" }));
     await waitFor(() =>
-      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 2, 20, false, null, null),
+      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 2, 20, null, false, null, null),
     );
     await userEvent.click(await screen.findByRole("button", { name: "查看请求 row-1 详情" }));
     expect(await screen.findByLabelText("请求 row-1 详情")).toBeInTheDocument();
@@ -367,6 +395,7 @@ describe("RequestLogPanel", () => {
         expect.any(String),
         1,
         20,
+        null,
         false,
         "workbuddy",
         null,
@@ -420,7 +449,7 @@ describe("RequestLogPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "下一页" }));
 
     await waitFor(() =>
-      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 2, 20, false, null, null),
+      expect(getUsageOverview).toHaveBeenLastCalledWith(expect.any(String), 2, 20, null, false, null, null),
     );
   });
 

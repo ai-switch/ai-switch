@@ -1,0 +1,20 @@
+{
+  "wallet": {
+    "isValid": true, "mode": "unrestricted", "balance": "23.40", "remaining": 23.4, "unit": "USD",
+    "usage": {
+      "today": { "actual_cost": 1.25, "cost": 5, "requests": 17, "total_tokens": 2345 },
+      "total": { "actual_cost": 19.5 }
+    },
+    "unrelated": "private-fixture"
+  },
+  "capped": {
+    "quota": { "limit": "30", "used": 30, "remaining": 0, "unit": "USD" },
+    "usage": { "today": { "cost": 0, "requests": 0 } }
+  },
+  "models": {
+    "data": [
+      { "id": "gpt-fixture", "extra": "private-fixture" }, { "id": "gpt-image-test" },
+      { "id": "gpt-fixture" }, { "id": "" }, null, { "id": "claude-fixture" }
+    ]
+  }
+}

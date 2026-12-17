@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientSetupScreen } from "../src/screens/ClientSetupScreen";
 import { createQueryClient } from "../src/lib/query/queryClient";
+import { fetchRouteProxyModels } from "../src/lib/routeProxyModels";
 import type {
   AppSettingsView,
   ClaudeSlotPlan,
@@ -19,7 +20,6 @@ vi.mock("../src/lib/api/client", () => ({
   updateClaudeAccountSlotMappings: vi.fn(),
   getCodexLoginState: vi.fn(),
   getClientDirectModes: vi.fn(),
-  configureGeminiClient: vi.fn(async () => {}),
   getRoutePool: vi.fn(),
   getRouteProxyKey: vi.fn(),
   getRouteProxyStatus: vi.fn(),
@@ -35,6 +35,8 @@ vi.mock("../src/lib/api/client", () => ({
   setRoutePoolModelMode: vi.fn(),
   writeRouteProxyConfigs: vi.fn(),
 }));
+
+vi.mock("../src/lib/routeProxyModels", () => ({ fetchRouteProxyModels: vi.fn(async () => []) }));
 
 vi.mock("../src/lib/transport", () => ({
   getTransport: () => ({ subscribe: vi.fn() }),
@@ -126,6 +128,7 @@ const slotPlan: ClaudeSlotPlan = {
       id: "acct-a",
       display_name: "AcctA",
       model_prefixes: ["AcctA", "AcctA-acct"],
+      upstream_models: ["claude-haiku-4-5", "claude-sonnet-4-5", "provider-general-a", "fetched-a"],
       mappings: [
         { alias: "claude-sonnet-alias", model: "claude-sonnet-4-5", label: "Sonnet", supports_1m: true },
         { alias: "claude-haiku-alias", model: "claude-haiku-4-5", label: null, supports_1m: false },
@@ -135,6 +138,7 @@ const slotPlan: ClaudeSlotPlan = {
       id: "acct-b",
       display_name: "AcctB",
       model_prefixes: ["AcctB", "AcctB-acct"],
+      upstream_models: ["claude-opus-4-5", "provider-b"],
       mappings: [
         { alias: "claude-opus-alias", model: "claude-opus-4-5", label: "Opus", supports_1m: true },
       ],
@@ -191,8 +195,9 @@ function setup(
     onFocusConsumed?: () => void;
   } = {},
 ) {
-  return render(
-    <QueryClientProvider client={createQueryClient()}>
+  const queryClient = createQueryClient();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
       <ClientSetupScreen
         focus={overrides.focus ?? null}
         onOpenAccounts={overrides.onOpenAccounts}
@@ -200,6 +205,7 @@ function setup(
       />
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 describe("ClientSetupScreen", () => {
@@ -242,6 +248,7 @@ describe("ClientSetupScreen", () => {
     vi.mocked(getRoutePool).mockResolvedValue({ model_mode: "precise" } as RoutePoolState);
     vi.mocked(getClientDirectModes).mockResolvedValue([]);
     vi.mocked(listRouteCredentials).mockResolvedValue([]);
+    vi.mocked(listRouteProxyModels).mockResolvedValue([]);
     vi.mocked(routeConfigWriteIsStale).mockResolvedValue(false);
     vi.mocked(writeRouteProxyConfigs).mockResolvedValue([]);
     vi.mocked(getClaudeSlotPlan).mockResolvedValue(slotPlan);
@@ -268,6 +275,15 @@ describe("ClientSetupScreen", () => {
     expect(screen.getByLabelText("接口格式 Responses")).toBeInTheDocument();
     expect(screen.getByLabelText("接口格式 Chat")).toBeInTheDocument();
     expect(screen.getByLabelText("接口格式 Messages")).toBeInTheDocument();
+  });
+
+  it("uses one descriptor-backed client list without the obsolete duplicate setup panels", async () => {
+    setup();
+    expect(await screen.findByRole("checkbox", { name: "写入 Codex CLI" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("智能体接入列表")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Gemini 与 Cursor 接入" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Gemini 网关尚未接入，请先完成后端适配。")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("region", { name: "Cursor IDE（手动配置）" })).toHaveLength(1);
   });
 
   it("checks only the primary CLI by default and leaves Claude Code opt-in", async () => {
@@ -398,6 +414,186 @@ describe("ClientSetupScreen", () => {
     await waitFor(() => expect(toggle).toBeDisabled());
     resolveWrite([]);
     await waitFor(() => expect(toggle).toBeEnabled());
+  });
+
+  it("groups Pi, Kimi Code, MiniMax and AGY by their actual adapter platform", async () => {
+    const extraClients: ConfigWriteClientStatus[] = [
+      ["pi", "Pi", "codex"],
+      ["kimi_code", "Kimi Code", "codex"],
+      ["minimax_agent", "MiniMax Agent", "codex"],
+      ["agy", "Antigravity CLI (AGY)", "gemini"],
+    ].map(([key, label, platform]) => ({
+      client_key: key, display_name: label, platform,
+      target_key: key, native: false, restart_required: true,
+      config_path: `/home/u/${key}/config`, file_status: "missing", error_code: null,
+    }));
+    vi.mocked(listConfigWriteClients).mockImplementation(async (platform) => extraClients.filter((client) => client.platform === platform));
+    const user = userEvent.setup();
+    setup();
+    for (const client of extraClients) {
+      await user.click(await screen.findByRole("checkbox", { name: `写入 ${client.display_name}` }));
+    }
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
+    await waitFor(() => expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
+      "http://127.0.0.1:43111", "codex", ["pi", "kimi_code", "minimax_agent"],
+    ));
+    expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
+      "http://127.0.0.1:43111", "gemini", ["agy"],
+    );
+  });
+
+  it("renders the Codex default-model picker and passes an explicit choice to stale-check and write", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listRouteProxyModels).mockResolvedValue([
+      { id: "gpt-codex-a" },
+      { id: "gpt-codex-b" },
+    ] as never);
+    setup();
+
+    const picker = await screen.findByRole("combobox", { name: "Codex 默认模型" });
+    expect(picker).toHaveValue("");
+    expect(within(picker).getByRole("option", { name: "不覆盖（沿用当前配置）" })).toBeInTheDocument();
+    expect(within(picker).getByRole("option", { name: "gpt-codex-a" })).toBeInTheDocument();
+    expect(within(picker).getByRole("option", { name: "gpt-codex-b" })).toBeInTheDocument();
+
+    await user.selectOptions(picker, "gpt-codex-b");
+    await waitFor(() =>
+      expect(routeConfigWriteIsStale).toHaveBeenCalledWith(
+        "http://127.0.0.1:43111",
+        "codex",
+        ["codex"],
+        "gpt-codex-b",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: /一键写入/ }));
+    await waitFor(() =>
+      expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
+        "http://127.0.0.1:43111",
+        "codex",
+        ["codex"],
+        "gpt-codex-b",
+      ),
+    );
+  });
+
+  it("keeps a selected Codex model visible and selected after the catalog removes it", async () => {
+    const user = userEvent.setup();
+    let catalogVersion = 0;
+    vi.mocked(listRouteProxyModels).mockImplementation(async () => {
+      catalogVersion += 1;
+      return (catalogVersion === 1
+        ? [{ id: "gpt-codex-current" }, { id: "gpt-codex-removed" }]
+        : [{ id: "gpt-codex-current" }]) as never;
+    });
+    const { queryClient } = setup();
+
+    const picker = await screen.findByRole("combobox", { name: "Codex 默认模型" });
+    await user.selectOptions(picker, "gpt-codex-removed");
+    await queryClient.invalidateQueries({ queryKey: ["route-proxy-models", "codex"] });
+
+    const unavailableOption = await within(picker).findByRole("option", {
+      name: "gpt-codex-removed（已不可用，请重新选择）",
+    });
+    expect(unavailableOption).toBeDisabled();
+    expect(picker).toHaveValue("gpt-codex-removed");
+    await user.click(screen.getByRole("button", { name: /一键写入/ }));
+    await waitFor(() =>
+      expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
+        "http://127.0.0.1:43111",
+        "codex",
+        ["codex"],
+        "gpt-codex-removed",
+      ),
+    );
+  });
+
+  it("does not pass the Codex default-model draft when writing a non-Codex group", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listRouteProxyModels).mockResolvedValue([{ id: "gpt-codex-a" }] as never);
+    setup();
+
+    const picker = await screen.findByRole("combobox", { name: "Codex 默认模型" });
+    await user.selectOptions(picker, "gpt-codex-a");
+    await user.click(screen.getByRole("checkbox", { name: "写入 Codex CLI" }));
+    await user.click(screen.getByRole("checkbox", { name: "写入 Claude Code" }));
+    await user.click(screen.getByRole("button", { name: /一键写入/ }));
+
+    await waitFor(() =>
+      expect(writeRouteProxyConfigs).toHaveBeenCalledWith(
+        "http://127.0.0.1:43111",
+        "claude",
+        ["claude_code"],
+      ),
+    );
+    expect(writeRouteProxyConfigs).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Gemini protocol for clients discovered from the Gemini descriptor platform", async () => {
+    vi.mocked(listConfigWriteClients).mockImplementation(async (platform) =>
+      platform === "gemini"
+        ? [{ client_key: "gemini_cli", display_name: "Gemini CLI", platform: "gemini", target_key: "gemini_cli", native: true, restart_required: false, config_path: "/home/u/.gemini/settings.json", file_status: "managed", error_code: null }]
+        : platform === "claude" ? claudeClients : [],
+    );
+    setup();
+
+    const card = await screen.findByTestId("client-card-gemini_cli");
+    expect(within(card).getByLabelText("接口格式 Gemini")).toBeInTheDocument();
+  });
+
+  it("restores selections from every descriptor platform and writes each group with its own adapter", async () => {
+    const user = userEvent.setup();
+    const clients: ConfigWriteClientStatus[] = [
+      { client_key: "gemini_cli", display_name: "Gemini CLI", platform: "gemini", target_key: "gemini_cli", native: true, restart_required: false, config_path: "/home/u/.gemini/settings.json", file_status: "managed", error_code: null },
+      { client_key: "opencode", display_name: "OpenCode", platform: "opencode", target_key: "opencode", native: true, restart_required: true, config_path: "/home/u/.config/opencode/opencode.json", file_status: "missing", error_code: null },
+      { client_key: "openclaw", display_name: "OpenClaw", platform: "openclaw", target_key: "openclaw", native: true, restart_required: true, config_path: "/home/u/.openclaw/openclaw.json", file_status: "missing", error_code: null },
+      { client_key: "hermes", display_name: "Hermes Agent", platform: "hermes", target_key: "hermes", native: true, restart_required: true, config_path: "/home/u/.hermes/config.yaml", file_status: "missing", error_code: null },
+    ];
+    const selected = {
+      codex: [],
+      claude: [],
+      gemini: ["gemini_cli"],
+      grok: [],
+      opencode: ["opencode"],
+      openclaw: ["openclaw"],
+      hermes: ["hermes"],
+    };
+    vi.mocked(listConfigWriteClients).mockImplementation(async (platform) => clients.filter((client) => client.platform === platform));
+    vi.mocked(getSettings).mockResolvedValue({
+      ...settingsFixture,
+      config_write_clients_json: JSON.stringify(selected),
+    });
+    setup();
+
+    for (const client of clients) {
+      expect(await screen.findByRole("checkbox", { name: `写入 ${client.display_name}` })).toBeChecked();
+    }
+    expect(within(screen.getByTestId("client-card-gemini_cli")).getByLabelText("接口格式 Gemini")).toBeInTheDocument();
+    expect(within(screen.getByTestId("client-card-opencode")).getByLabelText("接口格式 Chat")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
+    await waitFor(() => expect(writeRouteProxyConfigs).toHaveBeenCalledTimes(4));
+    expect(writeRouteProxyConfigs).toHaveBeenCalledWith("http://127.0.0.1:43111", "gemini", ["gemini_cli"]);
+    expect(writeRouteProxyConfigs).toHaveBeenCalledWith("http://127.0.0.1:43111", "opencode", ["opencode"]);
+    expect(writeRouteProxyConfigs).toHaveBeenCalledWith("http://127.0.0.1:43111", "openclaw", ["openclaw"]);
+    expect(writeRouteProxyConfigs).toHaveBeenCalledWith("http://127.0.0.1:43111", "hermes", ["hermes"]);
+    await waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      config_write_clients_json: JSON.stringify(selected),
+    })));
+  });
+
+  it("rolls back the chosen snapshot and restores only the requested native client", async () => {
+    const user = userEvent.setup();
+    vi.mocked(writeRouteProxyConfigs).mockResolvedValue(writeOutcomes);
+    vi.mocked(rollbackConfigSnapshot).mockResolvedValue({ ...writeOutcomes[0], operation_id: "rollback-1", snapshot_id: "snap-rollback" });
+    vi.mocked(restoreNativeConfig).mockResolvedValue({ ...writeOutcomes[0], operation_id: "restore-1", snapshot_id: "snap-restore" });
+    setup();
+
+    await user.click(await screen.findByRole("checkbox", { name: "写入 ZCode" }));
+    await user.click(screen.getByRole("button", { name: "一键写入" }));
+    await user.click(await screen.findByRole("button", { name: "回滚此次写入 zcode_codex" }));
+    await waitFor(() => expect(vi.mocked(rollbackConfigSnapshot).mock.calls.map(([id]) => id)).toEqual(["snap-1"]));
+    await user.click(await screen.findByRole("button", { name: "还原 zcode 的原生配置" }));
+    await waitFor(() => expect(vi.mocked(restoreNativeConfig).mock.calls.map(([key]) => key)).toEqual(["zcode_codex"]));
+    expect(restoreNativeConfig).toHaveBeenCalledTimes(1);
   });
 
   it("restores a stored selection", async () => {
@@ -555,6 +751,24 @@ describe("ClientSetupScreen", () => {
 
 
 
+  it("copies a Cursor-tagged key without claiming that Cursor is configured", async () => {
+    const user = userEvent.setup();
+    const writeText = stubClipboard();
+    vi.mocked(listRouteProxyModels).mockResolvedValueOnce([{ id: "config-only-model" }]);
+    vi.mocked(fetchRouteProxyModels).mockResolvedValueOnce([{ id: "codex/cursor-model" }]);
+    setup();
+
+    const section = await screen.findByRole("region", { name: "Cursor IDE（手动配置）" });
+    await within(section).findByRole("option", { name: "codex/cursor-model" });
+    expect(within(section).queryByRole("option", { name: "config-only-model" })).not.toBeInTheDocument();
+    expect(within(section).getByRole("combobox", { name: "Cursor 模型" })).toHaveValue("codex/cursor-model");
+    expect(screen.queryByRole("checkbox", { name: "写入 Cursor" })).not.toBeInTheDocument();
+    await waitFor(() => expect(within(section).getByLabelText("Cursor API Key")).toHaveValue("sk-ai-switch-codex-key.cursor"));
+    await user.click(within(section).getByRole("button", { name: "复制 Cursor API Key" }));
+    expect(writeText).toHaveBeenLastCalledWith("sk-ai-switch-codex-key.cursor");
+    expect(writeRouteProxyConfigs).not.toHaveBeenCalled();
+  });
+
   it("shows the Codex /v1 endpoint and the Claude Code card in the same list", async () => {
     const user = userEvent.setup();
     setup();
@@ -649,6 +863,64 @@ describe("ClientSetupScreen", () => {
       .mocked(updateClaudeAccountSlotMappings)
       .mock.calls.find((call) => call[0] === "acct-a");
     expect(acctAWrite?.[1]).toContain('"from":"claude-haiku-alias"');
+  });
+
+  it("filters Claude slot upstream suggestions by the selected account and saves the raw model", async () => {
+    const user = userEvent.setup();
+    setup();
+    await user.click(await screen.findByRole("button", { name: "设置 Claude Code 槽位映射" }));
+    await screen.findByRole("dialog");
+    const choicesFor = (label: string) => {
+      const input = screen.getByLabelText(label);
+      const list = document.getElementById(input.getAttribute("list") ?? "");
+      return Array.from(list?.querySelectorAll("option") ?? [], (option) => option.value);
+    };
+
+    expect(choicesFor("Sonnet 上游模型")).toEqual([
+      "claude-haiku-4-5", "claude-sonnet-4-5", "provider-general-a", "fetched-a",
+    ]);
+    expect(choicesFor("Opus 上游模型")).toEqual(["claude-opus-4-5", "provider-b"]);
+    await user.selectOptions(screen.getByLabelText("Sonnet 路由账号"), "acct-b");
+    expect(choicesFor("Sonnet 上游模型")).toEqual(["claude-opus-4-5", "provider-b"]);
+    expect(screen.getByLabelText("Sonnet 上游模型")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Sonnet 上游模型"), { target: { value: "provider-b" } });
+    await user.click(screen.getByRole("button", { name: "保存槽位设置" }));
+    await waitFor(() => expect(saveSettings).toHaveBeenCalled());
+    const saved = JSON.parse(vi.mocked(saveSettings).mock.calls[0][0].claude_slot_overrides_json ?? "{}");
+    expect(saved.precise.slots["claude-sonnet-alias"].model).toBe("AcctB/claude-sonnet-alias");
+    const accountWrite = vi.mocked(updateClaudeAccountSlotMappings).mock.calls.find(([id]) => id === "acct-b");
+    expect(JSON.parse(accountWrite?.[1] ?? "[]")).toContainEqual(expect.objectContaining({
+      from: "claude-sonnet-alias", to: "provider-b",
+    }));
+  });
+
+  it("clears upstream suggestions and disables the input when no routing account is selected", async () => {
+    const user = userEvent.setup();
+    setup();
+    await user.click(await screen.findByRole("button", { name: "设置 Claude Code 槽位映射" }));
+    await screen.findByRole("dialog");
+    await user.selectOptions(screen.getByLabelText("Sonnet 路由账号"), "");
+    const input = screen.getByLabelText("Sonnet 上游模型");
+    expect(input).toBeDisabled();
+    expect(input).toHaveValue("");
+    const list = document.getElementById(input.getAttribute("list") ?? "");
+    expect(list?.querySelectorAll("option")).toHaveLength(0);
+  });
+
+  it("uses only the selected account's configured targets with an older slot plan", async () => {
+    vi.mocked(getClaudeSlotPlan).mockResolvedValue({
+      ...slotPlan,
+      accounts: slotPlan.accounts.map((account) => ({ ...account, upstream_models: undefined })),
+    });
+    const user = userEvent.setup();
+    setup();
+    await user.click(await screen.findByRole("button", { name: "设置 Claude Code 槽位映射" }));
+    await screen.findByRole("dialog");
+    const input = screen.getByLabelText("Sonnet 上游模型");
+    const list = document.getElementById(input.getAttribute("list") ?? "");
+    expect(Array.from(list?.querySelectorAll("option") ?? [], (option) => option.value)).toEqual([
+      "claude-sonnet-4-5", "claude-haiku-4-5",
+    ]);
   });
 
   it("keeps other slots untouched when one slot switches accounts", async () => {

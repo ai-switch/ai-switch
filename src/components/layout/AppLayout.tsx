@@ -45,8 +45,6 @@ export type AppLayoutProps = {
   onToggleSidebar: () => void;
   sidebarCollapsed: boolean;
   navigationExtensions?: readonly NavigationNode[];
-  // 兼容既有调用方；当前布局不直接使用，相关能力保留在设置页/扩展导航。
-  onOpenVibe?: () => void;
   onLanguageChange?: (language: Language) => void;
   languageSaving?: boolean;
   modalityVisibility?: ModalityVisibility;

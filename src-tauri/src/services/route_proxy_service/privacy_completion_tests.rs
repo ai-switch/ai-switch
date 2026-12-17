@@ -597,3 +597,22 @@ async fn pii_inactive_stream_preserves_raw_chunk_latency_and_can_activate_for_co
         .collect();
     assert_eq!(text, "张三");
 }
+
+#[tokio::test]
+async fn pii_model_failure_stops_before_any_upstream_or_credential_fallback() {
+    let (state, _, _) = fixture("http://127.0.0.1:1", json!({"interface_format":"openai-responses"})).await;
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::from_data_dir(temp.path().into());
+    let manager = std::sync::Arc::new(crate::services::pii_model::runtime::PiiModelManager::default());
+    manager.configure(paths.clone());
+    manager.set_enabled(true, 80);
+    state.privacy_settings.write().unwrap().model = Some(manager);
+    let (headers, _) = request("sk-activity-fixture.zcode", false);
+    let err = forward_request(
+        &state, Method::POST, headers, "/v1/responses".parse().unwrap(),
+        Body::from(json!({"model":"activity-model","input":"private-sensitive-body"}).to_string()),
+    ).await.expect_err("blocked locally");
+    assert!(err.starts_with("route_proxy.pii_detection_failed"), "{err}");
+    assert!(!err.contains("private-sensitive-body"));
+    assert!(!paths.data_dir.join("pii-model").exists());
+}

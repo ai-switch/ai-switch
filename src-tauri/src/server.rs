@@ -386,6 +386,7 @@ pub async fn run_from_env() -> Result<(), String> {
             return Err(error.to_string());
         }
     };
+    crate::services::plugin_service::PluginService::configure(&paths);
     let route_proxy = RouteProxyRuntimeState::default();
     crate::services::core_runtime::prepare_core(
         &paths,
@@ -394,6 +395,7 @@ pub async fn run_from_env() -> Result<(), String> {
         crate::core_runtime_host::prepare_ports(crate::core_runtime_host::HostProfile::Server),
     );
     let state = Arc::new(AppState {
+        provider_tasks: Default::default(),
         paths,
         pool,
         config_writes: ConfigWriteRuntimeState::default(),

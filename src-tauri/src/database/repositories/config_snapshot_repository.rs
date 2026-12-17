@@ -121,8 +121,8 @@ impl ConfigSnapshotRepository {
                     source_snapshot_id, path, before_hash, after_hash, backup_path,
                     original_file_existed, metadata_json, status, error_code, created_at, updated_at
              FROM config_snapshots
-             WHERE operation_group_id = ? AND status = 'succeeded'
-             ORDER BY created_at ASC, id ASC",
+             WHERE operation_group_id = ? AND operation = 'write' AND status = 'succeeded'
+             ORDER BY created_at ASC, rowid ASC",
         )
         .bind(group_id)
         .fetch_all(pool)

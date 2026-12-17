@@ -1964,6 +1964,7 @@ const TRANSFER_METADATA_FIELDS: &[&str] = &[
     "model_mappings",
     "turn_reminder",
     "turn_reminder_text",
+    "provider_options",
     "provider",
 ];
 
@@ -2018,6 +2019,7 @@ struct TransferMetadata {
     turn_reminder_text: Option<String>,
     api_key_field: Option<String>,
     model_mappings: Option<Value>,
+    provider_options: Option<Value>,
     provider: Option<String>,
     issue_codes: Vec<String>,
 }
@@ -2816,15 +2818,17 @@ fn parse_transfer_metadata(
 
     // 统一池下所有账号的 platform 都是 codex，不能再从 platform 反推官方账号的
     // 来源厂商（codex→openai 会把 Claude 订阅账号错标成 openai）。导出侧已把真实
-    // provider 写进 metadata，这里对官方账号按厂商白名单透传；API 账号仍只允许
-    // parse_api 的预设值。
+    // provider 写进 metadata，这里对官方账号按厂商白名单透传；API 账号允许内置或合法的包内 ID。
+    // 传输只恢复身份，不安装、启用或授权插件。
     let provider = optional_string(object, "provider")
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty());
     let provider = match (kind.as_str(), provider) {
         (_, None) => None,
         ("api", Some(value)) => {
-            if AccountProvider::parse_api(&value).is_some() {
+            if AccountProvider::parse_api(&value).is_some()
+                || crate::models::account_provider::is_pack_provider(&value)
+            {
                 Some(value)
             } else {
                 push_issue_code(&mut issue_codes, "transfer.metadata_field_ignored");
@@ -2861,6 +2865,8 @@ fn parse_transfer_metadata(
         turn_reminder,
         turn_reminder_text: optional_string(object, "turn_reminder_text"),
         api_key_field: optional_string(object, "api_key_field"),
+        provider_options: object.get("provider_options")
+            .and_then(crate::services::provider_account::portable_options),
         model_mappings,
         provider,
         issue_codes,
@@ -2994,6 +3000,7 @@ fn metadata_for_legacy_official(platform: PlatformId) -> TransferMetadata {
         turn_reminder_text: None,
         api_key_field: None,
         model_mappings: None,
+        provider_options: None,
         provider: None,
         issue_codes: Vec::new(),
     }
@@ -3019,6 +3026,7 @@ fn metadata_for_legacy_api(legacy_type: Option<&str>) -> TransferMetadata {
         turn_reminder_text: None,
         api_key_field: None,
         model_mappings: None,
+        provider_options: None,
         provider: None,
         issue_codes: Vec::new(),
     }
@@ -3330,6 +3338,9 @@ fn normalize_api_item(
             json!(metadata.responses_custom_tool_compat.unwrap_or(false)),
         ),
     ]);
+    if let Some(options) = &metadata.provider_options {
+        config.insert("provider_options".to_string(), options.clone());
+    }
     // Omitted rather than written as `false`/empty: an export from a version that
     // predates the feature has neither key, and materializing them would put
     // noise into every imported account.

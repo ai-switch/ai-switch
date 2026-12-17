@@ -152,7 +152,9 @@ fn strip_preview_keys(metadata_json: &str) -> Option<(String, u64)> {
     let mut metadata: serde_json::Value = serde_json::from_str(metadata_json).ok()?;
     let object = metadata.as_object_mut()?;
     let removed = object.remove(ROUTE_PROXY_RESPONSE_BODY_KEY).is_some()
-        | object.remove(ROUTE_PROXY_RESPONSE_BODY_ENCODED_KEY).is_some();
+        | object
+            .remove(ROUTE_PROXY_RESPONSE_BODY_ENCODED_KEY)
+            .is_some();
     if !removed {
         return None;
     }
@@ -236,13 +238,31 @@ mod tests {
         let plain_meta = stored_metadata(&pool, &plain).await;
         assert!(plain_meta.get("response_body").is_none());
         // Everything the reports read is untouched.
-        assert_eq!(plain_meta.get("status").and_then(serde_json::Value::as_i64), Some(200));
-        assert_eq!(plain_meta.get("success").and_then(serde_json::Value::as_bool), Some(true));
-        assert_eq!(plain_meta.get("duration_ms").and_then(serde_json::Value::as_i64), Some(42));
+        assert_eq!(
+            plain_meta.get("status").and_then(serde_json::Value::as_i64),
+            Some(200)
+        );
+        assert_eq!(
+            plain_meta
+                .get("success")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            plain_meta
+                .get("duration_ms")
+                .and_then(serde_json::Value::as_i64),
+            Some(42)
+        );
 
         let compressed_meta = stored_metadata(&pool, &compressed).await;
         assert!(compressed_meta.get("response_body_br").is_none());
-        assert_eq!(compressed_meta.get("status").and_then(serde_json::Value::as_i64), Some(500));
+        assert_eq!(
+            compressed_meta
+                .get("status")
+                .and_then(serde_json::Value::as_i64),
+            Some(500)
+        );
     }
 
     #[tokio::test]
@@ -268,9 +288,15 @@ mod tests {
             .expect("cleanup");
         assert_eq!(summary.cleared, 1);
 
-        assert!(stored_metadata(&pool, &old).await.get("response_body").is_none());
+        assert!(stored_metadata(&pool, &old)
+            .await
+            .get("response_body")
+            .is_none());
         // The recent row still has its preview.
-        assert!(stored_metadata(&pool, &recent).await.get("response_body").is_some());
+        assert!(stored_metadata(&pool, &recent)
+            .await
+            .get("response_body")
+            .is_some());
     }
 
     #[tokio::test]

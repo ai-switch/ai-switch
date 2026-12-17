@@ -23,7 +23,8 @@ use crate::services::route_model_capability::{
     advertised_model_catalog_entries_with_baseline, catalog_member_inputs, catalog_members,
     client_facing_model_catalog_entries, codex_default_context_window,
     codex_model_catalog_payload_with_baseline, default_third_party_reasoning_levels,
-    normalize_reasoning_levels, parse_model_capability,
+    mapping_declares_one_m_context, normalize_reasoning_levels, parse_model_capability,
+    supports_requested_model_with_mode, ModelMatchMode,
 };
 use crate::services::route_pool_model_mode::{accepted_prefixes, PoolModelMode};
 use crate::services::settings_service::SettingsService;
@@ -74,6 +75,8 @@ pub struct ClaudeSlotAccount {
     pub model_prefixes: Vec<String>,
     /// The six Claude role mappings this account has configured (to non-empty models).
     pub mappings: Vec<ClaudeAccountSlotMapping>,
+    /// Saved upstream ids and fetched models, never prefixed routing aliases.
+    pub upstream_models: Vec<String>,
 }
 
 /// One aggregate-mode view row: a role and every account that declares it.
@@ -269,30 +272,26 @@ impl RouteConfigService {
 
         let existing_route_proxy_key =
             RouteProxyKeyRepository::get_existing_platform_key(pool, platform_key).await?;
-        let route_proxy_key = RouteProxyKeyRepository::ensure_platform_key(
-            pool,
-            platform_key,
-            &generate_route_proxy_key(),
-        )
-        .await?;
-
         let claude_env = Self::resolve_claude_env_plan(paths, pool, platform).await?;
         let requires_client_models = adapters
             .iter()
             .any(|adapter| adapter.requires_client_models());
         let client_models =
             Self::resolve_models_for_config_input(pool, platform, requires_client_models).await?;
+        let codex_default_model = codex_default_model.map(str::trim).filter(|model| !model.is_empty());
+        if let Some(model) = codex_default_model.filter(|_| adapters.iter().any(|adapter| adapter.client_key() == "codex")) {
+            if !client_models.iter().any(|candidate| candidate.id == model) {
+                return Err(AppError::Validation {
+                    code: "config.codex_default_model_unavailable",
+                    message: "The selected Codex model is no longer available".to_string(),
+                    details: Some(model.to_string()),
+                    recoverable: true,
+                });
+            }
+        }
         if requires_client_models && client_models.is_empty() {
             // A models-less provider is unselectable in ZCode, so writing one
             // would report success and leave a dead entry.
-            if existing_route_proxy_key.is_none() {
-                let _ = RouteProxyKeyRepository::delete_if_matches(
-                    pool,
-                    platform_key,
-                    &route_proxy_key,
-                )
-                .await;
-            }
             return Err(AppError::Validation {
                 code: "config.pool_models_empty",
                 message: "The pool advertises no models for this platform".to_string(),
@@ -300,6 +299,13 @@ impl RouteConfigService {
                 recoverable: true,
             });
         }
+
+        let route_proxy_key = RouteProxyKeyRepository::ensure_platform_key(
+            pool,
+            platform_key,
+            &generate_route_proxy_key(),
+        )
+        .await?;
 
         // The Codex CLI's config.toml references this catalog, so it belongs to
         // that client and not to the platform.
@@ -323,28 +329,26 @@ impl RouteConfigService {
         for adapter in adapters {
             let target_key = adapter.target_key();
             let client_key = adapter.client_key();
-            let request = ConfigWriteRequest {
+            let input = RouteConfigInput {
+                base_url: base_url.to_string(),
+                route_proxy_key: route_proxy_key_for_client(&route_proxy_key, client_key),
+                route_proxy_key_aliases: aliases.clone(),
+                claude_env: claude_env.clone(),
+                client_models: client_models.clone(),
+                codex_keep_login_state,
+                codex_default_model: if client_key == "codex" {
+                    codex_default_model.map(str::to_string)
+                } else {
+                    None
+                },
+            };
+            let requests = requests_for_write(ConfigWriteRequest {
                 adapter,
                 home: home.to_path_buf(),
                 path_context: path_context.clone(),
-                input: RouteConfigInput {
-                    codex_default_model: if platform == PlatformId::Codex {
-                        codex_default_model
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                            .map(str::to_string)
-                    } else {
-                        None
-                    },
-                    base_url: base_url.to_string(),
-                    route_proxy_key: route_proxy_key_for_client(&route_proxy_key, client_key),
-                    route_proxy_key_aliases: aliases.clone(),
-                    claude_env: claude_env.clone(),
-                    client_models: client_models.clone(),
-                    codex_keep_login_state,
-                },
-            };
-            match DirectModeService::write_route(paths, pool, runtime, request, false).await {
+                input,
+            })?;
+            match DirectModeService::write_route_group(paths, pool, runtime, requests, false).await {
                 Ok(group) => {
                     any_succeeded |= group.iter().any(|outcome| outcome.status == "succeeded");
                     outcomes.extend(group);
@@ -397,6 +401,8 @@ impl RouteConfigService {
         // 批量后台重写按固定顺序持有客户端写锁，保留原有组回滚边界。
         let _codex_guard = DirectModeService::authentication_guard("codex").await;
         let _claude_guard = DirectModeService::authentication_guard("claude").await;
+        let _gemini_guard = DirectModeService::authentication_guard("gemini_cli").await;
+        let _grok_guard = DirectModeService::authentication_guard("grok").await;
         let base_url = normalize_base_url(base_url)?;
         let platforms = RouteProxyKeyRepository::list_platforms(pool).await?;
         let registry = TargetAdapterRegistry::new();
@@ -473,7 +479,7 @@ impl RouteConfigService {
                 route_proxy_key_for_client(&route_proxy_key, adapter.client_key());
             let aliases =
                 RouteProxyKeyRepository::list_aliases_for_platform(pool, &platform).await?;
-            requests.push(ConfigWriteRequest {
+            let request = ConfigWriteRequest {
                 adapter,
                 home: home.to_path_buf(),
                 path_context: path_context.clone(),
@@ -487,7 +493,8 @@ impl RouteConfigService {
                     codex_keep_login_state: Self::resolve_codex_keep_login_state(paths, parsed)
                         .await,
                 },
-            });
+            };
+            requests.extend(requests_for_write(request)?);
         }
 
         let mut outcomes =
@@ -614,7 +621,8 @@ impl RouteConfigService {
                 return Ok(true);
             }
         }
-        for adapter in adapters {
+        let adapters = adapters.into_iter().map(adapters_for_write).collect::<Result<Vec<_>, _>>()?;
+        for adapter in adapters.into_iter().flatten() {
             if DirectModeService::has_direct(pool, adapter.client_key()).await? {
                 continue;
             }
@@ -624,7 +632,7 @@ impl RouteConfigService {
                 return Ok(true);
             };
             let input = RouteConfigInput {
-                codex_default_model: if platform == PlatformId::Codex {
+                codex_default_model: if adapter.client_key() == "codex" {
                     codex_default_model
                         .map(str::trim)
                         .filter(|v| !v.is_empty())
@@ -663,13 +671,13 @@ impl RouteConfigService {
         platform: &str,
         route_proxy_key: &str,
     ) -> Result<ConfigWriteOutcome, AppError> {
-        let _authentication_guard = DirectModeService::authentication_guard(platform).await;
         let base_url = normalize_base_url(base_url)?;
         let platform = PlatformId::parse(platform)?;
         PlatformCapabilityService::require(platform, PlatformOperation::ConfigWrite)?;
         let claude_env = Self::resolve_claude_env_plan(paths, pool, platform).await?;
         let path_context = route_config_path_context(paths).await?;
         let adapter = route_config_adapter(&native_client_key(platform)?, platform)?;
+        let _authentication_guard = DirectModeService::authentication_guard(adapter.client_key()).await;
         let client_models =
             Self::resolve_models_for_config_input(pool, platform, adapter.requires_client_models())
                 .await?;
@@ -698,7 +706,7 @@ impl RouteConfigService {
         if platform == PlatformId::Codex {
             Self::write_codex_model_catalog(paths, pool, home).await?;
         }
-        ConfigWriteCoordinator::write_group(paths, pool, runtime, vec![request])
+        ConfigWriteCoordinator::write_group(paths, pool, runtime, requests_for_write(request)?)
             .await?
             .into_iter()
             .next()
@@ -822,21 +830,15 @@ impl RouteConfigService {
             _ => Self::stored_write_client_keys(paths, platform).await,
         };
         if keys.is_empty() {
-            return adapters_for_write(route_config_adapter(
+            return Ok(vec![route_config_adapter(
                 &native_client_key(platform)?,
                 platform,
-            )?);
+            )?]);
         }
 
-        let primary: Vec<Arc<dyn TargetAdapter>> = keys
-            .iter()
+        keys.iter()
             .map(|key| route_config_adapter(key, platform))
-            .collect::<Result<_, _>>()?;
-        let mut expanded = Vec::new();
-        for adapter in primary {
-            expanded.extend(adapters_for_write(adapter)?);
-        }
-        Ok(expanded)
+            .collect()
     }
 
     /// Stored selection for this platform, or empty when absent, malformed, or
@@ -964,7 +966,57 @@ impl RouteConfigService {
 
         let account_mappings = Self::claude_pool_mappings(pool).await?;
         let settings = SettingsService::load(paths).await?;
+        // Membership and routing mode both resolve the one unified `codex` pool.
+        // `claude` here selects native request aliases, not a separate account pool
+        // or the upstream-name catalog used by third-party Messages clients.
+        let credentials = Self::pool_member_credentials(pool, platform).await?;
+        let members = catalog_members(&catalog_member_inputs(&credentials));
+        let mode = RoutePoolRepository::model_mode(pool, platform.as_str()).await?;
+        let mut model_picker_models = advertised_model_catalog_entries_with_baseline(
+            platform.as_str(), &members, mode, None,
+        )
+        .into_iter()
+        .filter(|model| {
+            let lower = model.base_id.to_ascii_lowercase();
+            if !lower.ends_with("[1m]")
+                || !(lower.starts_with("claude-") || lower.starts_with("anthropic/claude-"))
+            {
+                return true;
+            }
+            // The public catalog expands 1M when any source declares it, but
+            // native routing can still select every matching source (including
+            // a catch-all). Offer this option only when all possible targets
+            // support it, just like the default role slots do.
+            members
+                .iter()
+                .filter(|member| {
+                    mode == PoolModelMode::Aggregate
+                        || model.id.eq_ignore_ascii_case(&format!(
+                            "{}/{}", member.prefix, model.base_id,
+                        ))
+                })
+                .filter(|member| {
+                    supports_requested_model_with_mode(
+                        platform.as_str(),
+                        &member.capability,
+                        Some(&model.base_id),
+                        ModelMatchMode::NativeAlias,
+                    )
+                })
+                .all(|member| {
+                    mapping_declares_one_m_context(
+                        &member.capability.mappings,
+                        &model.base_id,
+                        ModelMatchMode::NativeAlias,
+                    )
+                })
+        })
+        .map(|model| model.id)
+        .collect::<Vec<_>>();
+        model_picker_models.sort();
+        model_picker_models.dedup();
         let automatic = ClaudeEnvPlan {
+            model_picker_models,
             auto_compact_window: settings
                 .long_conversation_enabled
                 .then_some(settings.long_conversation_compact_window),
@@ -983,7 +1035,6 @@ impl RouteConfigService {
                 settings.claude_client_config_json.as_deref(),
             ),
         };
-        let mode = RoutePoolRepository::model_mode(pool, PlatformId::Claude.as_str()).await?;
         let overrides = parse_claude_slot_overrides(settings.claude_slot_overrides_json.as_deref());
         Ok(Self::apply_claude_slot_overrides(
             automatic,
@@ -1045,7 +1096,30 @@ impl RouteConfigService {
             .iter()
             .filter(|credential| credential.kind == "api")
             .map(|credential| {
-                let mappings = parse_model_capability(&credential.config_json)
+                let capability = parse_model_capability(&credential.config_json);
+                let mut upstream_models = capability
+                    .mappings
+                    .iter()
+                    .map(|mapping| mapping.to.trim())
+                    .filter(|model| !model.is_empty() && *model != "upstream-model")
+                    .map(str::to_string)
+                    .collect::<Vec<_>>();
+                if let Ok(config) = serde_json::from_str::<Value>(&credential.config_json) {
+                    if let Some(fetched_models) = config.get("fetched_models").and_then(Value::as_array) {
+                        upstream_models.extend(
+                            fetched_models
+                                .iter()
+                                .filter_map(|model| model.get("id").and_then(Value::as_str))
+                                .map(str::trim)
+                                .filter(|model| !model.is_empty() && *model != "upstream-model")
+                                .map(str::to_string),
+                        );
+                    }
+                }
+                upstream_models.sort();
+                upstream_models.dedup();
+
+                let mappings = capability
                     .mappings
                     .into_iter()
                     .filter(|mapping| {
@@ -1069,6 +1143,7 @@ impl RouteConfigService {
                     display_name: credential.display_name.clone(),
                     model_prefixes: accepted_prefixes(&credential.display_name, &credential.id),
                     mappings,
+                    upstream_models,
                 }
             })
             .collect()
@@ -1120,6 +1195,7 @@ impl RouteConfigService {
                                 display_name: account.display_name.clone(),
                                 model_prefixes: account.model_prefixes.clone(),
                                 mappings: vec![mapping.clone()],
+                                upstream_models: account.upstream_models.clone(),
                             })
                     })
                     .collect::<Vec<_>>();
@@ -1434,6 +1510,13 @@ fn adapters_for_write(
         adapters.push(companion);
     }
     Ok(adapters)
+}
+
+fn requests_for_write(request: ConfigWriteRequest) -> Result<Vec<ConfigWriteRequest>, AppError> {
+    Ok(adapters_for_write(request.adapter.clone())?
+        .into_iter()
+        .map(|adapter| ConfigWriteRequest { adapter, ..request.clone() })
+        .collect())
 }
 
 fn route_config_adapter(
@@ -3239,6 +3322,245 @@ command = "npx"
         );
     }
 
+    fn picker_model_ids(config: &Value) -> Vec<String> {
+        config["modelPicker"]["options"]
+            .as_array()
+            .expect("Claude Code modelPicker.options must be written automatically")
+            .iter()
+            .map(|row| row["model"].as_str().expect("model id").to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn claude_model_picker_automatically_uses_unified_codex_pool_aliases() {
+        let fixture = ServiceFixture::new().await;
+        let mappings = r#"{"interface_format":"chat","model_mappings":[{"from":"coder","to":"provider-code"},{"from":"claude-sonnet-alias","to":"provider-sonnet"}]}"#;
+        seed_named_pool_member(&fixture.pool, "codex", "AnyRouter", mappings).await;
+        seed_named_pool_member(&fixture.pool, "codex", "Second", mappings).await;
+
+        let config = write_claude_config_with_pool(
+            &fixture.home,
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+        )
+        .await;
+        assert_eq!(
+            picker_model_ids(&config),
+            vec!["claude-sonnet-alias", "coder"]
+        );
+        assert_eq!(
+            config["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
+            "claude-sonnet-alias"
+        );
+        assert_ne!(config["modelPicker"]["replaceBuiltInOptions"], true);
+        assert!(!config.to_string().contains("provider-code"));
+        assert_eq!(
+            config,
+            write_claude_config_with_pool(
+                &fixture.home,
+                &fixture.paths,
+                &fixture.pool,
+                &fixture.runtime,
+            )
+            .await,
+            "repeated config writes must not duplicate picker rows",
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_model_picker_refresh_tracks_unified_routing_mode_and_drift() {
+        let fixture = ServiceFixture::new().await;
+        let mappings = r#"{"interface_format":"chat","model_mappings":[{"from":"coder","to":"provider-code"}]}"#;
+        seed_named_pool_member(&fixture.pool, "codex", "AnyRouter", mappings).await;
+        seed_named_pool_member(&fixture.pool, "codex", "Second", mappings).await;
+        let config = write_claude_config_with_pool(
+            &fixture.home,
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+        )
+        .await;
+        assert_eq!(picker_model_ids(&config), vec!["coder"]);
+        assert!(
+            !RouteConfigService::config_write_is_stale_for_home(
+                &fixture.paths,
+                &fixture.pool,
+                "http://127.0.0.1:43111",
+                "claude",
+                &fixture.home,
+                None,
+            )
+            .await
+        );
+        RoutePoolRepository::save_model_mode(&fixture.pool, "codex", PoolModelMode::Precise)
+            .await
+            .expect("switch the unified pool to precise mode");
+        assert!(
+            RouteConfigService::config_write_is_stale_for_home(
+                &fixture.paths,
+                &fixture.pool,
+                "http://127.0.0.1:43111",
+                "claude",
+                &fixture.home,
+                None,
+            )
+            .await
+        );
+
+        RouteConfigService::write_existing_config_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            &fixture.home,
+            "http://127.0.0.1:43111",
+            "claude",
+            "sk-refresh",
+        )
+        .await
+        .expect("refresh existing Claude Code config");
+        let config: Value = serde_json::from_slice(
+            &tokio::fs::read(fixture.home.join(".claude/settings.json"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            picker_model_ids(&config),
+            vec!["AnyRouter/coder", "Second/coder"]
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_model_picker_preserves_manual_options_and_prunes_only_generated_rows() {
+        let fixture = ServiceFixture::new().await;
+        seed_named_pool_member(
+            &fixture.pool, "codex", "AnyRouter",
+            r#"{"model_mappings":[{"from":"coder","to":"provider-code"},{"from":"extra","to":"provider-extra"}]}"#,
+        ).await;
+        let path = fixture.home.join(".claude/settings.json");
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        let manual = serde_json::json!([
+            {"model":"manual-model","label":"My model"},
+            {"model":"coder","label":"My coder label"},
+        ]);
+        tokio::fs::write(
+            &path,
+            serde_json::json!({
+                "modelPicker":{"replaceBuiltInOptions":false,"options":manual},
+                "permissions":{"allow":["Bash(ls)"]},
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+        let config = write_claude_config_with_pool(
+            &fixture.home,
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+        )
+        .await;
+        assert_eq!(
+            picker_model_ids(&config),
+            vec!["manual-model", "coder", "extra"]
+        );
+        assert_eq!(
+            config["modelPicker"]["options"][1]["label"],
+            "My coder label"
+        );
+        sqlx::query("DELETE FROM route_pool_members")
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+        let config = write_claude_config_with_pool(
+            &fixture.home,
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+        )
+        .await;
+        assert_eq!(config["modelPicker"]["options"], manual);
+        assert_eq!(config["modelPicker"]["replaceBuiltInOptions"], false);
+        assert_eq!(config["permissions"]["allow"][0], "Bash(ls)");
+    }
+    #[tokio::test]
+    async fn claude_model_picker_one_m_is_safe_for_every_routable_target() {
+        for second_mapping in [
+            r#"{"from":"claude-sonnet-alias","to":"small-sonnet","supports_1m":false}"#,
+            r#"{"from":"claude-model","to":"small-fallback","supports_1m":false}"#,
+        ] {
+            let fixture = ServiceFixture::new().await;
+            seed_named_pool_member(
+                &fixture.pool, "codex", "Large",
+                r#"{"model_mappings":[{"from":"claude-sonnet-alias","to":"large-sonnet","supports_1m":true}]}"#,
+            ).await;
+            seed_named_pool_member(
+                &fixture.pool,
+                "codex",
+                "Small",
+                &format!(r#"{{"model_mappings":[{second_mapping}]}}"#),
+            )
+            .await;
+            let config = write_claude_config_with_pool(
+                &fixture.home,
+                &fixture.paths,
+                &fixture.pool,
+                &fixture.runtime,
+            )
+            .await;
+            assert!(
+                !picker_model_ids(&config)
+                    .iter()
+                    .any(|id| id == "claude-sonnet-alias[1m]"),
+                "a mixed-support aggregate must not advertise 1M: {second_mapping}"
+            );
+            RoutePoolRepository::save_model_mode(&fixture.pool, "codex", PoolModelMode::Precise)
+                .await
+                .unwrap();
+            let config = write_claude_config_with_pool(
+                &fixture.home,
+                &fixture.paths,
+                &fixture.pool,
+                &fixture.runtime,
+            )
+            .await;
+            let ids = picker_model_ids(&config);
+            assert!(ids.iter().any(|id| id == "Large/claude-sonnet-alias[1m]"));
+            assert!(!ids.iter().any(|id| id == "Small/claude-sonnet-alias[1m]"));
+            assert!(!ids.iter().any(|id| id == "claude-sonnet-alias[1m]"));
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_model_picker_one_m_ignores_accounts_that_cannot_route_the_alias() {
+        let fixture = ServiceFixture::new().await;
+        seed_named_pool_member(
+            &fixture.pool, "codex", "Large",
+            r#"{"model_mappings":[{"from":"claude-sonnet-alias","to":"large-sonnet","supports_1m":true}]}"#,
+        ).await;
+        seed_named_pool_member(
+            &fixture.pool,
+            "codex",
+            "Unrelated",
+            r#"{"model_mappings":[{"from":"coder[1m]","to":"small-coder","supports_1m":false}]}"#,
+        )
+        .await;
+        let config = write_claude_config_with_pool(
+            &fixture.home,
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+        )
+        .await;
+        assert_eq!(
+            picker_model_ids(&config),
+            vec!["claude-sonnet-alias", "claude-sonnet-alias[1m]", "coder[1m]",]
+        );
+    }
+
     struct ServiceFixture {
         _temp: tempfile::TempDir,
         paths: AppPaths,
@@ -3533,14 +3855,9 @@ command = "npx"
             Some(&clients),
         )
         .await
-        .expect("second write returns outcomes");
-        assert_eq!(second.len(), 2, "second write outcomes: {second:?}");
-        assert!(
-            second.iter().any(|outcome| outcome.status == "failed"),
-            "{second:?}"
-        );
-        // A user-owned launcher is never overwritten, even when the group
-        // reports a failed outcome for it.
+        .expect_err("a user-owned launcher must abort the entire AGY write");
+        assert_eq!(second.code(), "filesystem.route_config_write");
+        assert_eq!(tokio::fs::read(&settings_path).await.unwrap(), original);
         assert_eq!(
             tokio::fs::read(&launcher_path).await.unwrap(),
             b"# existing user script\necho untouched"
@@ -4564,6 +4881,7 @@ model_provider = "ai-switch"
 
     fn automatic_slot_plan() -> ClaudeEnvPlan {
         ClaudeEnvPlan {
+            model_picker_models: Vec::new(),
             auto_compact_window: None,
             subagent_model: Some(CLAUDE_SUBAGENT_MODEL_ALIAS.to_string()),
             fallback_model: None,
@@ -4765,4 +5083,114 @@ model_provider = "ai-switch"
         .await
         .unwrap());
     }
+    #[tokio::test]
+    async fn write_config_rejects_codex_default_model_missing_from_current_catalog() {
+        let fixture = ServiceFixture::new().await;
+        seed_codex_pool_member(&fixture.pool, "gpt-5.6-sol").await;
+        let clients = vec!["codex".to_string()];
+        RouteConfigService::write_configs_for_home(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+        )
+        .await
+        .expect("initial config write");
+        let codex_path = fixture.home.join(".codex/config.toml");
+        let before = tokio::fs::read(&codex_path).await.expect("read existing config");
+
+        let error = RouteConfigService::write_configs_for_home_with_model(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&clients),
+            Some("removed-model"),
+        )
+        .await
+        .expect_err("model absent from current catalog must be rejected");
+
+        assert!(matches!(
+            error,
+            AppError::Validation {
+                code: "config.codex_default_model_unavailable",
+                recoverable: true,
+                ..
+            }
+        ));
+        assert_eq!(tokio::fs::read(&codex_path).await.expect("read config"), before);
+    }
+
+    #[tokio::test]
+    async fn rejected_codex_default_model_does_not_leave_a_new_proxy_key() {
+        let fixture = ServiceFixture::new().await;
+        seed_codex_pool_member(&fixture.pool, "gpt-5.6-sol").await;
+
+        let error = RouteConfigService::write_configs_for_home_with_model(
+            &fixture.paths,
+            &fixture.pool,
+            &fixture.runtime,
+            BASE_URL,
+            "codex",
+            &fixture.home,
+            Some(&["codex".to_string()]),
+            Some("removed-model"),
+        )
+        .await
+        .expect_err("model absent from current catalog must be rejected");
+
+        assert!(matches!(
+            error,
+            AppError::Validation {
+                code: "config.codex_default_model_unavailable",
+                ..
+            }
+        ));
+        assert!(RouteProxyKeyRepository::get_existing_platform_key(&fixture.pool, "codex")
+            .await
+            .expect("platform key")
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn claude_slot_accounts_expose_only_each_accounts_real_upstream_models() {
+        let (_app_dir, _paths, pool, _runtime) = config_write_context().await;
+        let mut credentials = Vec::new();
+        for (name, config) in [
+            ("Account A", serde_json::json!({
+                "interface_format": "openai",
+                "model_mappings": [
+                    {"from": "claude-sonnet-alias", "to": "provider-a"},
+                    {"from": "local-only-a", "to": "provider-general-a"},
+                    {"from": "local-duplicate-a", "to": "provider-a"},
+                    {"from": "claude-opus-alias", "to": " "}
+                ],
+                "fetched_models": [{"id": "fetched-a"}, {"id": " provider-a "}, {"id": " "}, {"id": null}]
+            })),
+            ("Account B", serde_json::json!({
+                "interface_format": "anthropic",
+                "model_mappings": [{"from": "claude-opus-alias", "to": "provider-b"}],
+                "fetched_models": []
+            })),
+        ] {
+            credentials.push(RouteCredentialRepository::create(
+                &pool, "codex", "api", name, None, "ok", None,
+                r#"{"api_key":"sk-test"}"#, &config.to_string(), "{}",
+            ).await.unwrap());
+        }
+        let accounts = RouteConfigService::claude_slot_accounts(&credentials);
+        let payload = serde_json::to_value(&accounts).unwrap();
+        assert_eq!(payload[0]["upstream_models"], serde_json::json!([
+            "fetched-a", "provider-a", "provider-general-a"
+        ]));
+        assert_eq!(payload[1]["upstream_models"], serde_json::json!(["provider-b"]));
+        assert_eq!(accounts[0].mappings.len(), 1);
+        assert_eq!(accounts[0].mappings[0].alias, "claude-sonnet-alias");
+    }
+
 }

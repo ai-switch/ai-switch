@@ -114,6 +114,13 @@ describe("TrafficScreen", () => {
     expect(container.querySelectorAll(".traffic-flow-muted")).toHaveLength(0);
   });
 
+  it("shows an attributed Cursor request in the live traffic graph", async () => {
+    vi.mocked(getRouteProxyActiveAttempts).mockResolvedValue(snap(1, [{ ...attempt, client_key: "cursor" }]));
+    const { container } = mount();
+    expect(await screen.findByRole("button", { name: "Cursor IDE" })).toBeInTheDocument();
+    await waitFor(() => expect(container.querySelector("[data-active-pair='cursor:account-6']")).toBeInTheDocument());
+  });
+
   it("moves the legacy-key explanation into an accessible help dialog", async () => {
     mount();
     await screen.findByText("WorkBuddy");
@@ -397,7 +404,12 @@ describe("TrafficScreen", () => {
 });
 
 describe("OT replay modes on usage history", () => {
-  const recorded = {id:"usage-a",occurred_at:"2026-12-01T00:00:00Z",credential_id:"historical-account",model:"historical-model",amount_micros:1200,currency:"usd",price_source:"upstream"};
+  const recorded = {
+    id:"usage-a", created_at:"2026-12-01T00:00:00Z", platform:"codex", client_key:"zcode",
+    account_id:"historical-account", account_name:"historical-account", success:null, attempt:null, duration_ms:null,
+    requested_model:null, upstream_model:"historical-model", price_usd_micros:1200, price_cny_micros:null,
+    price_currency:"usd", price_source:"upstream",
+  };
   it("loads UTC usage history and plays without showing today's balances as history", async () => {
     vi.mocked(getTrafficReplayEvents).mockResolvedValue({events:[recorded],next_cursor:null,has_more:false});
     mount();
@@ -409,8 +421,30 @@ describe("OT replay modes on usage history", () => {
     expect(await screen.findByTestId("traffic-charge-animation")).toHaveTextContent("0.0012");
     expect(screen.queryByTestId("traffic-account-balance")).not.toBeInTheDocument();
     expect(screen.getByRole("button",{name:"historical-account"})).toBeInTheDocument();
-    expect(screen.getByText("historical-model")).toBeInTheDocument();
+    expect(screen.getAllByText("historical-model").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByTestId("traffic-replay-metadata")).toHaveTextContent("Not recorded");
+  });
+  it("shows the recorded replay metadata instead of current account facts", async () => {
+    const replay = {
+      id: "rich-history", created_at: "2026-12-01T00:00:00Z", platform: "claude", client_key: "claude_code",
+      account_id: "archived-account", account_name: "Archived account", success: 1, attempt: 2, duration_ms: 1500,
+      requested_model: "requested-model", upstream_model: "upstream-model", price_usd_micros: null,
+      price_cny_micros: 2500, price_currency: "CNY", price_source: "upstream",
+    };
+    vi.mocked(getTrafficReplayEvents).mockResolvedValue({ events: [replay], next_cursor: null, has_more: false });
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Replay" }));
+    fireEvent.click(screen.getByRole("button", { name: "Load history" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Play" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    const metadata = await screen.findByTestId("traffic-replay-metadata");
+    expect(metadata).toHaveTextContent("upstream-model");
+    expect(metadata).toHaveTextContent("Claude Code");
+    expect(metadata).toHaveTextContent("claude");
+    expect(metadata).toHaveTextContent("Success");
+    expect(metadata).toHaveTextContent("2");
+    expect(metadata).toHaveTextContent("1500 ms");
+    expect(metadata).toHaveTextContent("¥0.0025");
   });
   it("discards a late cancelled response and never imports or writes usage", async () => {
     let resolve!: (value: Awaited<ReturnType<typeof getTrafficReplayEvents>>) => void;
@@ -438,7 +472,7 @@ describe("OT replay modes on usage history", () => {
     expect(screen.getByRole("button",{name:"Load history"})).toBeEnabled();
   });
   it("validates the window and supports seek, speed, pause and stop", async () => {
-    vi.mocked(getTrafficReplayEvents).mockResolvedValue({events:[recorded,{...recorded,id:"usage-b",occurred_at:"2026-12-01T00:00:02Z"}],next_cursor:null,has_more:false});
+    vi.mocked(getTrafficReplayEvents).mockResolvedValue({events:[recorded,{...recorded,id:"usage-b",created_at:"2026-12-01T00:00:02Z"}],next_cursor:null,has_more:false});
     mount();fireEvent.click(await screen.findByRole("button",{name:"Replay"}));
     const start=screen.getByLabelText("Start"),end=screen.getByLabelText("End");
     fireEvent.change(start,{target:{value:"2026-12-02T00:00"}});fireEvent.change(end,{target:{value:"2026-12-01T00:00"}});
