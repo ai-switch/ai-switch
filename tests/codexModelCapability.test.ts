@@ -31,13 +31,23 @@ describe("codexModelCapability", () => {
     expect(codexDefaultReasoningLevel("gpt-6.1-sol", [])).toBe("max");
   });
 
-  it("gives GPT-6.2 baseline models the max reasoning ladder", () => {
+  it("gives GPT-6.2 and GPT-6.3 sol baseline models the max reasoning ladder", () => {
     const levels = ["low", "medium", "high", "xhigh", "max"];
-    for (const model of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
+    for (const model of ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-sol"]) {
       expect(codexBaselineReasoningLevels(model)).toEqual(levels);
       expect(thirdPartyDefaultReasoningLevels(model)).toEqual(levels);
       expect(codexDefaultReasoningLevel(model, null)).toBe("max");
       expect(codexDefaultReasoningLevel(model, [])).toBe("max");
+    }
+  });
+
+  it("gives GPT-6.3 and GPT-6.4 astra baseline models the ultra reasoning ladder", () => {
+    const levels = ["low", "medium", "high", "xhigh", "max", "ultra"];
+    for (const model of ["gpt-6.3-astra", "gpt-6.4-astra"]) {
+      expect(codexBaselineReasoningLevels(model)).toEqual(levels);
+      expect(thirdPartyDefaultReasoningLevels(model)).toEqual(levels);
+      expect(codexDefaultReasoningLevel(model, null)).toBe("ultra");
+      expect(codexDefaultReasoningLevel(model, [])).toBe("ultra");
     }
   });
 
@@ -201,7 +211,13 @@ describe("codexModelCapability", () => {
   it("gives each GPT baseline model its shipped context window", () => {
     expect(codexDefaultContextWindow("gpt-6-astra")).toBe(1_050_000);
     expect(codexDefaultContextWindow("gpt-6.1-sol")).toBe(1_000_000);
-    for (const model of ["gpt-6.2-astra", "gpt-6.2-sol"]) {
+    for (const model of [
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6.3-astra",
+      "gpt-6.3-sol",
+      "gpt-6.4-astra",
+    ]) {
       expect(codexDefaultContextWindow(model)).toBe(1_000_000);
     }
     for (const model of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]) {
