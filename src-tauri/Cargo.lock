@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "ai-switch"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "argon2",
  "assert_fs",
