@@ -834,8 +834,12 @@ fn codex_dedup_key(
 fn replays_parent_history(session_meta_line: &str) -> bool {
     // Substring first: the marker keys are absent from most first lines, and a
     // `session_meta` payload is large enough that parsing it is not free.
+    // Resumed threads open a new rollout marked by `history_base` instead of
+    // the fork markers; their first token_count carries the thread's
+    // cumulative total as well.
     if !session_meta_line.contains("forked_from_id")
         && !session_meta_line.contains("parent_thread_id")
+        && !session_meta_line.contains("history_base")
     {
         return false;
     }
@@ -851,7 +855,7 @@ fn replays_parent_history(session_meta_line: &str) -> bool {
             .get(*key)
             .and_then(Value::as_str)
             .is_some_and(|value| !value.trim().is_empty())
-    })
+    }) || payload.get("history_base").is_some_and(Value::is_object)
 }
 
 /// Cumulative token counts as Codex reports them, before cache adjustment.
@@ -1629,6 +1633,31 @@ mod tests {
         assert_eq!(parsed.entries[0].usage.output_tokens, 40);
         // The parent's trailing response id stays with the parent's entry.
         assert_eq!(parsed.entries[0].response_id, None);
+    }
+
+    #[test]
+    fn codex_resumed_rollout_does_not_charge_the_replayed_history_total() {
+        // Resuming a thread writes a new rollout whose session_meta carries
+        // `history_base` (no fork markers). Its first token_count reports the
+        // thread's cumulative total, which must become the baseline instead of
+        // being charged as one request.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = write_jsonl(
+            dir.path(),
+            "rollout.jsonl",
+            &[
+                r#"{"timestamp":"2026-10-06T03:41:50.400Z","type":"session_meta","payload":{"id":"01a10a8e","history_mode":"paginated","history_base":{"thread_id":"01a10a8e","end_ordinal_exclusive":3015,"end_byte_offset":2442665}}}"#,
+                &codex_token_count("2026-10-06T03:41:50.410Z", 4_096_425, 3_000_000, 272_045),
+                r#"{"timestamp":"2026-10-06T03:41:50.500Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}"#,
+                &codex_token_count("2026-10-06T03:42:00.000Z", 4_147_338, 3_000_000, 272_636),
+            ],
+        );
+
+        let parsed = parse_codex_file(&path);
+
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].usage.input_tokens, 50_913);
+        assert_eq!(parsed.entries[0].usage.output_tokens, 591);
     }
 
     #[test]
